@@ -1,0 +1,238 @@
+# Cortex CLI
+
+Cortex CLI is a terminal based AI coding agent with bring your own key (BYOK) support for many model providers. It runs an interactive terminal UI and a headless mode for scripts and CI.
+
+## Features
+
+- Interactive terminal UI built with Bun and OpenTUI, plus headless mode (`-p`) for scripts and CI.
+- Eight model providers behind one flag: OpenRouter, OpenAI, Anthropic, DeepSeek, Alibaba Qwen, Xiaomi MiMo, xAI, and any OpenAI compatible endpoint.
+- Agent tools: bash, read file, write file, edit file, grep, glob, todo list, ask user, task delegation, schedules, LSP, MCP, web search, web fetch, and desktop computer control (macOS).
+- Sessions with transcripts and recaps, per-project memory (`.cortex/memory/MEMORY.md`, auto-updated from recaps and injected into every prompt), sub agents, hooks, project instructions (AGENTS.md), workspace trust, and an optional Telegram remote control bridge.
+- Agent skills loaded from `.agents/skills/<name>/SKILL.md` (project) and `~/.agents/skills/<name>/SKILL.md` (user). The `planning-and-task-breakdown` skill is included.
+- Web search and web fetch for every provider: `search_web` tries your `SERPAPI_API_KEY`, then DuckDuckGo (no key needed), then your `BRAVE_API_KEY`, like Cortex Desktop; `web_fetch` reads any page as plain text. With the xAI provider, `search_web` uses xAI's own search.
+- xAI exclusive features (X search, image and video generation, Batch API, voice transcription) are available when the xAI provider is active and hidden otherwise.
+
+## Install
+
+One command, no installer to click:
+
+```bash
+# macOS, Linux
+curl -fsSL https://cortex-ide.app/install | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://cortex-ide.app/install.ps1 | iex
+```
+
+```bash
+# Any OS with Node or Bun
+npm install -g @cortex-ide/cli
+bun install -g @cortex-ide/cli
+```
+
+```bash
+# Homebrew (macOS, Linux)
+brew install Cortex-AI-IDE/tap/cortex
+```
+
+Then run `cortex`. Each release ships a standalone binary for macOS (Apple Silicon and Intel), Linux (x64 and arm64) and Windows (x64; Windows on ARM runs it through emulation). Every channel installs that same binary; the script installers check its SHA256 against the release's `checksums.txt`. `cortex uninstall` removes a script install.
+
+On Windows the agent runs commands in Git Bash when it is installed and in PowerShell otherwise (`CORTEX_SHELL` overrides).
+
+### From source
+
+Requires [Bun](https://bun.sh) 1.2 or newer.
+
+```bash
+git clone <this repository>
+cd cortex_cli
+bun install
+bun run build
+```
+
+Run the built CLI with `node dist/index.js`, or during development:
+
+```bash
+bun run src/index.ts --help
+```
+
+## Quick start
+
+Set the key for the provider you want, then start the agent in a project directory:
+
+```bash
+# OpenRouter (default provider)
+export OPENROUTER_API_KEY=sk-or-v1-...
+cortex
+
+# OpenAI
+export OPENAI_API_KEY=sk-...
+cortex -P openai
+
+# Anthropic
+export ANTHROPIC_API_KEY=sk-ant-...
+cortex -P anthropic
+
+# DeepSeek
+export DEEPSEEK_API_KEY=...
+cortex -P deepseek
+
+# Alibaba Qwen through DashScope compatible mode
+export DASHSCOPE_API_KEY=...
+cortex -P qwen
+
+# Xiaomi MiMo
+export MIMO_API_KEY=...
+cortex -P mimo
+
+# OpenRouter (any OpenRouter model slug works with -m)
+export OPENROUTER_API_KEY=sk-or-...
+cortex -P openrouter -m qwen/qwen3-coder
+```
+
+Headless mode for scripts:
+
+```bash
+cortex -P openai -p "summarize this repository" --max-tool-rounds 20
+```
+
+### First run
+
+With no key configured, the CLI opens on an intro screen with the Cortex logo rather than a key prompt:
+
+```
+Cortex CLI
+Think Limitless. Build Beyond.
+Setup needed: add an API key to start chatting
+/key add key  /provider switch  /models model  /help commands
+```
+
+Nothing is requested until you act. Press `enter` in the empty input box, or run `/key`, to open the setup dialog.
+
+The dialog is provider aware. `up` and `down` switch provider, the input placeholder follows the vendor prefix (`xai-...`, `sk-ant-...`, `sk-or-v1-...`), and the key is stored against the selected provider, so changing provider later does not overwrite keys already saved for the others.
+
+### Slash commands
+
+| Command | Aliases | What it does |
+|---|---|---|
+| `/key` | `/api-key`, `/apikey` | Add or change an API key |
+| `/provider` | `/providers` | Switch provider and API key |
+| `/models` | `/model`, `/mode` | Select a model |
+| `/help` | | Show available commands |
+| `/memory` | `/mem` | Show project memory (`MEMORY.md`) |
+| `/compact` | | Summarize older messages into a checkpoint to free up context |
+| `/project` | `/projects`, `/cd` | Switch project: pick a recent folder, type any path in the picker, or `/project <path>` |
+| `/new` | | Start a new session |
+| `/clear` | | Clear the current conversation |
+| `/sandbox` | | Select the shell sandbox mode |
+| `/recaps` | `/recap`, `/summary` | Turn session recaps on or off |
+| `/mcp` | `/mcps` | Manage MCP servers |
+| `/agents` | `/agent` | Manage custom sub-agents |
+| `/schedule` | `/schedules` | View scheduled runs |
+| `/remote-control` | | Remote control (Telegram bridge) |
+| `/skills` | | Manage skills |
+| `/review` | | Review recent changes |
+| `/verify` | | Run local verification |
+| `/commit-push` | | Commit and push |
+| `/commit-pr` | | Commit and open a pull request |
+| `/btw` | | Ask a side question without interrupting |
+| `/update` | | Update cortex to the latest version |
+| `/exit` | `/quit`, `/q` | Quit the CLI |
+
+Slash commands work before a key exists, so setup and inspection commands stay reachable on the intro screen.
+
+## Providers
+
+| Provider | `--provider` id | Key environment variable | Default model |
+|---|---|---|---|
+| OpenRouter | `openrouter` (default) | `OPENROUTER_API_KEY` | `anthropic/claude-haiku-4.5` |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-5` |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-5.4` |
+| Google Gemini | `google` | `GEMINI_API_KEY` | `gemini-3.5-flash` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | first catalog model |
+| Alibaba Qwen | `qwen` | `DASHSCOPE_API_KEY` | first catalog model |
+| Xiaomi MiMo | `mimo` | `MIMO_API_KEY` | first catalog model |
+| xAI | `xai` | `XAI_API_KEY` | `grok-4.3` |
+| Cortex server providers | `dynamic` | `CORTEX_DYN_<SLUG>_KEY` per provider | `dp/<slug>/<model>` |
+| Custom endpoint | `custom` | `OPENAI_COMPATIBLE_API_KEY` | requires `-m` |
+
+### Models come from the Cortex catalog
+
+Like Cortex Desktop, the model list is published by the Cortex server (`https://cortex-ide.app/api/v1/models/config/`, no sign-in needed) and cached in `~/.cortex/cli/model_config_cache.json`, so it works offline. Until the CLI has fetched it once, Cortex Desktop's cached copy is used, then each provider's built-in list. `/models` shows every catalog group (OpenRouter, Anthropic, OpenAI, Google, DeepSeek, Qwen, MiMo, plus server providers); picking a model switches to the provider that serves it, and asks for that provider's key first if it has none. Each provider remembers its own last model. `-m <model>` without `-P` routes the same way. `CORTEX_SERVER_URL` points the CLI at another Cortex server.
+
+Server-defined providers (`/api/v1/providers/sync/`) appear as `dp/<slug>/<model>`. Their keys stay on this machine, one per provider (`CORTEX_DYN_<SLUG>_KEY`, or saved from the key dialog).
+
+The OpenAI provider uses the chat completions API, so OpenAI compatible gateways and proxies work with it as well. The `custom` provider accepts any OpenAI compatible server (Ollama, LM Studio, vLLM, and similar):
+
+```bash
+cortex -P custom -u http://localhost:11434/v1 -m llama3.2
+```
+
+Installs that already have an xAI key saved and no provider set stay on xAI.
+
+Aliases accepted by `--provider`: `gpt` (openai), `claude` (anthropic), `dashscope` or `alibaba` (qwen).
+
+## Configuration
+
+Options:
+
+| Flag | Meaning |
+|---|---|
+| `-P, --provider <id>` | Active provider (see table above) |
+| `-k, --api-key <key>` | API key for the active provider (saved to settings) |
+| `-u, --base-url <url>` | Override the provider base URL |
+| `-m, --model <model>` | Model id (saved as your default) |
+| `-p, --prompt <prompt>` | Run one prompt headlessly and exit |
+| `-d, --directory <dir>` | Working directory |
+| `-s, --session <id>` | Continue a saved session |
+
+Environment variables: `CORTEX_PROVIDER` and `CORTEX_MODEL` pick what Cortex uses, `CORTEX_MAX_TOKENS` caps replies, and each provider has its own key variable (listed above) and base URL override named after it (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OPENROUTER_BASE_URL`, `DEEPSEEK_BASE_URL`, `DASHSCOPE_BASE_URL`, `MIMO_BASE_URL`, `XAI_BASE_URL`, `OPENAI_COMPATIBLE_BASE_URL`). See `.env.example` for a full template. `CORTEX_DB_PATH` points the session store at a different SQLite file, which is handy for scripts and tests that should not touch `~/.cortex/cli/cortex.db`.
+
+Settings files:
+
+- User settings: `~/.cortex/cli/user-settings.json` (key, default model, provider, hooks, Telegram, MCP).
+- Project settings: `<project>/.cortex/cli/settings.json` (model, sandbox, provider override).
+- Project todos: `<project>/.cortex/cli/todos.json`.
+- Project memory: `<project>/.cortex/memory/MEMORY.md` (auto-written from session recaps, plus the latest compaction checkpoint under "Conversation Summary"; injected into every prompt). When a conversation nears the model's context window (from the Cortex catalog), older messages are summarised into a checkpoint automatically; `/compact` does it on demand. Local only: add `.cortex/` to the project's `.gitignore` so it stays out of commits.
+
+Project directories: the CLI creates the same `.cortex/` structure the Cortex IDE uses, so a project looks the same whether you open it in the IDE or in the terminal.
+
+| Directory | Purpose |
+| --- | --- |
+| `<project>/.cortex/memory/` | Project memory: `MEMORY.md` and session checkpoints. |
+| `<project>/.cortex/shots/` | Screenshots the agent takes to check its own work. |
+| `<project>/.cortex/experiments/` | One off scripts the agent writes to test, verify or measure something. |
+
+These three are created automatically the first time a session starts. They are scratch space for the agent, so keep them out of git along with the rest of `.cortex/`. The agent is told where they are and is asked not to drop that kind of file in the project root.
+
+Session resume: starting the CLI creates a new session unless you pass `-s latest` (or `-s <id>`). To resume the latest session automatically on every start, set `"resumeLatest": true` in user settings.
+
+Note: `~/.cortex` on its own belongs to the Cortex IDE. The CLI keeps all of its data under `~/.cortex/cli` and `<project>/.cortex/cli` (plus `<project>/.cortex/memory`, `<project>/.cortex/shots` and `<project>/.cortex/experiments`) so the two never collide.
+
+## Tools
+
+The agent can: run bash commands, read, write and edit files, search content with `grep`, find files with `glob`, track work with `todo_write`, ask you questions with `ask_user` (answered from the chat input or the terminal), delegate tasks to sub agents, manage schedules, query language servers, call MCP tools, and control the desktop (macOS). Destructive actions and shell commands can be confirmed or sandboxed (Shuru sandbox on macOS).
+
+## Skills
+
+Put a folder with a `SKILL.md` file under `.agents/skills/` in your repository or `~/.agents/skills/` for your user. The agent sees a catalog of skills in its system prompt and reads the ones that fit the task. List installed skills in the UI with `/skills`.
+
+## Development
+
+```bash
+bun install        # dependencies
+bun run typecheck  # tsc --noEmit
+bun run test       # vitest suite
+bun run lint       # biome check
+bun run build      # compile to dist/
+```
+
+Tests run under Node through vitest; a small shim maps `bun:sqlite` to `node:sqlite` for the test runner only, while the CLI itself runs on Bun.
+
+## License and attribution
+
+MIT, see [LICENSE](./LICENSE). This project is a fork of [grok-cli](https://github.com/superagent-ai/grok-cli) by Vibe Kit, used under the MIT license.
+
+Cortex CLI is not affiliated with, endorsed by, or sponsored by any model provider. Provider and model names are trademarks of their respective owners.

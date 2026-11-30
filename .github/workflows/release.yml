@@ -1,0 +1,274 @@
+name: Release
+
+# One tag, every install channel:
+#   curl -fsSL https://cortex-ide.app/install | bash      (macOS, Linux)
+#   irm https://cortex-ide.app/install.ps1 | iex          (Windows)
+#   npm install -g @cortex-ide/cli | bun install -g @cortex-ide/cli
+#   brew install Cortex-AI-IDE/tap/cortex
+# Each build runs on its own OS/CPU so OpenTUI's native package for that
+# system is the one compiled into the binary.
+
+on:
+  push:
+    tags:
+      - "cortex@*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to publish (for example cortex@1.2.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            build_output: cortex
+            asset_name: cortex-linux-x64
+          - runner: ubuntu-24.04-arm
+            build_output: cortex
+            asset_name: cortex-linux-arm64
+          - runner: macos-latest
+            build_output: cortex
+            asset_name: cortex-darwin-arm64
+          - runner: macos-13
+            build_output: cortex
+            asset_name: cortex-darwin-x64
+          - runner: windows-latest
+            build_output: cortex.exe
+            asset_name: cortex-windows-x64.exe
+
+    runs-on: ${{ matrix.runner }}
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.11
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Compile standalone binary
+        run: bun build --compile --outfile "release/${{ matrix.build_output }}" ./src/index.ts
+
+      - name: Smoke test the binary
+        shell: bash
+        run: ./release/${{ matrix.build_output }} --version
+
+      - name: Compute checksum (unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: release
+        run: |
+          cp "${{ matrix.build_output }}" "${{ matrix.asset_name }}"
+          shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256"
+
+      - name: Compute checksum (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: release
+        run: |
+          Copy-Item "${{ matrix.build_output }}" "${{ matrix.asset_name }}"
+          $hash = (Get-FileHash "${{ matrix.asset_name }}" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${{ matrix.asset_name }}" | Out-File -Encoding ascii "${{ matrix.asset_name }}.sha256"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/${{ matrix.asset_name }}
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: |
+            release/${{ matrix.asset_name }}
+            release/${{ matrix.asset_name }}.sha256
+
+  installer-smoke:
+    # Run the real installers against the files just built, on Linux and Windows.
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            asset_name: cortex-linux-x64
+          - runner: windows-latest
+            asset_name: cortex-windows-x64.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: built
+
+      - name: install.sh from the local binary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          chmod +x "built/${{ matrix.asset_name }}"
+          HOME="$RUNNER_TEMP/home" bash install.sh --binary "built/${{ matrix.asset_name }}" --no-modify-path
+          "$RUNNER_TEMP/home/.cortex/cli/bin/cortex" --version
+          test -f "$RUNNER_TEMP/home/.cortex/cli/install.json"
+
+      - name: install.ps1 from the local binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP "home"
+          New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
+          ./install.ps1 -Binary "built/${{ matrix.asset_name }}" -NoModifyPath
+          & (Join-Path $env:USERPROFILE ".cortex/cli/bin/cortex.exe") --version
+          if (-not (Test-Path (Join-Path $env:USERPROFILE ".cortex/cli/install.json"))) { throw "install.json missing" }
+
+  publish:
+    needs: [build, installer-smoke]
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ github.event.inputs.version }}"
+          else
+            tag="${{ github.ref_name }}"
+          fi
+          version="${tag#cortex@}"
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Merge checksums
+        shell: bash
+        run: |
+          cat release-assets/**/*.sha256 | sort > release-assets/checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ steps.tag.outputs.prerelease == 'true' }}
+          files: |
+            release-assets/**/cortex-linux-x64
+            release-assets/**/cortex-linux-arm64
+            release-assets/**/cortex-darwin-arm64
+            release-assets/**/cortex-darwin-x64
+            release-assets/**/cortex-windows-x64.exe
+            release-assets/checksums.txt
+            install.sh
+            install.ps1
+
+  npm:
+    # npm install -g @cortex-ide/cli: five per-system packages plus a launcher.
+    # Skipped until the NPM_TOKEN secret exists.
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.NPM_TOKEN != ''
+
+      - uses: oven-sh/setup-bun@v2
+        if: env.NPM_TOKEN != ''
+        with:
+          bun-version: 1.3.11
+
+      - uses: actions/setup-node@v4
+        if: env.NPM_TOKEN != ''
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@v4
+        if: env.NPM_TOKEN != ''
+        with:
+          path: release-assets
+
+      - name: Build npm packages
+        if: env.NPM_TOKEN != ''
+        run: bun scripts/build-npm-packages.ts --version "${{ needs.publish.outputs.version }}" --assets release-assets --out npm-dist
+
+      - name: Publish (platform packages first, then the launcher)
+        if: env.NPM_TOKEN != ''
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          tag=latest
+          [ "${{ needs.publish.outputs.prerelease }}" = "true" ] && tag=next
+          for dir in npm-dist/cli-*; do npm publish "$dir" --access public --tag "$tag"; done
+          npm publish npm-dist/cli --access public --tag "$tag"
+
+  homebrew:
+    # brew install Cortex-AI-IDE/tap/cortex. Skipped until the tap repo and token exist.
+    needs: publish
+    if: needs.publish.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != '' && env.TAP_REPO != ''
+
+      - uses: oven-sh/setup-bun@v2
+        if: env.TAP_TOKEN != '' && env.TAP_REPO != ''
+        with:
+          bun-version: 1.3.11
+
+      - uses: actions/download-artifact@v4
+        if: env.TAP_TOKEN != '' && env.TAP_REPO != ''
+        with:
+          path: release-assets
+
+      - name: Update the tap's formula
+        if: env.TAP_TOKEN != '' && env.TAP_REPO != ''
+        shell: bash
+        run: |
+          cat release-assets/**/*.sha256 | sort > checksums.txt
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" tap
+          mkdir -p tap/Formula
+          bun scripts/build-homebrew-formula.ts \
+            --version "${{ needs.publish.outputs.version }}" \
+            --tag "${{ needs.publish.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --checksums checksums.txt > tap/Formula/cortex.rb
+          cd tap
+          git config user.name "cortex-release-bot"
+          git config user.email "cortex-release-bot@users.noreply.github.com"
+          git add Formula/cortex.rb
+          git commit -m "cortex ${{ needs.publish.outputs.version }}" || exit 0
+          git push

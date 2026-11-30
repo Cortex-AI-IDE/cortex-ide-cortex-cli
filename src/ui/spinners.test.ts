@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import { AlphaCanvas } from "./spinner-canvas";
+import { drawLargeSpinner, largeSpinnerRows } from "./spinner-draw";
+import {
+  blendColor,
+  GENERIC_SPINNER_COLOR,
+  gridToCells,
+  SPINNER_COLORS,
+  SPINNER_KINDS,
+  spinnerCells,
+  spinnerForTool,
+  spinnerFrame,
+} from "./spinners";
+
+const BRAILLE = /^[⠀-⣿]{2}$/;
+
+describe("compact spinners", () => {
+  it("encodes a 4×4 brightness grid as two braille cells tinted by their brightest dot", () => {
+    expect(gridToCells(new Array(16).fill(0)).map((c) => c.char)).toEqual(["⠀", "⠀"]);
+    const grid = new Array(16).fill(0);
+    grid[0] = 0.4;
+    grid[15] = 0.9;
+    expect(gridToCells(grid)).toEqual([
+      { char: "⠁", alpha: 0.4 },
+      { char: "⢀", alpha: 0.9 },
+    ]);
+  });
+
+  it.each(SPINNER_KINDS)("%s renders two braille characters and animates", (kind) => {
+    const frames = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      const frame = spinnerFrame(kind, i * 0.08);
+      expect(frame).toMatch(BRAILLE);
+      frames.add(frame);
+    }
+    expect(frames.size).toBeGreaterThan(2);
+  });
+
+  it("fades: the arc's tail cell is dimmer than its head cell at some point in the turn", () => {
+    const contrasts = Array.from({ length: 20 }, (_, i) => {
+      const [a, b] = spinnerCells("arc", i * 0.05);
+      return Math.abs(a.alpha - b.alpha);
+    });
+    expect(Math.max(...contrasts)).toBeGreaterThan(0.3);
+  });
+});
+
+describe("spinner colours", () => {
+  it("uses the design demo's colour for each spinner", () => {
+    expect(SPINNER_COLORS.stack).toBe("#79c0ff");
+    expect(SPINNER_COLORS.pen).toBe("#56d364");
+    expect(SPINNER_COLORS.check).toBe("#e3b341");
+    expect(SPINNER_COLORS.todo).toBe("#a89df0");
+  });
+
+  it("maps tools to desktop's spinner with the demo colour", () => {
+    expect(spinnerForTool("bash")).toEqual({ kind: "dots", color: "#f0883e" });
+    expect(spinnerForTool("read_file")).toEqual({ kind: "arc", color: "#58a6ff" });
+    expect(spinnerForTool("write_file")).toEqual({ kind: "pen", color: "#56d364" });
+    expect(spinnerForTool("glob")).toEqual({ kind: "scatter", color: "#d2a8ff" });
+    expect(spinnerForTool("generate_plan")).toEqual({ kind: "check", color: "#e3b341" });
+    expect(spinnerForTool("task")).toEqual({ kind: "nodes", color: "#ff7b72" });
+  });
+
+  it("falls back to the generic grid for tools desktop has no spinner for", () => {
+    expect(spinnerForTool("computer_click")).toEqual({ kind: "grid", color: GENERIC_SPINNER_COLOR });
+  });
+
+  it("blends a colour onto the background like alpha", () => {
+    expect(blendColor("#ffffff", "#000000", 1)).toBe("#ffffff");
+    expect(blendColor("#ffffff", "#000000", 0)).toBe("#000000");
+    expect(blendColor("#58a6ff", "#000000", 0.5)).toBe("#2c5380");
+  });
+});
+
+describe("alpha canvas", () => {
+  it("fills a circle with full coverage inside and anti-aliased edges", () => {
+    const c = new AlphaCanvas(10, 10);
+    c.fillCircle(20, 20, 12, 1);
+    expect(c.at(5, 5)).toBeCloseTo(1);
+    expect(c.at(0, 0)).toBe(0);
+    const edge = Array.from(c.data).filter((a) => a > 0 && a < 1);
+    expect(edge.length).toBeGreaterThan(0);
+  });
+
+  it("composites source-over", () => {
+    const c = new AlphaCanvas(4, 4);
+    c.fillRoundRect(0, 0, 40, 40, 0, 0.5);
+    c.fillRoundRect(0, 0, 40, 40, 0, 0.5);
+    expect(c.at(1, 1)).toBeCloseTo(0.75);
+  });
+
+  it("follows canvas arc rules: anticlockwise from 0 to 30° sweeps the long way", () => {
+    const short = new AlphaCanvas(20, 20);
+    short.strokeArc(20, 20, 15, 0, Math.PI / 6, false, 2, 1);
+    const long = new AlphaCanvas(20, 20);
+    long.strokeArc(20, 20, 15, 0, Math.PI / 6, true, 2, 1);
+    const sum = (c: AlphaCanvas) => Array.from(c.data).reduce((a, b) => a + b, 0);
+    expect(sum(long)).toBeGreaterThan(sum(short) * 5);
+  });
+});
+
+describe("large spinners", () => {
+  it.each(SPINNER_KINDS)("%s draws something and animates", (kind) => {
+    const frames = new Set<string>();
+    let peak = 0;
+    for (let i = 0; i < 12; i++) {
+      const c = drawLargeSpinner(kind, i * 0.13, 10, 10);
+      peak = Math.max(peak, ...c.data);
+      frames.add(Array.from(c.data, (a) => a.toFixed(2)).join(","));
+    }
+    expect(peak).toBeGreaterThan(0.5);
+    expect(frames.size).toBeGreaterThan(3);
+  });
+
+  it("renders rows of half-block cells blended onto the background", () => {
+    const rows = largeSpinnerRows("todo", 0.3, 10, 5, "#a89df0", "#000000");
+    expect(rows).toHaveLength(5);
+    expect(rows.every((r) => r.length === 10)).toBe(true);
+    const cells = rows.flat();
+    expect(cells.some((c) => c.char === "▀" && c.fg && c.bg)).toBe(true);
+    expect(cells.some((c) => c.char === " " && !c.fg)).toBe(true);
+  });
+
+  it("snaps the thinking grid's squares to whole pixels with one-pixel gaps", () => {
+    // 12×12 → 3-pixel cells: 2-pixel squares, 1-pixel gaps, corners empty.
+    const c = drawLargeSpinner("grid", 1, 12, 12);
+    const row = Array.from({ length: 12 }, (_, x) => c.at(x, 4) > 0);
+    expect(row).toEqual([true, true, false, true, true, false, true, true, false, true, true, false]);
+    expect(c.at(0, 0)).toBe(0);
+    expect(c.at(10, 10)).toBe(0);
+  });
+});

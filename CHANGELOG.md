@@ -1,0 +1,194 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- One-command install on every OS, like opencode: `curl -fsSL https://cortex-ide.app/install | bash` (macOS, Linux), `irm https://cortex-ide.app/install.ps1 | iex` (Windows), `npm`/`bun install -g @cortex-ide/cli`, and a Homebrew formula. Releases now build five binaries (darwin-arm64, darwin-x64, linux-x64, linux-arm64, windows-x64), smoke-test them and the installers in CI, and publish the npm packages and tap formula when their secrets are set.
+- Windows support for the shell tool: commands run in Git Bash when installed (WSL's `System32\bash.exe` is skipped), otherwise PowerShell, or `CORTEX_SHELL`. The system prompt names the platform and shell so the model writes PowerShell when that is what runs.
+
+### Fixed
+- Intel Macs downloaded the Apple Silicon binary on install and update; they now get `cortex-darwin-x64`. Linux arm64 is a supported target.
+- `cortex uninstall` on Windows also removes the install folder from the user PATH.
+
+### Changed
+- Rebranded from grok-cli to Cortex CLI: `src/grok/` is now `src/llm/`, Grok-named symbols and copy are gone, and release assets, tags and the install script use `cortex` (`cortex-linux-x64`, `cortex@<version>`, `~/.cortex/cli`).
+- OpenRouter is the default provider for new installs. xAI stays available as a regular provider; installs that already have an xAI key and no provider set stay on xAI.
+- Provider settings are named after the provider, not Cortex: the xAI key is `XAI_API_KEY` (`CORTEX_API_KEY` removed), the custom endpoint uses `OPENAI_COMPATIBLE_API_KEY` / `OPENAI_COMPATIBLE_BASE_URL`, and the shared `CORTEX_BASE_URL` is replaced by per-provider overrides (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `XAI_BASE_URL`, ...).
+- Spinners are ported from Cortex Desktop: each tool kind gets its own animated spinner and colour (bash dots, read arc, edit orbit, grep bars, glob scatter, web pulse, sub-agent nodes, todo ring, thinking grid, and the rest of desktop's 18), replacing the generic `⬒⬔⬓⬕` spinner. Running tools now show their spinner instead of a static arrow.
+- A turn now ends as soon as the reply does: the session recap is written in the background and appears when ready, instead of keeping the prompt spinner running for up to 8 s. Headless runs still wait for the recap before exiting; quitting the TUI waits at most 1.5 s.
+- All spinners share one clock, so spinners on screen together stay in step.
+- Spinners now use the design demo's per-spinner colours, fade from a bright head to a dim tail. A large true-colour spinner (`CortexSpinnerLarge`, the demo's canvas code drawn with half-block pixels) is available for roomy spots such as overlays; chat status lines stay one line tall.
+- The start screen shows the Cortex logo and the tagline "Think Limitless. Build Beyond." instead of the starfield.
+- `cortex update` and the installers download from the Cortex-AI-IDE/cortex-ide-cortex-cli releases (`CORTEX_RELEASES_REPO` overrides).
+- Ctrl+V pastes from the system clipboard in the prompt and the API key dialog.
+- `/project` and `/models` accept a pasted path or search text: bracketed paste and Ctrl+V now land in the picker's query instead of being dropped, and pasted paths are cleaned up (quotes, `file://` URLs, `%20`, shell-escaped spaces).
+
+- Providers and models work like Cortex Desktop: the model list comes from the Cortex server's catalog (cached, offline-safe, falls back to Desktop's cache), `/models` lists every catalog group, picking a model switches to its provider (asking for its key if needed), and each provider remembers its own model.
+- New providers: Google Gemini (`GEMINI_API_KEY`) and Cortex server-defined providers (`dp/<slug>/<model>`, keys per provider via `CORTEX_DYN_<SLUG>_KEY`).
+- Fixed: a model saved under one provider (e.g. `grok-4.3`) no longer leaks into another; OpenRouter ids like `x-ai/grok-4.7` keep their prefix; switching provider no longer keeps the old provider's base URL.
+
+- Context compaction now works for every model, not only xAI's: the agent takes each model's context window from the Cortex catalog, so long sessions are summarised into a checkpoint instead of failing with "context too long".
+- `/compact` summarises older messages on demand.
+- Each compaction checkpoint is also written to `.cortex/memory/MEMORY.md` ("Conversation Summary", the section Cortex Desktop uses), so a new session picks up where the last one left off.
+- Trimming `MEMORY.md` no longer deletes Cortex Desktop's own sections.
+
+- Web search works with every provider (your SerpAPI key, then DuckDuckGo, then your Brave key, as in Cortex Desktop), and a new `web_fetch` tool reads web pages as plain text.
+
+- The built-in explore, vision and computer sub-agents run on your current model outside xAI (they used to ask every provider for xAI's `grok-4.3` and fail); vision checks the model accepts images first.
+- Desktop-control (`computer_*`) tools and the `computer` sub-agent are offered only on macOS, where agent-desktop works.
+
+### Removed
+- The unused self-update modal and update checker (`/update` now just says self-update is not configured yet).
+- The x402 crypto payments feature inherited from grok-cli: `src/payments`, `src/wallet`, the `wallet_info`, `wallet_history`, `fetch_payment_info` and `paid_request` tools, `cortex wallet`, `/wallet`, and the `@coinbase/agentkit` dependency. Cortex Desktop has no such feature.
+- The `grok` alias for `--provider` (use `xai`).
+
+### Added
+- Dedicated grep tool powered by npm ripgrep WASM (#263)
+- `/btw` command for side questions (#264)
+
+### Changed
+- Switched Telegram voice/audio transcription from whisper.cpp to Grok STT (`/v1/stt`); removed `whisper-cli`, `ffmpeg`, and model-download requirements (#266, #265)
+- Install script warns when auto-resolving to a pre-release version (#269)
+- Release workflow publishes Sigstore build-provenance attestations (#271)
+
+### Fixed
+- RC version tags are published as GitHub prereleases (#268)
+
+## [1.1.5-rc5] - 2026-04-15
+
+### Fixed
+- Pipe MCP stdio server stderr to prevent logs bleeding into TUI (#259)
+
+## [1.1.5-rc4] - 2026-04-11
+
+### Added
+- Per-mode default models via `modeModels` in user settings (#258)
+
+## [1.1.5-rc3] - 2026-04-09
+
+### Added
+- LSP support with server catalog and diagnostics (#255)
+
+## [1.1.5-rc2] - 2026-04-07
+
+### Added
+- x402 payment protocol support via AgentKit (#252)
+- Brin.sh security scanning for x402 payments (#253)
+
+## [1.1.5-rc1] - 2026-04-05
+
+### Added
+- Programmable hooks system with 17 lifecycle events (#248)
+
+## [1.1.4] - 2026-04-05
+
+### Added
+- Binary release workflow, install script, and self-management CLI commands (#241)
+- Auto-open generated images and videos in the default OS viewer (#244)
+
+### Changed
+- Verify command (#240)
+
+### Fixed
+- Unbound `tmp_dir` variable error in install script (#242) (#243)
+
+## [1.1.3] - 2026-04-01
+
+### Added
+- @-mention file autocomplete (#236)
+
+## [1.1.2] - 2026-04-01
+
+### Added
+- Switch computer sub-agent to agent-desktop (#233)
+
+### Removed
+- Tracked telegram pair code from repo (#234)
+
+## [1.1.1] - 2026-04-01
+
+### Added
+- Verify workflow with sandboxed testing and browser smoke checks (#228)
+- Batch mode for headless Grok CLI runs (#231)
+
+## [1.1.0] - 2026-03-26
+
+### Added
+- CLI update checker (#223)
+
+### Changed
+- Replace commit scan with PR security scan (#224)
+
+### Fixed
+- Issue with schedule modal (#226)
+
+## [1.0.0-rc7] - 2026-03-26
+
+### Added
+- Scheduled headless runs with daemon and agent tools (#214)
+- Shuru sandbox mode for agent shell execution (#215)
+- Configurable sandbox settings (network, resources, ports, secrets) (#217)
+
+## [1.0.0-rc6] - 2026-03-24
+
+### Added
+- Telegram file attachments — `telegram_send_file` tool for uploading media to Telegram chats (#212)
+- Telegram voice/audio transcription via local whisper.cpp with auto model download and ffmpeg conversion (#210)
+- Built-in Vision sub-agent for image validation through xAI Responses API (#209)
+- Grok media tools (#207)
+- Changelog (#206)
+
+### Changed
+- Updated app UI (#206)
+- Clarify terminal support and unofficial status (#204)
+
+### Fixed
+- Mirror Telegram tool activity in TUI (#202)
+
+## [1.0.0-rc5] - 2026-03-23
+
+### Fixed
+- Only send reasoningEffort for grok-3-mini (#200)
+
+## [1.0.0-rc4] - 2026-03-23
+
+### Added
+- Support for multi-agent Grok models (#197)
+- Custom sub-agents with /agents TUI and reliable interrupt (#192)
+- Loading animation on streaming (#190)
+
+### Changed
+- Clarify headless json output format
+
+## [1.0.0-rc3] - 2026-03-22
+
+### Added
+- JSON output mode for headless runs (#185)
+- Test helper coverage for rewrite utilities (#184)
+- Compaction (#183)
+- Support for review command (#182)
+
+### Fixed
+- Use package.json version instead of hardcoded "1.0.0" (#188)
+
+### Removed
+- Grok.md support (#181)
+
+## [1.0.0-rc2] - 2026-03-20
+
+### Fixed
+- Lint issues (#180)
+
+### Changed
+- Asset link in README.md
+- Image source link in README.md (#179)
+- Readme and version (#178)
+
+## [1.0.0-rc1] - 2026-03-20
+
+Initial release.
