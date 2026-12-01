@@ -113,3 +113,6 @@ skills-lock.json
 
 # Secrets / credentials
 telegram-pair-code.txt
+
+# Local docs (not tracked)
+docs/
