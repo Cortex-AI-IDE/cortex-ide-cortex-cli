@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.9] - 2026-12-01
+
+### Added
+- Update notice: once a day Cortex checks for a newer release in the background and shows `↑ Cortex CLI <version> is available · run cortex update` above the prompt and on the start screen. npm and Homebrew installs are shown their own update command. Set `CORTEX_NO_UPDATE_CHECK=1` to turn it off.
+
+### Fixed
+- `cortex update` works: it downloads the latest release for your system, checks its SHA-256 and replaces the binary. It used to print "Self-update is not configured".
+
 ## [1.1.8] - 2026-12-01
 
 ### Added

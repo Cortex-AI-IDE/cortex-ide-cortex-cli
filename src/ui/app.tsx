@@ -75,6 +75,7 @@ import {
 } from "../utils/settings";
 import { discoverSkills, formatSkillsForChat } from "../utils/skills";
 import { formatSubagentName } from "../utils/subagent-display";
+import { checkForUpdate, type UpdateNotice } from "../utils/update-check";
 import { buildVerifyPrompt } from "../verify/entrypoint";
 import {
   buildSubagentBrowseRows,
@@ -505,6 +506,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const btwStateRef = useRef<BtwState | null>(null);
   const [askQuestions, setAskQuestions] = useState<PlanQuestion[] | null>(null);
   const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null);
   const askResolveRef = useRef<((answer: string) => void) | null>(null);
 
   // ask_user shows its questions in the same panel as plan questions; the
@@ -2196,6 +2198,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   useEffect(() => agent.onRecapUpdated((recap) => setSessionRecap(recap)), [agent]);
   useEffect(() => onCatalogChange(() => setCatalogVersion((v) => v + 1)), []);
   useEffect(() => onDynamicProvidersChange(() => setCatalogVersion((v) => v + 1)), []);
+  // A newer release: checked in the background, at most once a day (utils/update-check.ts).
+  useEffect(() => {
+    let live = true;
+    void checkForUpdate(startupConfig.version).then((notice) => {
+      if (live) setUpdateNotice(notice);
+    });
+    return () => {
+      live = false;
+    };
+  }, [startupConfig.version]);
   // New server data while the key dialog is open: rebuild its list and keep
   // the selected provider selected.
   // biome-ignore lint/correctness/useExhaustiveDependencies: catalogVersion is the change signal
@@ -2542,6 +2554,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     showAgentsModal ||
     showAgentsEditor;
 
+  // Width the start screen's bottom-right label needs, so the folder path beside it can shorten.
+  const footerRightWidth = updateNotice
+    ? `${updateNotice.latest} available · ${updateNotice.command}  v${startupConfig.version}`.length
+    : `v${startupConfig.version}`.length;
   const planQuestions = askQuestions ?? activePlan?.questions ?? [];
   const showPlanPanel = planQuestions.length > 0;
   const isSinglePlan = planQuestions.length === 1 && planQuestions[0]?.type !== "multiselect";
@@ -3637,6 +3653,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                 <TodoPanel t={t} todos={todos} />
               ) : null}
               {sessionRecap ? <RecapBanner t={t} recap={sessionRecap} /> : null}
+              {updateNotice ? <UpdateBanner t={t} notice={updateNotice} /> : null}
               <PromptBox
                 t={t}
                 inputRef={inputRef}
@@ -3724,10 +3741,20 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             <box flexGrow={1} minHeight={0} />
           </box>
           <box paddingLeft={2} paddingRight={2} paddingBottom={1} flexDirection="row" flexShrink={0}>
-            <text fg={t.textDim}>{agent.getCwd().replace(os.homedir(), "~")}</text>
+            <text fg={t.textDim}>
+              {shortenPathStart(agent.getCwd().replace(os.homedir(), "~"), width - footerRightWidth - 8)}
+            </text>
             {sandboxMode === "shuru" ? <text fg="#f97316">{" · sandbox"}</text> : null}
             <box flexGrow={1} />
-            <text fg={t.textDim}>{`v${startupConfig.version}`}</text>
+            {updateNotice ? (
+              <text>
+                <span style={{ fg: t.planOptionCheck }}>{`${updateNotice.latest} available · `}</span>
+                <span style={{ fg: t.text }}>{updateNotice.command}</span>
+                <span style={{ fg: t.textDim }}>{`  v${startupConfig.version}`}</span>
+              </text>
+            ) : (
+              <text fg={t.textDim}>{`v${startupConfig.version}`}</text>
+            )}
           </box>
         </>
       )}
@@ -3933,6 +3960,18 @@ function RecapBanner({ t, recap }: { t: Theme; recap: string }) {
       <text>
         <span style={{ fg: t.textDim }}>{"※ recap: "}</span>
         <span style={{ fg: t.textMuted }}>{recap}</span>
+      </text>
+    </box>
+  );
+}
+
+function UpdateBanner({ t, notice }: { t: Theme; notice: UpdateNotice }) {
+  return (
+    <box width="100%" paddingBottom={1}>
+      <text>
+        <span style={{ fg: t.planOptionCheck }}>{`↑ Cortex CLI ${notice.latest} is available · `}</span>
+        <span style={{ fg: t.textMuted }}>{"run "}</span>
+        <span style={{ fg: t.text }}>{notice.command}</span>
       </text>
     </box>
   );
@@ -5904,6 +5943,11 @@ function compactTaskLabel(label: string): string {
   const words = label.trim().split(/\s+/).filter(Boolean);
   if (words.length <= 3) return label.trim() || "Working";
   return `${words.slice(0, 3).join(" ")}...`;
+}
+/** Keep the end of a path, which names the folder: "…/projects/my-app". */
+function shortenPathStart(p: string, max: number): string {
+  if (max < 8 || p.length <= max) return p.length <= Math.max(max, 8) ? p : `…${p.slice(-7)}`;
+  return `…${p.slice(-(max - 1))}`;
 }
 function trunc(s: string, n: number): string {
   return s.length <= n ? s : `${s.slice(0, n)}…`;

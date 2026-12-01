@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProvider } from "../llm/client";
 import {
   createSdkProvider,
@@ -78,11 +81,28 @@ describe("provider-aware settings", () => {
   const envKeys = ["CORTEX_PROVIDER", "OPENAI_API_KEY", "OPENAI_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"];
   const saved: Record<string, string | undefined> = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
 
+  // An empty home, so keys saved in the real ~/.cortex/cli/user-settings.json
+  // cannot answer for the environment these tests set up.
+  let home = "";
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-registry-home-"));
+    vi.stubEnv("HOME", home);
+    vi.resetModules();
+    vi.doMock("os", async () => {
+      const actual = await vi.importActual<typeof import("os")>("os");
+      return { ...actual, default: { ...actual, homedir: () => home }, homedir: () => home };
+    });
+  });
+
   afterEach(() => {
     for (const key of envKeys) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
+    vi.unstubAllEnvs();
+    vi.doUnmock("os");
+    vi.resetModules();
+    fs.rmSync(home, { recursive: true, force: true });
   });
 
   it("reads provider and api key from the environment", async () => {
