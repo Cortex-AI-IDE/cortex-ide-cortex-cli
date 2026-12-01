@@ -1,3 +1,4 @@
+import type { AskQuestion } from "../tools/ask-user";
 import type { Plan, PlanQuestion } from "../types/index";
 import type { Theme } from "./theme";
 
@@ -221,7 +222,7 @@ function QuestionBody({ t, question: q, state }: { t: Theme; question: PlanQuest
                 key={opt.id}
                 backgroundColor={isFocused ? t.selectedBg : undefined}
                 paddingLeft={1}
-                flexDirection="row"
+                flexDirection="column"
               >
                 <text>
                   <span style={{ fg: t.textMuted }}>{`${i + 1}. `}</span>
@@ -234,6 +235,11 @@ function QuestionBody({ t, question: q, state }: { t: Theme; question: PlanQuest
                   </span>
                   {isPicked && !isMulti ? <span style={{ fg: t.planOptionCheck }}>{" ✓"}</span> : null}
                 </text>
+                {opt.description ? (
+                  <box paddingLeft={isMulti ? 7 : 3}>
+                    <text fg={t.textMuted}>{opt.description}</text>
+                  </box>
+                ) : null}
               </box>
             );
           })}
@@ -334,13 +340,22 @@ function formatAnswer(q: PlanQuestion, answers: PlanAnswers): string {
   return arr.map((id) => q.options?.find((o) => o.id === id)?.label ?? id).join(", ");
 }
 
+/** Desktop-style ask_user questions as panel questions (ids q1.., options o1..). */
+export function askToPlanQuestions(questions: AskQuestion[]): PlanQuestion[] {
+  return questions.map((q, qi) => ({
+    id: `q${qi + 1}`,
+    question: q.question,
+    header: q.header,
+    type: !q.options?.length ? "text" : q.multiSelect ? "multiselect" : "select",
+    options: q.options?.map((o, oi) => ({ id: `o${oi + 1}`, label: o.label, description: o.description })),
+  }));
+}
+
 export function formatPlanAnswers(questions: PlanQuestion[], answers: PlanAnswers): string {
-  const parts: string[] = ["Here are my answers to the plan questions:\n"];
+  return formatQuestionAnswers(questions, answers, "Here are my answers to the plan questions:\n");
+}
 
-  for (const q of questions) {
-    const val = formatAnswer(q, answers);
-    parts.push(`- ${q.question}: ${val}`);
-  }
-
-  return parts.join("\n");
+/** One "- question: answer" line per question under a heading. */
+export function formatQuestionAnswers(questions: PlanQuestion[], answers: PlanAnswers, heading: string): string {
+  return [heading, ...questions.map((q) => `- ${q.question}: ${formatAnswer(q, answers)}`)].join("\n");
 }

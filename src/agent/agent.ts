@@ -57,6 +57,7 @@ import {
   recordUsageEvent,
   SessionStore,
 } from "../storage/index";
+import type { AskUserHandler } from "../tools/ask-user";
 import { BashTool } from "../tools/bash";
 import { isDesktopControlSupported } from "../tools/computer";
 import { type ScheduleDaemonStatus, ScheduleManager, type StoredSchedule } from "../tools/schedule";
@@ -610,7 +611,7 @@ export class Agent {
   private planContext: string | null = null;
   private subagentStatusListeners = new Set<(status: SubagentStatus | null) => void>();
   private sendTelegramFile: ((filePath: string) => Promise<ToolResult>) | null = null;
-  private askUser: ((question: string, options?: string[]) => Promise<string>) | null = null;
+  private askUser: AskUserHandler | null = null;
   private batchApi = false;
   private sessionStartHookFired = false;
   private recapsEnabled = true;
@@ -722,7 +723,7 @@ export class Agent {
     this.sendTelegramFile = fn;
   }
 
-  setAskUserHandler(fn: ((question: string, options?: string[]) => Promise<string>) | null): void {
+  setAskUserHandler(fn: AskUserHandler | null): void {
     this.askUser = fn;
   }
 
@@ -2168,6 +2169,7 @@ export class Agent {
             sendTelegramFile: this.sendTelegramFile ?? undefined,
             sessionId: this.session?.id ?? undefined,
             providerId: this.providerId,
+            askUser: this.askUser ?? undefined,
           });
           let tools: ToolSet = runtime.modelInfo?.supportsClientTools === false ? {} : baseTools;
           if (this.mode === "agent" && runtime.modelInfo?.supportsClientTools !== false) {

@@ -15,18 +15,15 @@ import { parseEnvLines, parseHeaderLines } from "../mcp/parse-headers";
 import { toMcpServerId, validateMcpServerConfig } from "../mcp/validate";
 import { readProjectMemory } from "../memory/project-memory";
 import { getAnyModelInfo, getModelGroups, modelsForProvider, onCatalogChange } from "../providers/catalog";
-import {
-  dynamicKeyEnvName,
-  getDynamicProvider,
-  onDynamicProvidersChange,
-  parseDynamicModelId,
-} from "../providers/dynamic";
-import { PROVIDER_IDS, PROVIDER_REGISTRY, type ProviderId } from "../providers/registry";
+import { getDynamicProvider, onDynamicProvidersChange, parseDynamicModelId } from "../providers/dynamic";
+import { getKeyProviders, type KeyProviderRow, keyProvidersFor } from "../providers/key-providers";
+import { PROVIDER_REGISTRY, type ProviderId } from "../providers/registry";
 import type { RecentProject } from "../storage/index";
 import { createTelegramBridge, type TelegramBridgeHandle } from "../telegram/bridge";
 import { approvePairingCode } from "../telegram/pairing";
 import { createTurnCoordinator } from "../telegram/turn-coordinator";
 import type { ScheduleDaemonStatus, StoredSchedule } from "../tools/schedule";
+import { type TodoItem, todosFromToolArgs } from "../tools/todos";
 import type {
   AgentMode,
   ChatEntry,
@@ -103,7 +100,9 @@ import { Markdown } from "./markdown";
 import { buildMcpBrowseRows, McpBrowserModal, McpEditorModal } from "./mcp-modal";
 import { createEmptyMcpEditorDraft, type McpEditorDraft, type McpEditorField } from "./mcp-modal-types";
 import {
+  askToPlanQuestions,
   formatPlanAnswers,
+  formatQuestionAnswers,
   initialPlanQuestionsState,
   PlanQuestionsPanel,
   type PlanQuestionsState,
@@ -124,6 +123,7 @@ import {
 } from "./telegram-turn-ui";
 import { getCompactTuiSelectionText } from "./terminal-selection-text";
 import { dark, type Theme } from "./theme";
+import { AskAnswersView, TodoPanel, TodoUpdateLine } from "./todo-panel";
 
 type ContextStats = {
   contextWindow: number;
@@ -492,33 +492,36 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [sessionRecap, setSessionRecap] = useState<string | null>(() => agent.getSessionRecap());
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
-  const [apiKeyProvider, setApiKeyProvider] = useState<ProviderId>(() => getProviderId());
+  const [apiKeyRows, setApiKeyRows] = useState<KeyProviderRow[]>([]);
+  const [apiKeyIndex, setApiKeyIndex] = useState(0);
+  const apiKeyIndexRef = useRef(0);
+  apiKeyIndexRef.current = apiKeyIndex;
   /** Set when the key dialog is asking for one server-defined provider's key. */
-  const [apiKeySlug, setApiKeySlug] = useState<string | null>(null);
   const [showSlashMenu, setShowSlashMenu] = useState(false);
   const [slashMenuIndex, setSlashMenuIndex] = useState(0);
   const [slashSearchQuery, setSlashSearchQuery] = useState("");
   const [btwState, setBtwState] = useState<BtwState | null>(null);
   const btwAbortRef = useRef<AbortController | null>(null);
   const btwStateRef = useRef<BtwState | null>(null);
-  const pendingAskRef = useRef<((answer: string) => void) | null>(null);
+  const [askQuestions, setAskQuestions] = useState<PlanQuestion[] | null>(null);
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const askResolveRef = useRef<((answer: string) => void) | null>(null);
 
-  // Route ask_user tool questions into the chat: the question is appended as
-  // an assistant entry and the tool resolves when the user types a reply.
+  // ask_user shows its questions in the same panel as plan questions; the
+  // tool resolves when the user submits or dismisses the panel.
   useEffect(() => {
-    agent.setAskUserHandler(async (question, options) => {
-      const formatted =
-        options && options.length > 0
-          ? `${question}\n\nOptions:\n${options.map((option, i) => `  ${i + 1}. ${option}`).join("\n")}`
-          : question;
-      setMessages((prev) => [...prev, { type: "assistant", content: formatted, timestamp: new Date() }]);
+    agent.setAskUserHandler(async (questions) => {
+      askResolveRef.current?.("The question was replaced by a newer one.");
+      setPqs(initialPlanQuestionsState());
+      setAskQuestions(askToPlanQuestions(questions));
       return new Promise<string>((resolve) => {
-        pendingAskRef.current = resolve;
+        askResolveRef.current = resolve;
       });
     });
     return () => {
       agent.setAskUserHandler(null);
-      pendingAskRef.current = null;
+      askResolveRef.current?.("The user closed Cortex before answering.");
+      askResolveRef.current = null;
     };
   }, [agent]);
   const [reasoningEffortByModel, setReasoningEffortByModel] = useState<Record<string, ReasoningEffort>>(() =>
@@ -1341,6 +1344,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         setActivePlan(toolResult.plan);
         setPqs(initialPlanQuestionsState());
       }
+      if (toolCall.function.name === "todo_write" && toolResult.success) {
+        setTodos(todosFromToolArgs(toolCall.function.arguments) ?? []);
+      }
 
       setActiveToolCalls([]);
       setTimeout(scrollToBottom, 10);
@@ -1619,10 +1625,11 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
   const openApiKeyModal = useCallback((provider?: ProviderId, slug?: string) => {
     showApiKeyModalRef.current = true;
-    const next = provider ?? getProviderId();
-    // The dialog cycles built-in providers; a server provider is asked for by slug.
-    setApiKeyProvider(next === "dynamic" && !slug ? "openrouter" : next);
-    setApiKeySlug(next === "dynamic" ? (slug ?? null) : null);
+    // The server's provider list, like Desktop's Provider API Keys panel,
+    // opened on the provider asked for (a server provider by slug).
+    const { rows, index } = keyProvidersFor(getKeyProviders(), provider ?? getProviderId(), slug);
+    setApiKeyRows(rows);
+    setApiKeyIndex(index);
     setApiKeyError(null);
     setShowApiKeyModal(true);
   }, []);
@@ -1655,13 +1662,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     setShowApiKeyModal(false);
   }, []);
 
-  const cycleApiKeyProvider = useCallback((dir: number) => {
-    setApiKeyProvider((current) => {
-      const idx = PROVIDER_IDS.indexOf(current);
-      return PROVIDER_IDS[(idx + dir + PROVIDER_IDS.length) % PROVIDER_IDS.length];
-    });
-    setApiKeyError(null);
-  }, []);
+  const cycleApiKeyProvider = useCallback(
+    (dir: number) => {
+      const count = apiKeyRows.length;
+      if (count > 1) setApiKeyIndex((i) => (i + dir + count) % count);
+      setApiKeyError(null);
+    },
+    [apiKeyRows.length],
+  );
 
   const submitApiKey = useCallback(() => {
     const apiKey = (apiKeyInputRef.current?.plainText || "").trim();
@@ -1673,12 +1681,20 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       setApiKeyError("That key looks too short.");
       return;
     }
+    const row = apiKeyRows[apiKeyIndex];
+    if (!row) return;
+    const apiKeySlug = row.provider === "dynamic" ? row.slug : undefined;
     if (apiKeySlug) {
       // One server-defined provider's key: saved by slug, never sent to the Cortex server.
       saveDynamicKey(apiKeySlug, apiKey);
       const pending = pendingModelRef.current;
       pendingModelRef.current = null;
-      const modelId = pending?.provider === "dynamic" ? pending.modelId : undefined;
+      // The model picked before the key was asked for, else this provider's
+      // first model, so chat works right after saving.
+      const modelId =
+        pending?.provider === "dynamic" && parseDynamicModelId(pending.modelId)?.[0] === apiKeySlug
+          ? pending.modelId
+          : getDynamicProvider(apiKeySlug)?.models[0]?.id;
       agent.setProvider("dynamic", apiKey);
       if (modelId) {
         agent.setModel(modelId);
@@ -1689,11 +1705,11 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       showApiKeyModalRef.current = false;
       setHasApiKey(true);
       setApiKeyError(null);
-      setApiKeySlug(null);
       setShowApiKeyModal(false);
       apiKeyInputRef.current?.clear();
       return;
     }
+    const apiKeyProvider = row.provider;
     const def = PROVIDER_REGISTRY[apiKeyProvider];
     // Only guard the prefixes that are stable for the vendor. Everything else
     // is accepted here and validated by the API call itself.
@@ -1728,7 +1744,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     if (getTelegramBotToken()) {
       startTelegramBridge();
     }
-  }, [agent, apiKeyProvider, apiKeySlug, startTelegramBridge]);
+  }, [agent, apiKeyIndex, apiKeyRows, startTelegramBridge]);
 
   useEffect(() => {
     hasApiKeyRef.current = hasApiKey;
@@ -2020,6 +2036,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       setSessionRecap(agent.getSessionRecap());
       setActivePlan(null);
       setPqs(initialPlanQuestionsState());
+      setTodos([]);
       replacePasteBlocks([]);
       queuedMessagesRef.current = [];
       setQueuedMessages([]);
@@ -2179,6 +2196,18 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   useEffect(() => agent.onRecapUpdated((recap) => setSessionRecap(recap)), [agent]);
   useEffect(() => onCatalogChange(() => setCatalogVersion((v) => v + 1)), []);
   useEffect(() => onDynamicProvidersChange(() => setCatalogVersion((v) => v + 1)), []);
+  // New server data while the key dialog is open: rebuild its list and keep
+  // the selected provider selected.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: catalogVersion is the change signal
+  useEffect(() => {
+    if (!showApiKeyModalRef.current) return;
+    setApiKeyRows((prev) => {
+      const current = prev[apiKeyIndexRef.current];
+      const { rows, index } = keyProvidersFor(getKeyProviders(), current?.provider ?? getProviderId(), current?.slug);
+      setApiKeyIndex(index);
+      return rows;
+    });
+  }, [catalogVersion]);
   useEffect(
     () => () => {
       for (const unsubscribe of telegramSubagentUnsubsRef.current.values()) {
@@ -2513,24 +2542,48 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     showAgentsModal ||
     showAgentsEditor;
 
-  const showPlanPanel = !!activePlan?.questions?.length;
-  const planQuestions = activePlan?.questions ?? [];
+  const planQuestions = askQuestions ?? activePlan?.questions ?? [];
+  const showPlanPanel = planQuestions.length > 0;
   const isSinglePlan = planQuestions.length === 1 && planQuestions[0]?.type !== "multiselect";
   const planTabCount = isSinglePlan ? 1 : planQuestions.length + 1;
   const isPlanConfirmTab = !isSinglePlan && pqs.tab === planQuestions.length;
 
-  const dismissPlan = useCallback(() => {
-    setActivePlan(null);
+  // The chat keeps the record through the ask_user tool row (AskAnswersView).
+  const finishAsk = useCallback((answer: string) => {
+    const resolve = askResolveRef.current;
+    askResolveRef.current = null;
+    setAskQuestions(null);
     setPqs(initialPlanQuestionsState());
+    resolve?.(answer);
   }, []);
 
-  const submitPlanAnswers = useCallback(() => {
-    if (!activePlan?.questions?.length) return;
-    const text = formatPlanAnswers(activePlan.questions, pqs.answers);
+  const dismissPlan = useCallback(() => {
+    if (askQuestions) {
+      finishAsk(
+        "The user dismissed the question without answering. Do not ask it again; continue with a stated assumption or stop and say what you need.",
+      );
+      return;
+    }
     setActivePlan(null);
     setPqs(initialPlanQuestionsState());
-    processMessage(text);
-  }, [activePlan, pqs.answers, processMessage]);
+  }, [askQuestions, finishAsk]);
+
+  // `answers` is passed when the last pick happens in the same event, since
+  // pqs.answers in this closure does not have it yet.
+  const submitPlanAnswers = useCallback(
+    (answers = pqs.answers) => {
+      if (askQuestions) {
+        finishAsk(formatQuestionAnswers(askQuestions, answers, "User answers:"));
+        return;
+      }
+      if (!activePlan?.questions?.length) return;
+      const text = formatPlanAnswers(activePlan.questions, answers);
+      setActivePlan(null);
+      setPqs(initialPlanQuestionsState());
+      processMessage(text);
+    },
+    [activePlan, askQuestions, finishAsk, pqs.answers, processMessage],
+  );
 
   const handlePlanSelect = useCallback(
     (q: PlanQuestion, idx: number, options: { id: string; label: string }[], showCustom: boolean) => {
@@ -2565,7 +2618,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       } else {
         setPqs((s) => ({ ...s, answers: { ...s.answers, [q.id]: opt.id } }));
         if (isSinglePlan) {
-          submitPlanAnswers();
+          submitPlanAnswers({ ...pqs.answers, [q.id]: opt.id });
           return;
         }
         setPqs((s) => ({ ...s, tab: s.tab + 1, selected: 0 }));
@@ -2612,14 +2665,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                 } else if (q.type === "text") {
                   setPqs((s) => ({ ...s, editing: false, answers: { ...s.answers, [qId]: text } }));
                   if (isSinglePlan) {
-                    submitPlanAnswers();
+                    submitPlanAnswers({ ...pqs.answers, [qId]: text });
                     return;
                   }
                   setPqs((s) => ({ ...s, tab: s.tab + 1, selected: 0 }));
                 } else {
                   setPqs((s) => ({ ...s, editing: false, answers: { ...s.answers, [qId]: text } }));
                   if (isSinglePlan) {
-                    submitPlanAnswers();
+                    submitPlanAnswers({ ...pqs.answers, [qId]: text });
                     return;
                   }
                   setPqs((s) => ({ ...s, tab: s.tab + 1, selected: 0 }));
@@ -2956,7 +3009,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           return;
         }
         if (key.name === "up" || key.name === "down") {
-          if (!apiKeySlug) cycleApiKeyProvider(key.name === "up" ? -1 : 1);
+          cycleApiKeyProvider(key.name === "up" ? -1 : 1);
           return;
         }
         if (key.ctrl && key.name === "v") {
@@ -3343,7 +3396,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       filteredModels,
       selectModel,
       subagentModels,
-      apiKeySlug,
       applyImagePaste,
       filteredSlashItems,
       handleExit,
@@ -3496,14 +3548,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       openApiKeyModal();
       return;
     }
-    const pendingAsk = pendingAskRef.current;
-    if (pendingAsk) {
-      // The user is answering an ask_user question, not starting a new turn.
-      pendingAskRef.current = null;
-      setMessages((prev) => [...prev, { type: "user", content: displayText, timestamp: new Date() }]);
-      pendingAsk(displayText);
-      return;
-    }
     const { enhancedMessage } = processAtMentions(message.trim(), agent.getCwd());
     if (isProcessingRef.current) {
       queuedMessagesRef.current.push({ text: enhancedMessage, displayText });
@@ -3589,6 +3633,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             {btwState && <BtwOverlay state={btwState} theme={t} />}
             {/* Prompt */}
             <box flexShrink={0} flexDirection="column">
+              {todos.length > 0 && (isProcessing || todos.some((todo) => todo.status !== "completed")) ? (
+                <TodoPanel t={t} todos={todos} />
+              ) : null}
               {sessionRecap ? <RecapBanner t={t} recap={sessionRecap} /> : null}
               <PromptBox
                 t={t}
@@ -3691,8 +3738,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           height={height}
           inputRef={apiKeyInputRef}
           error={apiKeyError}
-          provider={apiKeyProvider}
-          dynamicSlug={apiKeySlug}
+          row={apiKeyRows[apiKeyIndex]}
+          position={apiKeyIndex + 1}
+          total={apiKeyRows.length}
           onSubmit={submitApiKey}
         />
       )}
@@ -4163,8 +4211,9 @@ function ApiKeyModal({
   height,
   inputRef,
   error,
-  provider,
-  dynamicSlug,
+  row,
+  position,
+  total,
   onSubmit,
 }: {
   t: Theme;
@@ -4172,18 +4221,19 @@ function ApiKeyModal({
   height: number;
   inputRef: React.RefObject<TextareaRenderable | null>;
   error: string | null;
-  provider: ProviderId;
-  dynamicSlug: string | null;
+  row: KeyProviderRow | undefined;
+  position: number;
+  total: number;
   onSubmit: () => void;
 }) {
   const overlayBg = "#000000cc" as string;
-  const panelWidth = Math.min(68, width - 6);
-  const panelHeight = 14;
-  const spec = dynamicSlug ? getDynamicProvider(dynamicSlug) : undefined;
-  const def = spec
-    ? { label: spec.name, apiKeyEnv: dynamicKeyEnvName(spec.slug) }
-    : { label: PROVIDER_REGISTRY[provider].label, apiKeyEnv: PROVIDER_REGISTRY[provider].apiKeyEnv };
+  const panelWidth = Math.min(72, width - 6);
+  const panelHeight = 16;
   const top = bottomAlignedModalTop(height, panelHeight);
+  const name = row?.name ?? "provider";
+  const fallbackHint = row ? API_KEY_PLACEHOLDERS[row.provider] : "";
+  const placeholder = row?.keyHint ? `${row.keyHint}...` : fallbackHint;
+  const canCycle = total > 1;
 
   return (
     <box
@@ -4208,24 +4258,26 @@ function ApiKeyModal({
           <text fg={t.primary}>
             <b>{"Add API key"}</b>
           </text>
-          <text fg={t.textMuted}>{"esc"}</text>
+          <text fg={t.textMuted}>{canCycle ? `${position}/${total}  esc` : "esc"}</text>
         </box>
         <box paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.text}>{`Paste your ${def.label} key to unlock chat.`}</text>
+          <text fg={t.text}>{`Paste your ${name} key to unlock chat.`}</text>
         </box>
         <box paddingLeft={2} paddingRight={2} paddingTop={1} flexDirection="row" alignItems="center" gap={1}>
-          <text fg={t.textMuted}>{spec ? " " : "◀"}</text>
-          <text fg={t.primary}>{def.label}</text>
+          <text fg={t.textMuted}>{canCycle ? "◀" : " "}</text>
+          <text fg={t.primary}>
+            <b>{name}</b>
+          </text>
+          {row?.description ? <text fg={t.textMuted}>{`· ${row.description}`}</text> : null}
           <box flexGrow={1} />
-          <text fg={t.textDim}>{def.apiKeyEnv}</text>
-          <text fg={t.textMuted}>{spec ? " " : "▶"}</text>
+          <text fg={t.textMuted}>{canCycle ? "▶" : " "}</text>
         </box>
         <box paddingLeft={2} paddingRight={2} paddingTop={1}>
           <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1} width="100%">
             <textarea
               ref={inputRef}
               focused={true}
-              placeholder={spec ? spec.keyPrefixHint || API_KEY_PLACEHOLDERS.dynamic : API_KEY_PLACEHOLDERS[provider]}
+              placeholder={placeholder}
               textColor={t.text}
               backgroundColor={t.backgroundElement}
               placeholderColor={t.textMuted}
@@ -4237,14 +4289,27 @@ function ApiKeyModal({
             />
           </box>
         </box>
+        <box paddingLeft={2} paddingRight={2} paddingTop={1} flexDirection="column">
+          {row?.signupUrl ? (
+            <text>
+              <span style={{ fg: t.textMuted }}>{"Get a key: "}</span>
+              <span style={{ fg: t.text }}>{row.signupUrl}</span>
+            </text>
+          ) : null}
+          {row?.envName ? <text fg={t.textDim}>{`Or set ${row.envName} in your environment.`}</text> : null}
+        </box>
         <box flexGrow={1} minHeight={0} />
-        <box paddingLeft={2} paddingRight={2} paddingTop={2} paddingBottom={1}>
+        <box paddingLeft={2} paddingRight={2} paddingBottom={1}>
           {error ? (
             <text fg={t.diffRemovedFg}>{error}</text>
           ) : (
             <text>
-              <span style={{ fg: t.primary }}>{"↑↓ "}</span>
-              <span style={{ fg: t.textMuted }}>{"provider  ·  "}</span>
+              {canCycle ? (
+                <>
+                  <span style={{ fg: t.primary }}>{"↑↓ "}</span>
+                  <span style={{ fg: t.textMuted }}>{"provider  ·  "}</span>
+                </>
+              ) : null}
               <span style={{ fg: t.primary }}>{"enter "}</span>
               <span style={{ fg: t.textMuted }}>{"save  ·  "}</span>
               <span style={{ fg: t.primary }}>{"esc "}</span>
@@ -4361,6 +4426,14 @@ function MessageView({
 
       if (name === "generate_plan" && plan) {
         return <PlanView plan={plan} t={t} />;
+      }
+
+      if (name === "ask_user" && entry.toolResult?.success) {
+        return <AskAnswersView t={t} toolCall={entry.toolCall} output={entry.content} />;
+      }
+
+      if (name === "todo_write" && entry.toolResult?.success) {
+        return <TodoUpdateLine t={t} todos={todosFromToolArgs(entry.toolCall?.function.arguments ?? "") ?? []} />;
       }
 
       if (name === "task" && entry.toolResult?.task) {
@@ -5818,6 +5891,8 @@ function toolLabel(tc: ToolCall): string {
   if (tc.function.name === "process_stop") return `Stop process ${args}`;
   if (tc.function.name === "process_list") return "List processes";
   if (tc.function.name === "generate_plan") return "Generating plan...";
+  if (tc.function.name === "todo_write") return "Updating tasks";
+  if (tc.function.name === "ask_user") return "Asking you a question";
   return trunc(`${tc.function.name} ${args}`, 80);
 }
 function sanitizeContent(raw: string): string {

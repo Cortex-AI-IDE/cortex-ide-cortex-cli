@@ -82,6 +82,39 @@ describe("parseModelConfig", () => {
     expect(catalog?.byId.has("auto")).toBe(false);
   });
 
+  it("keeps the server's BYOK provider directory in its order", async () => {
+    const { parseModelConfig } = await importWithHome(tempHome());
+    const catalog = parseModelConfig({
+      ...SAMPLE,
+      providers: [
+        { slug: "openrouter", name: "OpenRouter", kind: "byok", sort_order: 50, key_prefix_hint: "sk-or-" },
+        { slug: "auto", name: "Auto", kind: "router", togglable: false, sort_order: 0 },
+        {
+          slug: "alibaba",
+          name: "Qwen",
+          description: "Alibaba Model Studio",
+          kind: "byok",
+          sort_order: 60,
+          signup_url: "https://example.test/keys",
+        },
+        { slug: "mistral", name: "Mistral", kind: "subscription", togglable: false, sort_order: 90 },
+        { slug: "deepseek", name: "DeepSeek", kind: "byok", sort_order: 20 },
+        { slug: "unknown-vendor", name: "Unknown", kind: "byok", sort_order: 5 },
+      ],
+    });
+    expect(catalog?.directory.map((p) => [p.slug, p.provider])).toEqual([
+      ["deepseek", "deepseek"],
+      ["openrouter", "openrouter"],
+      ["alibaba", "qwen"],
+    ]);
+    expect(catalog?.directory[1].keyHint).toBe("sk-or-");
+    expect(catalog?.directory[2]).toMatchObject({
+      description: "Alibaba Model Studio",
+      signupUrl: "https://example.test/keys",
+    });
+    expect(parseModelConfig(SAMPLE)?.directory).toEqual([]);
+  });
+
   it("rejects payloads without usable groups", async () => {
     const { parseModelConfig } = await importWithHome(tempHome());
     expect(parseModelConfig(null)).toBeNull();

@@ -4,7 +4,7 @@ import { executePostToolFailureHooks, executePostToolHooks, executePreToolHooks 
 import { isLspToolEnabled, queryLsp } from "../lsp/runtime";
 import { LSP_TOOL_OPERATIONS } from "../lsp/types";
 import type { ProviderId } from "../providers/registry";
-import { executeAskUser } from "../tools/ask-user";
+import { type AskUserHandler, executeAskUser, MAX_OPTIONS, MAX_QUESTIONS } from "../tools/ask-user";
 import type { BashTool } from "../tools/bash";
 import {
   computerClick,
@@ -53,7 +53,7 @@ interface CreateToolsOptions {
   sendTelegramFile?: (filePath: string) => Promise<ToolResult>;
   sessionId?: string;
   providerId?: ProviderId;
-  askUser?: (question: string, options?: string[]) => Promise<string>;
+  askUser?: AskUserHandler;
 }
 
 export function createTools(
@@ -242,13 +242,39 @@ export function createTools(
 
     ask_user: tool({
       description:
-        "Ask the user a question and wait for their answer. Use when a decision is genuinely theirs (approach choice, ambiguous requirement, permission for a risky action). Offer short numbered options when choices apply. Do not ask for facts you can look up yourself.",
+        "Ask the user 1-4 multiple-choice questions and wait for their answers. Use when a decision is genuinely theirs (approach choice, ambiguous requirement, permission for a risky action); do not ask for facts you can look up yourself. The user sees ONLY the question panel, so make it self-explanatory: each question says what you found or what the situation is and what you need decided, and every option says what you will do if it is chosen. The user can always type their own answer instead.",
       inputSchema: z.object({
-        question: z.string().describe("The question to ask, clear and specific"),
-        options: z.array(z.string()).optional().describe("Optional short answer choices to offer"),
+        questions: z
+          .array(
+            z.object({
+              question: z
+                .string()
+                .describe(
+                  "1-2 full sentences with the context the user needs: what you found or are about to do, and what you need them to decide",
+                ),
+              header: z.string().optional().describe("Short label shown as the question's tab (max 12 chars)"),
+              options: z
+                .array(
+                  z.object({
+                    label: z.string().describe("Short option title (a few words)"),
+                    description: z
+                      .string()
+                      .optional()
+                      .describe("One sentence: what you will do if this is chosen and what it changes"),
+                  }),
+                )
+                .max(MAX_OPTIONS)
+                .optional()
+                .describe("2-4 options; leave out for a free-text question"),
+              multiSelect: z.boolean().optional().describe("Allow picking more than one option (default false)"),
+            }),
+          )
+          .min(1)
+          .max(MAX_QUESTIONS)
+          .describe("The questions (1-4), shown together"),
       }),
-      execute: async ({ question, options: choices }) => {
-        return executeAskUser({ question, options: choices }, options.askUser);
+      execute: async ({ questions }) => {
+        return executeAskUser({ questions }, options.askUser);
       },
     }),
 

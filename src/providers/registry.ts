@@ -180,7 +180,11 @@ export const PROVIDER_REGISTRY: Record<ProviderId, ProviderDefinition> = {
   },
 };
 
-/** Desktop's chat-provider order (ProviderRegistry._CHAT_PROVIDERS), then xAI and custom. */
+/**
+ * Desktop's chat-provider order (ProviderRegistry._CHAT_PROVIDERS), then xAI and custom.
+ * The key dialog lists the server's provider directory instead (providers/key-providers.ts)
+ * and falls back to this order, minus xAI and custom, only when there is no catalog.
+ */
 export const PROVIDER_IDS: ProviderId[] = [
   "openrouter",
   "anthropic",

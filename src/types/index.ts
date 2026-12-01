@@ -20,7 +20,7 @@ export interface PlanQuestion {
   question: string;
   header?: string;
   type: "select" | "multiselect" | "text";
-  options?: { id: string; label: string }[];
+  options?: { id: string; label: string; description?: string }[];
 }
 
 export interface Plan {

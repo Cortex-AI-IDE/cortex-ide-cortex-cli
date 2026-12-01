@@ -92,3 +92,24 @@ export function executeTodoWrite(rawTodos: unknown, cwd: string): ToolResult {
       lines.join("\n"),
   };
 }
+
+/** The todo list a todo_write call carried, or null if the call was not one. */
+export function todosFromToolArgs(rawArgs: string): TodoItem[] | null {
+  try {
+    const parsed = JSON.parse(rawArgs) as { todos?: unknown };
+    if (!Array.isArray(parsed.todos)) return null;
+    return parsed.todos.filter(
+      (t): t is TodoItem => !!t && typeof t === "object" && typeof (t as TodoItem).content === "string",
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function todoProgress(todos: TodoItem[]): { done: number; total: number; active?: TodoItem } {
+  return {
+    done: todos.filter((t) => t.status === "completed").length,
+    total: todos.length,
+    active: todos.find((t) => t.status === "in_progress"),
+  };
+}

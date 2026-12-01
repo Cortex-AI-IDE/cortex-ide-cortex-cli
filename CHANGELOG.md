@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The API key dialog lists providers the way Cortex Desktop does, from the Cortex server: its BYOK provider directory in server order, then server-published providers such as Radox AI, each with its description, key hint and signup link. Custom OpenAI-compatible endpoints and xAI are no longer in the dialog; they stay configurable through their env vars and `--provider`.
+- Live Tasks panel above the prompt for `todo_write` (done, in progress, pending), and Desktop-style `ask_user` questions: 1-4 questions with headers, options with descriptions, multi-select and a typed answer, chosen in a panel. Fixed: the main chat never passed the question handler to the tool, so questions were always skipped.
 - One-command install on every OS, like opencode: `curl -fsSL https://cortex-ide.app/install | bash` (macOS, Linux), `irm https://cortex-ide.app/install.ps1 | iex` (Windows), `npm`/`bun install -g @cortex-ide/cli`, and a Homebrew formula. Releases now build five binaries (darwin-arm64, darwin-x64, linux-x64, linux-arm64, windows-x64), smoke-test them and the installers in CI, and publish the npm packages and tap formula when their secrets are set.
 - Windows support for the shell tool: commands run in Git Bash when installed (WSL's `System32\bash.exe` is skipped), otherwise PowerShell, or `CORTEX_SHELL`. The system prompt names the platform and shell so the model writes PowerShell when that is what runs.
 

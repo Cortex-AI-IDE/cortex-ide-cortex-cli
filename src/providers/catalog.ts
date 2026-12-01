@@ -61,9 +61,22 @@ export interface CatalogGroup {
   models: CatalogModel[];
 }
 
+/** One row of the server's provider directory (a provider the user brings a key for). */
+export interface CatalogProvider {
+  provider: ProviderId;
+  slug: string;
+  name: string;
+  description: string;
+  keyHint: string;
+  signupUrl: string;
+  sortOrder: number;
+}
+
 export interface ParsedCatalog {
   version: string;
   groups: CatalogGroup[];
+  /** BYOK providers in the server's order, like Desktop's Provider API Keys list. */
+  directory: CatalogProvider[];
   /** model id (and alias) → model */
   byId: Map<string, CatalogModel>;
 }
@@ -88,7 +101,7 @@ function num(v: unknown): number | undefined {
 /** Validate the server payload. Returns null when unusable, so callers keep what they have. */
 export function parseModelConfig(data: unknown): ParsedCatalog | null {
   if (!data || typeof data !== "object") return null;
-  const raw = data as { groups?: unknown; version?: unknown };
+  const raw = data as { groups?: unknown; version?: unknown; providers?: unknown };
   if (!Array.isArray(raw.groups) || raw.groups.length === 0) return null;
 
   const groups: CatalogGroup[] = [];
@@ -144,7 +157,38 @@ export function parseModelConfig(data: unknown): ParsedCatalog | null {
     if (models.length) groups.push({ label, provider, models });
   }
   if (!groups.length) return null;
-  return { version: String(raw.version ?? ""), groups, byId };
+  return { version: String(raw.version ?? ""), groups, byId, directory: parseDirectory(raw.providers) };
+}
+
+/**
+ * The payload's `providers` list as Desktop's key panel reads it: rows the
+ * server marks `togglable: false` ("auto" routing, subscription services) and
+ * non-BYOK rows have no key to paste, and slugs without a CLI provider are
+ * left out.
+ */
+function parseDirectory(rows: unknown): CatalogProvider[] {
+  if (!Array.isArray(rows)) return [];
+  const out: CatalogProvider[] = [];
+  for (const r of rows) {
+    if (!r || typeof r !== "object") continue;
+    const row = r as Record<string, unknown>;
+    const slug = String(row.slug ?? "")
+      .trim()
+      .toLowerCase();
+    const provider = DESKTOP_PROVIDERS[slug];
+    if (!provider || row.togglable === false || String(row.kind ?? "byok") !== "byok") continue;
+    if (out.some((p) => p.provider === provider)) continue;
+    out.push({
+      provider,
+      slug,
+      name: String(row.name ?? "").trim() || PROVIDER_REGISTRY[provider].label,
+      description: String(row.description ?? "").trim(),
+      keyHint: String(row.key_prefix_hint ?? "").trim(),
+      signupUrl: String(row.signup_url ?? "").trim(),
+      sortOrder: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : out.length,
+    });
+  }
+  return out.sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
 // ── Disk cache ──────────────────────────────────────────────────────────────
@@ -251,6 +295,10 @@ export function onCatalogChange(listener: () => void): () => void {
 export function getCatalog(): ParsedCatalog | null {
   ensureLoaded();
   return state.catalog;
+}
+
+export function getProviderDirectory(): CatalogProvider[] {
+  return getCatalog()?.directory ?? [];
 }
 
 export function getCatalogSource(): CatalogSource {
