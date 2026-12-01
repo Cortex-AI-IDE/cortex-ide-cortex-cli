@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { largeSpinnerRows } from "../spinner-draw.js";
-import { blendColor, SPINNER_INTERVAL_MS, type SpinnerStyle, spinnerCells } from "../spinners.js";
+import { blendColor, SPINNER_INTERVAL_MS, type SpinnerStyle, spinnerFrame } from "../spinners.js";
 import { dark } from "../theme.js";
 
 /** Lowest brightness a compact spinner cell is drawn at, so dim tails stay visible on black. */
@@ -45,15 +45,9 @@ function useSpinnerClock(): number {
  */
 export function CortexSpinner({ kind, color, background = dark.background }: SpinnerStyle & { background?: string }) {
   const t = useSpinnerClock();
+  const frame = spinnerFrame(kind, t);
   return (
-    <>
-      {spinnerCells(kind, t).map((cell, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: always exactly two cells in fixed order
-        <span key={i} style={{ fg: blendColor(color, background, Math.max(MIN_CELL_ALPHA, cell.alpha)) }}>
-          {cell.char}
-        </span>
-      ))}
-    </>
+    <span style={{ fg: blendColor(color, background, Math.max(MIN_CELL_ALPHA, frame.alpha)) }}>{frame.chars}</span>
   );
 }
 

@@ -4,44 +4,43 @@ import { drawLargeSpinner, largeSpinnerRows } from "./spinner-draw";
 import {
   blendColor,
   GENERIC_SPINNER_COLOR,
-  gridToCells,
   SPINNER_COLORS,
   SPINNER_KINDS,
-  spinnerCells,
   spinnerForTool,
   spinnerFrame,
 } from "./spinners";
 
-const BRAILLE = /^[⠀-⣿]{2}$/;
-
 describe("compact spinners", () => {
-  it("encodes a 4×4 brightness grid as two braille cells tinted by their brightest dot", () => {
-    expect(gridToCells(new Array(16).fill(0)).map((c) => c.char)).toEqual(["⠀", "⠀"]);
-    const grid = new Array(16).fill(0);
-    grid[0] = 0.4;
-    grid[15] = 0.9;
-    expect(gridToCells(grid)).toEqual([
-      { char: "⠁", alpha: 0.4 },
-      { char: "⢀", alpha: 0.9 },
-    ]);
-  });
-
-  it.each(SPINNER_KINDS)("%s renders two braille characters and animates", (kind) => {
+  it.each(SPINNER_KINDS)("%s renders a Unicode character and animates", (kind) => {
     const frames = new Set<string>();
     for (let i = 0; i < 40; i++) {
-      const frame = spinnerFrame(kind, i * 0.08);
-      expect(frame).toMatch(BRAILLE);
-      frames.add(frame);
+      const frame = spinnerFrame(kind, i * 0.06);
+      expect(frame.chars.length).toBeGreaterThan(0);
+      expect(frame.alpha).toBeGreaterThanOrEqual(0);
+      expect(frame.alpha).toBeLessThanOrEqual(1);
+      frames.add(frame.chars);
     }
-    expect(frames.size).toBeGreaterThan(2);
+    // Each spinner should produce at least 2 different frames during animation
+    expect(frames.size).toBeGreaterThan(1);
   });
 
-  it("fades: the arc's tail cell is dimmer than its head cell at some point in the turn", () => {
-    const contrasts = Array.from({ length: 20 }, (_, i) => {
-      const [a, b] = spinnerCells("arc", i * 0.05);
-      return Math.abs(a.alpha - b.alpha);
-    });
-    expect(Math.max(...contrasts)).toBeGreaterThan(0.3);
+  it("arc spinner rotates through different arc characters", () => {
+    const chars = new Set<string>();
+    for (let i = 0; i < 16; i++) {
+      chars.add(spinnerFrame("arc", i * 0.1).chars);
+    }
+    // Should have multiple different arc characters
+    expect(chars.size).toBeGreaterThan(2);
+  });
+
+  it("bars spinner produces 5 bar characters", () => {
+    const frame = spinnerFrame("bars", 0.5);
+    expect(frame.chars.length).toBe(5);
+  });
+
+  it("dots spinner produces 3 dot characters", () => {
+    const frame = spinnerFrame("dots", 0.5);
+    expect(frame.chars.length).toBe(3);
   });
 });
 
