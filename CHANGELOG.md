@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.8] - 2026-12-01
+
 ### Added
 - The API key dialog lists providers the way Cortex Desktop does, from the Cortex server: its BYOK provider directory in server order, then server-published providers such as Radox AI, each with its description, key hint and signup link. Custom OpenAI-compatible endpoints and xAI are no longer in the dialog; they stay configurable through their env vars and `--provider`.
 - Live Tasks panel above the prompt for `todo_write` (done, in progress, pending), and Desktop-style `ask_user` questions: 1-4 questions with headers, options with descriptions, multi-select and a typed answer, chosen in a panel. Fixed: the main chat never passed the question handler to the tool, so questions were always skipped.
@@ -18,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cortex uninstall` on Windows also removes the install folder from the user PATH.
 
 ### Changed
+- Spinners use crisp Unicode shapes at 17 fps instead of the braille dot grid, which looked blurry in many terminal fonts.
 - Rebranded from grok-cli to Cortex CLI: `src/grok/` is now `src/llm/`, Grok-named symbols and copy are gone, and release assets, tags and the install script use `cortex` (`cortex-linux-x64`, `cortex@<version>`, `~/.cortex/cli`).
 - OpenRouter is the default provider for new installs. xAI stays available as a regular provider; installs that already have an xAI key and no provider set stay on xAI.
 - Provider settings are named after the provider, not Cortex: the xAI key is `XAI_API_KEY` (`CORTEX_API_KEY` removed), the custom endpoint uses `OPENAI_COMPATIBLE_API_KEY` / `OPENAI_COMPATIBLE_BASE_URL`, and the shared `CORTEX_BASE_URL` is replaced by per-provider overrides (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `XAI_BASE_URL`, ...).
