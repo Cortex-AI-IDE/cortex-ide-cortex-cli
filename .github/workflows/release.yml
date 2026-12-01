@@ -36,7 +36,7 @@ jobs:
           - runner: macos-latest
             build_output: cortex
             asset_name: cortex-darwin-arm64
-          - runner: macos-13
+          - runner: macos-15-intel
             build_output: cortex
             asset_name: cortex-darwin-x64
           - runner: windows-latest
