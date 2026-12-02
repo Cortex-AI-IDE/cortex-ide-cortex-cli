@@ -1,5 +1,6 @@
 import type { Renderable } from "@opentui/core";
 import { TextBufferRenderable } from "@opentui/core";
+import { stripWidthPadding } from "../utils/text-width-rules";
 
 /** Subset of OpenTUI Selection used for clipboard (avoid private package subpaths). */
 export type TuiSelectionSnapshot = {
@@ -38,6 +39,11 @@ function sortReadingOrder(a: TextBufferRenderable, b: TextBufferRenderable): num
  * when the joined text is still huge.
  */
 export function getCompactTuiSelectionText(selection: TuiSelectionSnapshot): string {
+  // The invisible width padding (ui/text-width.ts) is display-only.
+  return stripWidthPadding(compactSelectionText(selection));
+}
+
+function compactSelectionText(selection: TuiSelectionSnapshot): string {
   let buffers = selectedTextBuffersOnly(selection);
   if (buffers.length === 0) return selection.getSelectedText();
 

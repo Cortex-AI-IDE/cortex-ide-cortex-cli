@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { resolveTelegramAudioInputSettings } from "./settings";
 
 describe("resolveTelegramAudioInputSettings", () => {
-  it("returns xAI speech-to-text defaults when audio input is unset", () => {
+  it("is on and follows the account's voice languages when unset", () => {
     expect(resolveTelegramAudioInputSettings(undefined)).toEqual({
       enabled: true,
-      language: "en",
+      language: "",
     });
   });
 

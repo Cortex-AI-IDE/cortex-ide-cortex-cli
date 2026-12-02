@@ -1,10 +1,11 @@
 import { Bot } from "grammy";
+import { checkAccess } from "../account/subscription";
 import type { Agent } from "../agent/agent";
 import type { ToolCall, ToolResult } from "../types/index";
-import { loadUserSettings, resolveTelegramStreamSettings } from "../utils/settings";
+import { loadUserSettings, resolveTelegramStreamSettings, telegramPromptsAllowed } from "../utils/settings";
 import { getTelegramAudioSource, transcribeTelegramAudioMessage } from "./audio-input";
 import { splitTelegramMessage, TELEGRAM_MAX_MESSAGE } from "./limits";
-import { registerPairingCode } from "./pairing";
+import { looksLikePairingCode, redeemPairingCode } from "./pairing";
 import { runTelegramPartialReply } from "./preview-stream";
 import { sendFileToTelegram } from "./send-file";
 import type { TurnCoordinator } from "./turn-coordinator";
@@ -22,17 +23,54 @@ export interface TelegramBridgeOptions {
   onToolCalls?: (event: { turnKey: string; userId: number; toolCalls: ToolCall[] }) => void;
   onToolResult?: (event: { turnKey: string; userId: number; toolCall: ToolCall; toolResult: ToolResult }) => void;
   onError?: (message: string) => void;
+  /** A phone redeemed the pairing code. */
+  onPaired?: (userId: number) => void;
+  /** Polling started, stopped, or failed (conflict, bad token). */
+  onStatus?: (status: TelegramBridgeStatus) => void;
+}
+
+export type TelegramBridgeState = "starting" | "running" | "conflict" | "bad-token" | "locked" | "stopped";
+
+export interface TelegramBridgeStatus {
+  state: TelegramBridgeState;
+  botUsername?: string;
+  lastError?: string;
 }
 
 export interface TelegramBridgeHandle {
   start: () => void;
   stop: () => Promise<void>;
   sendDm: (userId: number, text: string) => Promise<void>;
+  /** Send to every paired chat; failures for one chat do not stop the others. */
+  notify: (text: string) => Promise<void>;
+  getStatus: () => TelegramBridgeStatus;
 }
+
+export const CONFLICT_MESSAGE =
+  "Another program is using this Telegram bot right now, most likely Cortex Desktop's Telegram. " +
+  "Telegram sends each message to only one of them. Turn it off there (Telegram → Disconnect → Unpair, or close Desktop), " +
+  "or give the CLI its own bot from @BotFather.";
+export const BAD_TOKEN_MESSAGE = "Telegram rejected the bot token. Paste a new one in /telegram → Change token.";
+
+/** What a polling error means, so the user gets a reason instead of raw API text. */
+export function classifyTelegramError(err: unknown): { state: TelegramBridgeState; message: string } {
+  const text = err instanceof Error ? err.message : String(err);
+  const code = (err as { error_code?: number })?.error_code;
+  if (code === 409 || /409|terminated by other getUpdates|Conflict/i.test(text)) {
+    return { state: "conflict", message: CONFLICT_MESSAGE };
+  }
+  if (code === 401 || code === 404 || /401|Unauthorized|Not Found/i.test(text)) {
+    return { state: "bad-token", message: BAD_TOKEN_MESSAGE };
+  }
+  return { state: "stopped", message: `Telegram stopped: ${text}` };
+}
+
+export const PAIR_HINT = "Open Cortex CLI, type /telegram, choose Show pairing code, then send /pair CODE here.";
 
 export function createTelegramBridge(opts: TelegramBridgeOptions): TelegramBridgeHandle {
   const bot = new Bot(opts.token);
   let running = false;
+  const status: TelegramBridgeStatus = { state: "stopped" };
 
   const buildTurnKey = (ctx: { chat: { id: number }; message: { message_id: number } }) =>
     `telegram:${ctx.chat.id}:${ctx.message.message_id}`;
@@ -43,7 +81,7 @@ export function createTelegramBridge(opts: TelegramBridgeOptions): TelegramBridg
 
     const approved = opts.getApprovedUserIds();
     if (!approved.includes(userId)) {
-      await ctx.reply("Not paired yet. Send /pair to get a code, then approve in Cortex CLI.");
+      await ctx.reply(`Not paired yet. ${PAIR_HINT}`);
       return null;
     }
 
@@ -209,25 +247,57 @@ export function createTelegramBridge(opts: TelegramBridgeOptions): TelegramBridg
     }
   };
 
-  bot.command("start", async (ctx) => {
-    await ctx.reply("Send /pair to link this chat to Cortex CLI, then approve the code in the terminal.");
-  });
-
-  bot.command("pair", async (ctx) => {
+  const pair = async (ctx: { from?: { id?: number }; reply: (text: string) => Promise<unknown> }, code: string) => {
     const userId = ctx.from?.id;
     if (userId === undefined) return;
-    const code = registerPairingCode(userId);
-    await ctx.reply(
-      `Your pairing code: ${code}\nEnter this code in Cortex CLI (/remote-control → Telegram) to approve.`,
-    );
+    const result = redeemPairingCode(code, userId);
+    if (!result.ok) {
+      await ctx.reply(result.error);
+      return;
+    }
+    opts.onPaired?.(userId);
+    await ctx.reply("Paired with Cortex CLI. Send a message here to run it as a prompt.");
+  };
+
+  bot.command("start", async (ctx) => {
+    await ctx.reply(`Cortex CLI on Telegram. ${PAIR_HINT}`);
+  });
+
+  // Desktop's direction: the code is shown in Cortex CLI and sent from here.
+  bot.command("pair", async (ctx) => {
+    const code = String(ctx.match ?? "").trim();
+    if (!code) {
+      await ctx.reply(PAIR_HINT);
+      return;
+    }
+    await pair(ctx, code);
   });
 
   bot.on("message:text", async (ctx) => {
     const text = ctx.message.text;
     if (text.startsWith("/")) return;
 
+    // A bare code from a not-yet-paired chat is a pairing attempt.
+    const fromId = ctx.from?.id;
+    if (fromId !== undefined && !opts.getApprovedUserIds().includes(fromId) && looksLikePairingCode(text)) {
+      await pair(ctx, text);
+      return;
+    }
+
     const userId = await ensureApprovedUser(ctx);
     if (userId === null) return;
+
+    if (!telegramPromptsAllowed(loadUserSettings().telegram)) {
+      await ctx.reply("Prompts from Telegram are off in Cortex CLI. Turn on Allow prompts in /telegram.");
+      return;
+    }
+
+    // The plan can lapse while the bridge runs (the answer is cached for a few minutes).
+    const access = await checkAccess("Telegram");
+    if (!access.ok) {
+      await ctx.reply(access.message);
+      return;
+    }
 
     await runAgentTurn(ctx, userId, text, text);
   });
@@ -244,25 +314,64 @@ export function createTelegramBridge(opts: TelegramBridgeOptions): TelegramBridg
     opts.onError?.(err instanceof Error ? err.message : String(err));
   });
 
+  const startPolling = () => {
+    void Promise.resolve(
+      bot.start({
+        allowed_updates: ["message"],
+        drop_pending_updates: true,
+        onStart: (me) => {
+          status.state = "running";
+          status.botUsername = me.username;
+          opts.onStatus?.({ ...status });
+        },
+      }),
+    ).catch((err: unknown) => {
+      running = false;
+      const { state, message } = classifyTelegramError(err);
+      status.state = state;
+      status.lastError = message;
+      opts.onStatus?.({ ...status });
+      opts.onError?.(message);
+    });
+  };
+
   return {
     start() {
       if (running) return;
       running = true;
-      void bot
-        .start({
-          allowed_updates: ["message"],
-          drop_pending_updates: true,
-        })
-        .catch((err: unknown) => {
-          running = false;
-          opts.onError?.(err instanceof Error ? err.message : String(err));
-        });
+      status.state = "starting";
+      status.lastError = undefined;
+      // Telegram is a Cortex plan service, as in Desktop: check before polling.
+      void checkAccess("Telegram").then((access) => {
+        if (access.ok) return startPolling();
+        running = false;
+        status.state = "locked";
+        status.lastError = access.message;
+        opts.onStatus?.({ ...status });
+        opts.onError?.(access.message);
+      });
     },
 
     async stop() {
       if (!running) return;
       await bot.stop();
       running = false;
+      status.state = "stopped";
+      opts.onStatus?.({ ...status });
+    },
+
+    async notify(text: string) {
+      for (const userId of opts.getApprovedUserIds()) {
+        try {
+          for (const part of splitTelegramMessage(text)) await bot.api.sendMessage(userId, part);
+        } catch {
+          // A chat that blocked the bot should not stop the others.
+        }
+      }
+    },
+
+    getStatus() {
+      return { ...status };
     },
 
     async sendDm(userId: number, text: string) {

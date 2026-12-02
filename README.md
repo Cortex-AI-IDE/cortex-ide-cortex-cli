@@ -9,8 +9,9 @@ Cortex CLI is a terminal based AI coding agent with bring your own key (BYOK) su
 - Agent tools: bash, read file, write file, edit file, grep, glob, todo list, ask user, task delegation, schedules, LSP, MCP, web search, web fetch, and desktop computer control (macOS).
 - Sessions with transcripts and recaps, per-project memory (`.cortex/memory/MEMORY.md`, auto-updated from recaps and injected into every prompt), sub agents, hooks, project instructions (AGENTS.md), workspace trust, and an optional Telegram remote control bridge.
 - Agent skills loaded from `.agents/skills/<name>/SKILL.md` (project) and `~/.agents/skills/<name>/SKILL.md` (user). The `planning-and-task-breakdown` skill is included.
-- Web search and web fetch for every provider: `search_web` tries your `SERPAPI_API_KEY`, then DuckDuckGo (no key needed), then your `BRAVE_API_KEY`, like Cortex Desktop; `web_fetch` reads any page as plain text. With the xAI provider, `search_web` uses xAI's own search.
-- xAI exclusive features (X search, image and video generation, Batch API, voice transcription) are available when the xAI provider is active and hidden otherwise.
+- Web search and web fetch for every provider, like Cortex Desktop: `search_web` tries your `SERPAPI_API_KEY`, then DuckDuckGo, then your `BRAVE_API_KEY`; `web_fetch` reads any page as plain text. Both are Cortex plan services (your own SerpAPI or Brave key opens `search_web` without one). With the xAI provider, `search_web` uses xAI's own search on your xAI key.
+- xAI exclusive features (X search, image and video generation, Batch API) are available when the xAI provider is active and hidden otherwise.
+- Cortex account (`cortex login`, shared with Cortex Desktop): with an active plan it unlocks the hosted services, Telegram remote control, Telegram voice notes (English, Malayalam and the other voice languages) and web search/fetch, with any provider.
 
 ## Install
 
@@ -173,6 +174,23 @@ cortex -P custom -u http://localhost:11434/v1 -m llama3.2
 Installs that already have an xAI key saved and no provider set stay on xAI.
 
 Aliases accepted by `--provider`: `gpt` (openai), `claude` (anthropic), `dashscope` or `alibaba` (qwen).
+
+## Cortex account
+
+Chat never needs an account: every provider uses your own key. The hosted services need a signed-in account with an active plan ($10/month or $80/year, https://cortex-ide.app/pricing/), as in Cortex Desktop:
+
+- **Telegram** remote control (`/telegram`, `cortex telegram-bridge`).
+- **Telegram voice notes**: a voice message to your paired bot is transcribed by the server (English, Malayalam and the other languages you pick on the website's Voice input page) and sent to the agent as text, whichever provider you chat with.
+- **Web search and web fetch** (`search_web`, `web_fetch`). Your own `SERPAPI_API_KEY` or `BRAVE_API_KEY` opens `search_web` without a plan, and a web tool from an MCP server you add is never locked.
+
+```bash
+cortex login             # opens your browser
+cortex login --password  # no browser (servers, SSH)
+cortex account           # email, plan, voice languages
+cortex logout
+```
+
+The sign-in is shared with Cortex Desktop on the same computer (`~/.cortex/auth.json`): signing in with either app signs in both, and they count as one device. In the TUI the same is `/login`, `/account` and `/logout`. Set `telegram.audioInput.language` (e.g. `ml`, `en`, `auto`) to override the voice language.
 
 ## Configuration
 

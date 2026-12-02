@@ -2,7 +2,12 @@ import type { KeyBinding, KeyEvent, ScrollBoxRenderable, TextareaRenderable } fr
 import { decodePasteBytes, type PasteEvent, parseKeypress } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import os from "os";
+import path from "path";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { loadSession } from "../account/auth-store";
+import { getMe } from "../account/client";
+import { describeAccount, loginWithBrowser, logout } from "../account/login";
+import { resetSubscriptionCache } from "../account/subscription";
 import { Agent } from "../agent/agent";
 import {
   getEffectiveReasoningEffort,
@@ -19,8 +24,9 @@ import { getDynamicProvider, onDynamicProvidersChange, parseDynamicModelId } fro
 import { getKeyProviders, type KeyProviderRow, keyProvidersFor } from "../providers/key-providers";
 import { PROVIDER_REGISTRY, type ProviderId } from "../providers/registry";
 import type { RecentProject } from "../storage/index";
-import { createTelegramBridge, type TelegramBridgeHandle } from "../telegram/bridge";
-import { approvePairingCode } from "../telegram/pairing";
+import { createTelegramBridge, type TelegramBridgeHandle, type TelegramBridgeStatus } from "../telegram/bridge";
+import { formatRunMessage, type RunEvent, shouldNotify } from "../telegram/notify";
+import { createPairingCode, currentPairingCode, unpairAll } from "../telegram/pairing";
 import { createTurnCoordinator } from "../telegram/turn-coordinator";
 import type { ScheduleDaemonStatus, StoredSchedule } from "../tools/schedule";
 import { type TodoItem, todosFromToolArgs } from "../tools/todos";
@@ -62,9 +68,9 @@ import {
   loadValidSubAgents,
   type McpRemoteTransport,
   type McpServerConfig,
+  resolveTelegramNotifySettings,
   type SandboxMode,
   type SandboxSettings,
-  saveApprovedTelegramUserId,
   saveDynamicKey,
   saveMcpServers,
   saveModelSelection,
@@ -90,12 +96,11 @@ import { SuggestionOverlay } from "./components/SuggestionOverlay.js";
 import { type TypeaheadState, useTypeahead } from "./hooks/useTypeahead.js";
 import {
   API_KEY_PLACEHOLDERS,
-  CORTEX_LOGO,
-  CORTEX_LOGO_COMPACT,
+  INTRO_MARK,
   INTRO_SETUP_HINT,
   INTRO_SHORTCUTS,
   INTRO_TAGLINE,
-  INTRO_TITLE,
+  INTRO_WORDMARK,
 } from "./intro";
 import { Markdown } from "./markdown";
 import { buildMcpBrowseRows, McpBrowserModal, McpEditorModal } from "./mcp-modal";
@@ -113,6 +118,7 @@ import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } fr
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
 import { filterSlashMenuItems, parseProjectCommand, SLASH_MENU_ITEMS, type SlashMenuItem } from "./slash-menu";
 import { spinnerForTool, THINKING_SPINNER } from "./spinners";
+import { buildTelegramPanelRows, describeBridgeStatus, telegramPanelPatch } from "./telegram-panel";
 import {
   buildAssistantEntry,
   buildToolResultEntry,
@@ -149,16 +155,19 @@ function getFileMentionToken(block: FileMentionBlock): string {
   return `[File: ${name}]`;
 }
 
-function HeroLogo({ t, compact }: { t: Theme; compact: boolean }) {
-  const rows = compact ? CORTEX_LOGO_COMPACT : CORTEX_LOGO;
+/**
+ * Home screen identity, draft C "Wordmark only" (.cortex/shots/home-drafts.html):
+ * one glyph and the letter-spaced wordmark, a blank row, then the tagline,
+ * centred. Three rows, no ASCII art.
+ */
+function HomeLockup({ t }: { t: Theme }) {
   return (
     <box flexDirection="column" alignItems="center">
-      {rows.map((row, r) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: static constant array that never reorders
-        <text key={r} fg={t.text}>
-          {row}
-        </text>
-      ))}
+      <text fg={t.primary}>
+        <b>{`${INTRO_MARK}  ${INTRO_WORDMARK}`}</b>
+      </text>
+      <text> </text>
+      <text fg={t.textMuted}>{INTRO_TAGLINE}</text>
     </box>
   );
 }
@@ -241,6 +250,12 @@ Before committing, inspect the current branch. If it is not already a feature br
 Follow the repository's commit and pull request workflows. Inspect the current changes, stage any relevant untracked files, create an appropriate commit, push the branch if needed, then open a pull request with a concise summary and test plan. Return the pull request URL. If there is nothing to commit or open in a pull request, explain why and stop.`;
 
 const BUILTIN_TYPED_SLASH_COMMANDS = new Set([
+  "/telegram",
+  "/login",
+  "/signin",
+  "/logout",
+  "/signout",
+  "/account",
   "/clear",
   "/model",
   "/models",
@@ -570,15 +585,18 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const telegramSubagentUnsubsRef = useRef<Map<number, () => void>>(new Map());
   const [showConnectModal, setShowConnectModal] = useState(false);
   const [showTelegramTokenModal, setShowTelegramTokenModal] = useState(false);
-  const [showTelegramPairModal, setShowTelegramPairModal] = useState(false);
+  const [showTelegramPanel, setShowTelegramPanel] = useState(false);
+  const [telegramPanelIndex, setTelegramPanelIndex] = useState(0);
+  const [telegramStatus, setTelegramStatus] = useState<TelegramBridgeStatus | null>(null);
+  const [telegramPanelNote, setTelegramPanelNote] = useState<string | null>(null);
+  const [telegramConfirmKey, setTelegramConfirmKey] = useState<string | null>(null);
+  const [, setTelegramPanelTick] = useState(0);
   const [telegramTokenError, setTelegramTokenError] = useState<string | null>(null);
-  const [telegramPairError, setTelegramPairError] = useState<string | null>(null);
   const [connectModalIndex, setConnectModalIndex] = useState(0);
   const telegramTokenInputRef = useRef<TextareaRenderable>(null);
-  const telegramPairInputRef = useRef<TextareaRenderable>(null);
   const showConnectModalRef = useRef(false);
   const showTelegramTokenModalRef = useRef(false);
-  const showTelegramPairModalRef = useRef(false);
+  const showTelegramPanelRef = useRef(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [showMcpEditor, setShowMcpEditor] = useState(false);
   const [mcpSearchQuery, setMcpSearchQuery] = useState("");
@@ -1568,6 +1586,18 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       onError: (msg) => {
         setMessages((p) => [...p, { type: "assistant", content: `Telegram: ${msg}`, timestamp: new Date() }]);
       },
+      onStatus: (status) => setTelegramStatus(status),
+      onPaired: (userId) => {
+        setTelegramPanelTick((n) => n + 1);
+        setMessages((p) => [
+          ...p,
+          {
+            type: "assistant",
+            content: `Telegram: chat ${userId} paired. Messages sent there now run here.`,
+            timestamp: new Date(),
+          },
+        ]);
+      },
     });
     bridgeRef.current = bridge;
     bridge.start();
@@ -1838,8 +1868,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     showTelegramTokenModalRef.current = showTelegramTokenModal;
   }, [showTelegramTokenModal]);
   useEffect(() => {
-    showTelegramPairModalRef.current = showTelegramPairModal;
-  }, [showTelegramPairModal]);
+    showTelegramPanelRef.current = showTelegramPanel;
+  }, [showTelegramPanel]);
   useEffect(() => {
     showMcpModalRef.current = showMcpModal;
   }, [showMcpModal]);
@@ -1862,6 +1892,83 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     };
   }, []);
 
+  /** The Telegram panel (/telegram), like Desktop's Telegram page. Unpaired: a code is ready at once. */
+  const openTelegramPanel = useCallback(() => {
+    const telegram = loadUserSettings().telegram;
+    if ((telegram?.approvedUserIds?.length ?? 0) === 0 && !currentPairingCode()) {
+      createPairingCode({ validForMs: telegram?.pairingValidForMs, reusable: telegram?.pairingReusable });
+    }
+    setTelegramPanelIndex(0);
+    setTelegramConfirmKey(null);
+    setTelegramPanelNote(null);
+    setTelegramStatus(bridgeRef.current?.getStatus() ?? null);
+    setShowTelegramPanel(true);
+  }, []);
+
+  const activateTelegramPanelRow = useCallback(
+    async (key: string) => {
+      const telegram = loadUserSettings().telegram;
+      const patch = telegramPanelPatch(key, telegram);
+      setTelegramPanelNote(null);
+      if (patch) {
+        saveUserSettings({ telegram: { ...telegram, ...patch } });
+        setTelegramConfirmKey(null);
+        setTelegramPanelTick((n) => n + 1);
+        return;
+      }
+      if (key === "token") {
+        setShowTelegramPanel(false);
+        setTelegramTokenError(null);
+        setShowTelegramTokenModal(true);
+        return;
+      }
+      if (key === "show-code") {
+        createPairingCode({ validForMs: telegram?.pairingValidForMs, reusable: telegram?.pairingReusable });
+        setTelegramPanelTick((n) => n + 1);
+        return;
+      }
+      if (key === "test") {
+        const bridge = bridgeRef.current;
+        if (!bridge || bridge.getStatus().state !== "running") {
+          setTelegramPanelNote(bridge?.getStatus().lastError ?? "Telegram is not connected.");
+          return;
+        }
+        if ((telegram?.approvedUserIds?.length ?? 0) === 0) {
+          setTelegramPanelNote("Pair a chat first: send /pair CODE to your bot.");
+          return;
+        }
+        await bridge.notify("Test message from Cortex CLI. Run reports will look like this.");
+        setTelegramPanelNote("Test message sent.");
+        return;
+      }
+      if (key === "unpair" || key === "remove") {
+        if (telegramConfirmKey !== key) {
+          setTelegramConfirmKey(key);
+          setTelegramPanelNote(`Press Enter again to ${key === "unpair" ? "unpair" : "remove the bot"}.`);
+          return;
+        }
+        setTelegramConfirmKey(null);
+        unpairAll();
+        if (key === "remove") {
+          await bridgeRef.current?.stop();
+          bridgeRef.current = null;
+          setTelegramStatus(null);
+          const after = loadUserSettings().telegram;
+          saveUserSettings({ telegram: { ...after, botToken: undefined } });
+          setShowTelegramPanel(false);
+          setMessages((p) => [
+            ...p,
+            { type: "assistant", content: "Telegram bot removed from this computer.", timestamp: new Date() },
+          ]);
+          return;
+        }
+        setTelegramPanelNote("Unpaired. The token is kept; Show pairing code to pair again.");
+        setTelegramPanelTick((n) => n + 1);
+      }
+    },
+    [telegramConfirmKey],
+  );
+
   const submitTelegramToken = useCallback(() => {
     const token = (telegramTokenInputRef.current?.plainText || "").trim();
     if (!token) {
@@ -1877,49 +1984,12 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     telegramTokenInputRef.current?.clear();
     setShowTelegramTokenModal(false);
     setTelegramTokenError(null);
+    // A new token is a new bot: restart polling with it.
+    void bridgeRef.current?.stop();
+    bridgeRef.current = null;
     startTelegramBridge();
-    setShowTelegramPairModal(true);
-    setTelegramPairError(null);
-    setMessages((p) => [
-      ...p,
-      {
-        type: "assistant",
-        content:
-          "Telegram polling started. In Telegram, DM your bot and send /pair. Copy the code, then enter it below.",
-        timestamp: new Date(),
-      },
-    ]);
-  }, [startTelegramBridge]);
-
-  const submitTelegramPair = useCallback(async () => {
-    const code = (telegramPairInputRef.current?.plainText || "").trim();
-    if (!code) {
-      setTelegramPairError("Enter the pairing code.");
-      return;
-    }
-    const result = approvePairingCode(code);
-    if (!result.ok) {
-      setTelegramPairError(result.error);
-      return;
-    }
-    saveApprovedTelegramUserId(result.userId);
-    telegramPairInputRef.current?.clear();
-    setShowTelegramPairModal(false);
-    setTelegramPairError(null);
-    setMessages((p) => [
-      ...p,
-      {
-        type: "assistant",
-        content: `Telegram user ${result.userId} paired. Keep this CLI open while you use the bot.`,
-        timestamp: new Date(),
-      },
-    ]);
-    try {
-      await bridgeRef.current?.sendDm(result.userId, "Pairing approved. You can message Cortex here.");
-    } catch {
-      /* optional DM */
-    }
-  }, []);
+    openTelegramPanel();
+  }, [startTelegramBridge, openTelegramPanel]);
 
   const beginTelegramFromConnect = useCallback(() => {
     setShowConnectModal(false);
@@ -1934,30 +2004,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       return;
     }
     startTelegramBridge();
-    const alreadyPaired = (loadUserSettings().telegram?.approvedUserIds?.length ?? 0) > 0;
-    if (!alreadyPaired) {
-      setShowTelegramPairModal(true);
-      setTelegramPairError(null);
-      setMessages((p) => [
-        ...p,
-        {
-          type: "assistant",
-          content:
-            "Telegram polling started. In Telegram, DM your bot and send /pair. Copy the code, then enter it below.",
-          timestamp: new Date(),
-        },
-      ]);
-    } else {
-      setMessages((p) => [
-        ...p,
-        {
-          type: "assistant",
-          content: "Telegram polling is running. Your chat is already paired.",
-          timestamp: new Date(),
-        },
-      ]);
-    }
-  }, [openApiKeyModal, startTelegramBridge]);
+    openTelegramPanel();
+  }, [openApiKeyModal, startTelegramBridge, openTelegramPanel]);
 
   const interruptActiveRun = useCallback(
     (key?: KeyEvent) => {
@@ -2083,6 +2131,25 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       .catch(() => setProjectEntries([]));
   }, [agent]);
 
+  // Run reports for terminal turns (Telegram → What to send); turns from
+  // Telegram already answer in the chat.
+  const reportRunToTelegram = useCallback(
+    (event: RunEvent, info: { prompt: string; elapsedMs?: number; answer?: string; error?: string }) => {
+      const bridge = bridgeRef.current;
+      if (!bridge || bridge.getStatus().state !== "running") return;
+      const telegram = loadUserSettings().telegram;
+      const settings = resolveTelegramNotifySettings(telegram);
+      if (!shouldNotify(event, settings)) return;
+      const message = formatRunMessage(event, {
+        ...info,
+        project: path.basename(agent.getCwd()),
+        includeAnswer: settings.includeAnswer,
+      });
+      void bridge.notify(message);
+    },
+    [agent],
+  );
+
   const processMessage = useCallback(
     async (text: string, displayText?: string) => {
       if (!text.trim() || isProcessingRef.current) return;
@@ -2095,6 +2162,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           .generateTitle((displayText ?? text).trim())
           .then(setSessionTitle)
           .catch(() => {});
+      const promptForReport = (displayText ?? text).trim();
+      const startedAt = Date.now();
+      reportRunToTelegram("started", { prompt: promptForReport });
       await coordinatorRef.current.run(async () => {
         const color = modeInfoRef.current.color;
         beginLiveTurn({ kind: "local", agent, modeColor: color });
@@ -2157,8 +2227,18 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           showApiKeyModalRef.current = true;
         }
 
+        const answerForReport = contentAccRef.current;
         if (!isStale()) {
           finalizeActiveTurn({ wasInterrupted, hadError: turnHadError });
+        }
+        if (turnHadError) {
+          reportRunToTelegram("failed", { prompt: promptForReport, error: answerForReport.trim().split("\n").pop() });
+        } else if (!wasInterrupted) {
+          reportRunToTelegram("finished", {
+            prompt: promptForReport,
+            elapsedMs: Date.now() - startedAt,
+            answer: answerForReport,
+          });
         }
         if (wasInterrupted) {
           interruptedRunIdRef.current = null;
@@ -2167,6 +2247,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     },
     [
       agent,
+      reportRunToTelegram,
       appendLiveToolResult,
       applyLocalAssistantDelta,
       beginLiveTurn,
@@ -2255,6 +2336,37 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     };
   }, [agent, scrollToBottom]);
 
+  // Cortex account (src/account): sign-in shared with Desktop, used for voice notes.
+  const runAccountCommand = useCallback(async (kind: "login" | "logout" | "account") => {
+    const say = (line: string) => setMessages((prev) => [...prev, buildAssistantEntry(line)]);
+    resetSubscriptionCache();
+    try {
+      if (kind === "login") {
+        const lines: string[] = [];
+        const result = await loginWithBrowser((line) => {
+          lines.push(line);
+          if (line.startsWith("Waiting")) say(lines.splice(0).join("\n"));
+        });
+        say(
+          result.status === "already-signed-in"
+            ? ["Already signed in.", ...describeAccount(result.user)].join("\n")
+            : ["Signed in.", ...describeAccount(result.user)].join("\n"),
+        );
+      } else if (kind === "logout") {
+        const was = await logout();
+        say(was ? "Signed out of Cortex. Cortex Desktop on this computer is signed out too." : "Not signed in.");
+      } else {
+        if (!loadSession()) {
+          say("Not signed in to a Cortex account. Run /login to sign in (needed for Telegram voice notes).");
+          return;
+        }
+        say(describeAccount(await getMe()).join("\n"));
+      }
+    } catch (err) {
+      say(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
   const handleCommand = useCallback(
     (cmd: string): boolean => {
       const c = cmd.trim().toLowerCase();
@@ -2274,6 +2386,22 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       }
       if (c === "/recap" || c === "/recaps") {
         openRecapPicker();
+        return true;
+      }
+      if (c === "/telegram") {
+        beginTelegramFromConnect();
+        return true;
+      }
+      if (c === "/login" || c === "/signin") {
+        void runAccountCommand("login");
+        return true;
+      }
+      if (c === "/logout" || c === "/signout") {
+        void runAccountCommand("logout");
+        return true;
+      }
+      if (c === "/account") {
+        void runAccountCommand("account");
         return true;
       }
       if (c === "/memory" || c === "/mem") {
@@ -2394,6 +2522,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     },
     [
       agent,
+      runAccountCommand,
+      beginTelegramFromConnect,
       handleExit,
       openAgentsModal,
       openApiKeyModal,
@@ -2471,6 +2601,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             },
           ]);
           break;
+        case "telegram":
+          beginTelegramFromConnect();
+          break;
+        case "login":
+        case "logout":
+        case "account":
+          void runAccountCommand(item.id);
+          break;
         case "memory": {
           const memory = readProjectMemory(agent.getCwd());
           setMessages((p) => [
@@ -2529,6 +2667,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     },
     [
       agent,
+      runAccountCommand,
+      beginTelegramFromConnect,
       handleExit,
       openAgentsModal,
       openApiKeyModal,
@@ -2545,7 +2685,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const blockPrompt =
     showConnectModal ||
     showTelegramTokenModal ||
-    showTelegramPairModal ||
+    showTelegramPanel ||
     showMcpModal ||
     showSandboxPicker ||
     showRecapPicker ||
@@ -2983,19 +3123,46 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           setTelegramTokenError(null);
           return;
         }
+        // Ctrl+V reads the system clipboard, as in the API key dialog: many
+        // terminals send it as a plain key, not a paste.
+        if (key.ctrl && key.name === "v") {
+          key.preventDefault();
+          const clip = readTextFromHostClipboard();
+          if (clip?.trim()) {
+            telegramTokenInputRef.current?.insertText(clip.trim());
+            setTelegramTokenError(null);
+          } else {
+            setTelegramTokenError(CLIPBOARD_READ_HINT);
+          }
+          return;
+        }
         if (key.name === "return") {
           submitTelegramToken();
         }
         return;
       }
-      if (showTelegramPairModalRef.current) {
+      if (showTelegramPanelRef.current) {
+        const rows = buildTelegramPanelRows(loadUserSettings().telegram, telegramStatus);
         if (isEscapeKey(key)) {
-          setShowTelegramPairModal(false);
-          setTelegramPairError(null);
+          setShowTelegramPanel(false);
+          setTelegramConfirmKey(null);
           return;
         }
-        if (key.name === "return") {
-          void submitTelegramPair();
+        if (key.name === "up" || key.name === "k") {
+          setTelegramPanelIndex((i) => (i - 1 + rows.length) % rows.length);
+          setTelegramConfirmKey(null);
+          setTelegramPanelNote(null);
+          return;
+        }
+        if (key.name === "down" || key.name === "j") {
+          setTelegramPanelIndex((i) => (i + 1) % rows.length);
+          setTelegramConfirmKey(null);
+          setTelegramPanelNote(null);
+          return;
+        }
+        if (key.name === "return" || key.name === "space") {
+          const row = rows[telegramPanelIndex];
+          if (row && !row.disabled) void activateTelegramPanelRow(row.key);
         }
         return;
       }
@@ -3434,7 +3601,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       scheduleModalIndex,
       scheduleRows,
       showScheduleDetails,
-      submitTelegramPair,
+      activateTelegramPanelRow,
+      telegramPanelIndex,
+      telegramStatus,
       submitTelegramToken,
       submitMcpEditor,
       submitSubagentEditor,
@@ -3498,6 +3667,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     const onPickerPaste = (event: PasteEvent) => {
       if (event.metadata?.kind === "binary") return;
       const text = decodePasteBytes(event.bytes);
+      // The token dialog claims a terminal paste (Ctrl+Shift+V) for its own
+      // field, so it never falls through to the prompt behind it.
+      if (showTelegramTokenModalRef.current) {
+        const token = text.trim();
+        if (!token) return;
+        event.preventDefault();
+        telegramTokenInputRef.current?.insertText(token);
+        setTelegramTokenError(null);
+        return;
+      }
       if (showProjectPicker) {
         const path = normalizePastedPath(text);
         if (!path) return;
@@ -3689,17 +3868,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           <box flexGrow={1} alignItems="center" paddingLeft={2} paddingRight={2}>
             <box flexGrow={1} minHeight={0} />
             <box flexShrink={0} alignItems="center">
-              <HeroLogo t={t} compact={height < 28} />
-            </box>
-            <box flexShrink={0} alignItems="center" flexDirection="column" marginTop={1}>
-              {/* Badge title: an inverted block, the heaviest a single terminal line can look. */}
-              <text>
-                <span style={{ fg: t.background, bg: t.text }}>
-                  <b>{` ${INTRO_TITLE} `}</b>
-                </span>
-              </text>
-              <box height={1} />
-              <text fg={t.textMuted}>{INTRO_TAGLINE}</text>
+              <HomeLockup t={t} />
             </box>
             {!hasApiKey && (
               <box flexShrink={0} alignItems="center" flexDirection="column" marginTop={1} gap={1}>
@@ -3904,14 +4073,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           onSubmit={submitTelegramToken}
         />
       )}
-      {showTelegramPairModal && (
-        <TelegramPairModal
+      {showTelegramPanel && (
+        <TelegramPanel
           t={t}
           width={width}
           height={height}
-          inputRef={telegramPairInputRef}
-          error={telegramPairError}
-          onSubmit={() => void submitTelegramPair()}
+          status={telegramStatus}
+          index={telegramPanelIndex}
+          note={telegramPanelNote}
         />
       )}
     </box>
@@ -5356,26 +5525,34 @@ function TelegramTokenModal({
   );
 }
 
-function TelegramPairModal({
+/**
+ * /telegram: Desktop's Telegram page as a terminal panel. Sections and rows
+ * come from ui/telegram-panel.ts; ↑↓ moves, Enter toggles or acts.
+ */
+function TelegramPanel({
   t,
   width,
   height,
-  inputRef,
-  error,
-  onSubmit,
+  status,
+  index,
+  note,
 }: {
   t: Theme;
   width: number;
   height: number;
-  inputRef: React.RefObject<TextareaRenderable | null>;
-  error: string | null;
-  onSubmit: () => void;
+  status: TelegramBridgeStatus | null;
+  index: number;
+  note: string | null;
 }) {
-  const overlayBg = "#000000cc" as string;
-  const panelWidth = Math.min(68, width - 6);
-  const panelHeight = 13;
+  const telegram = loadUserSettings().telegram;
+  const rows = buildTelegramPanelRows(telegram, status);
+  const selected = rows[index];
+  const panelWidth = Math.min(78, width - 4);
+  const valueWidth = 30;
+  const pairing = currentPairingCode();
+  const panelHeight = Math.min(height - 2, rows.length + 13 + (pairing ? 2 : 0));
   const top = bottomAlignedModalTop(height, panelHeight);
-
+  let lastSection = "";
   return (
     <box
       position="absolute"
@@ -5385,7 +5562,7 @@ function TelegramPairModal({
       height={height}
       alignItems="center"
       paddingTop={top}
-      backgroundColor={overlayBg}
+      backgroundColor={"#000000cc" as string}
     >
       <box
         width={panelWidth}
@@ -5397,42 +5574,53 @@ function TelegramPairModal({
       >
         <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
           <text fg={t.primary}>
-            <b>{"Pairing code"}</b>
+            <b>{"Telegram"}</b>
           </text>
-          <text fg={t.textMuted}>{"esc"}</text>
+          <text fg={t.textMuted}>{describeBridgeStatus(status, Boolean(telegram?.botToken))}</text>
         </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.text}>{"DM your bot with /pair, then paste the 6-character code."}</text>
-        </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1} width="100%">
-            <textarea
-              ref={inputRef}
-              focused={true}
-              placeholder="ABC123"
-              textColor={t.text}
-              backgroundColor={t.backgroundElement}
-              placeholderColor={t.textMuted}
-              minHeight={1}
-              maxHeight={2}
-              wrapMode="word"
-              keyBindings={TEXTAREA_KEYBINDINGS}
-              onSubmit={onSubmit as unknown as () => void}
-            />
-          </box>
-        </box>
-        <box flexGrow={1} minHeight={0} />
-        <box paddingLeft={2} paddingRight={2} paddingTop={2} paddingBottom={1}>
-          {error ? (
-            <text fg={t.diffRemovedFg}>{error}</text>
-          ) : (
+        {pairing ? (
+          <box paddingLeft={2} paddingRight={2} paddingTop={1} flexDirection="column" flexShrink={0}>
             <text>
-              <span style={{ fg: t.primary }}>{"enter "}</span>
-              <span style={{ fg: t.textMuted }}>{"approve pairing  ·  "}</span>
-              <span style={{ fg: t.primary }}>{"esc "}</span>
-              <span style={{ fg: t.textMuted }}>{"close"}</span>
+              <span style={{ fg: t.textMuted }}>{"Send "}</span>
+              <span style={{ fg: t.primary }}>
+                <b>{`/pair ${pairing.code}`}</b>
+              </span>
+              <span
+                style={{ fg: t.textMuted }}
+              >{` to ${status?.botUsername ? `@${status.botUsername}` : "your bot"} from your phone.`}</span>
             </text>
-          )}
+          </box>
+        ) : null}
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} flexGrow={1} minHeight={0}>
+          {rows.map((row, i) => {
+            const header = row.section !== lastSection ? row.section : null;
+            lastSection = row.section;
+            const isSel = i === index;
+            const fg = row.disabled ? t.textDim : row.kind === "danger" ? t.diffRemovedFg : t.text;
+            const valueFg = row.value === "On" ? t.planOptionCheck : t.textMuted;
+            return (
+              <box key={row.key} flexDirection="column" flexShrink={0}>
+                {header ? <text fg={t.textMuted}>{header.toUpperCase()}</text> : null}
+                <box flexDirection="row" backgroundColor={isSel ? t.selectedBg : undefined} paddingLeft={1}>
+                  <text fg={isSel ? t.selected : fg}>{row.label}</text>
+                  <box flexGrow={1} />
+                  <text fg={row.disabled ? t.textDim : valueFg}>{row.value.slice(0, valueWidth)}</text>
+                  <text> </text>
+                </box>
+              </box>
+            );
+          })}
+        </box>
+        <box paddingLeft={2} paddingRight={2} paddingTop={1} flexShrink={0} flexDirection="column">
+          <text fg={note ? t.planBorder : t.textMuted}>{note ?? selected?.description ?? ""}</text>
+          <text>
+            <span style={{ fg: t.primary }}>{"↑↓ "}</span>
+            <span style={{ fg: t.textMuted }}>{"move  ·  "}</span>
+            <span style={{ fg: t.primary }}>{"enter "}</span>
+            <span style={{ fg: t.textMuted }}>{"change  ·  "}</span>
+            <span style={{ fg: t.primary }}>{"esc "}</span>
+            <span style={{ fg: t.textMuted }}>{"close"}</span>
+          </text>
         </box>
       </box>
     </box>

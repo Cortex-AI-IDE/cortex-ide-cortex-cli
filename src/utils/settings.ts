@@ -59,7 +59,11 @@ export interface SandboxSettings {
 export interface TelegramAudioInputSettings {
   /** Enable Telegram voice/audio transcription before sending text to the agent. Default: true. */
   enabled?: boolean;
-  /** Language code (e.g. `en`, `fr`) forwarded to the xAI speech-to-text endpoint. Default: en. */
+  /**
+   * Language code (e.g. `ml`, `en`, `auto`) for voice notes, transcribed by the
+   * Cortex server. Unset follows the languages chosen on the account's Voice
+   * input page (one -> that one, several -> auto, none -> English).
+   */
   language?: string;
 }
 
@@ -74,6 +78,36 @@ export interface TelegramSettings {
   /** Reserved: Bot API `sendMessageDraft` for private DMs (not implemented yet). */
   nativeDrafts?: boolean;
   audioInput?: TelegramAudioInputSettings;
+  /** The open pairing code, shown in the CLI and sent from the phone as `/pair CODE` (as in Desktop). */
+  pairing?: TelegramPairingCode;
+  /** How long a new pairing code stays valid, in ms. Default: 24 hours. */
+  pairingValidForMs?: number;
+  /** New pairing codes keep working after the first pairing. Default: false. */
+  pairingReusable?: boolean;
+  /** Run plain text from the paired chat as a prompt. Default: true. */
+  allowPrompts?: boolean;
+  /** Messages about runs started in the terminal. */
+  notifications?: TelegramNotificationSettings;
+}
+
+export interface TelegramPairingCode {
+  code: string;
+  /** Epoch milliseconds. */
+  expiresAt: number;
+  /** Keep working after the first pairing, until it expires. */
+  reusable: boolean;
+}
+
+export interface TelegramNotificationSettings {
+  /** Master switch. Default: false. */
+  enabled?: boolean;
+  runStarted?: boolean;
+  runFinished?: boolean;
+  /** Append the final answer (capped) to the finished message. */
+  includeAnswer?: boolean;
+  runFailed?: boolean;
+  /** Hold back run reports between two local times ("HH:MM"); a window may cross midnight. */
+  quietHours?: { enabled?: boolean; from?: string; to?: string };
 }
 
 export type McpRemoteTransport = "http" | "sse";
@@ -729,13 +763,43 @@ export function resolveTelegramStreamSettings(t: TelegramSettings | undefined): 
   };
 }
 
+export interface ResolvedTelegramNotifications {
+  enabled: boolean;
+  runStarted: boolean;
+  runFinished: boolean;
+  includeAnswer: boolean;
+  runFailed: boolean;
+  quietHours: { enabled: boolean; from: string; to: string };
+}
+
+/** Notification settings with Desktop's defaults filled in (off until switched on). */
+export function resolveTelegramNotifySettings(t: TelegramSettings | undefined): ResolvedTelegramNotifications {
+  const n = t?.notifications;
+  return {
+    enabled: n?.enabled === true,
+    runStarted: n?.runStarted !== false,
+    runFinished: n?.runFinished !== false,
+    includeAnswer: n?.includeAnswer !== false,
+    runFailed: n?.runFailed !== false,
+    quietHours: {
+      enabled: n?.quietHours?.enabled === true,
+      from: n?.quietHours?.from || "22:00",
+      to: n?.quietHours?.to || "07:00",
+    },
+  };
+}
+
+export function telegramPromptsAllowed(t: TelegramSettings | undefined): boolean {
+  return t?.allowPrompts !== false;
+}
+
 export function resolveTelegramAudioInputSettings(t: TelegramSettings | undefined): {
   enabled: boolean;
   language: string;
 } {
   return {
     enabled: t?.audioInput?.enabled !== false,
-    language: t?.audioInput?.language?.trim() || "en",
+    language: t?.audioInput?.language?.trim() || "",
   };
 }
 

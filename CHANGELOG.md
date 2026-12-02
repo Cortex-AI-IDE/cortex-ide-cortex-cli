@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.10] - 2026-12-02
+
+### Added
+- `/telegram` panel, set up like Cortex Desktop: bot status, pairing code (shown on the computer, sent from the phone as `/pair CODE`, valid 1 hour to Never expires, single use or reusable), Allow prompts, run notifications for work started in the terminal (run started / finished with the answer / failed, quiet hours), Test message, Unpair and Remove bot.
+- Telegram explains a conflict: when another program (usually Cortex Desktop) polls the same bot, Cortex says so instead of silently missing messages.
+- New start screen: the hexagon mark and the letter-spaced wordmark.
+- Ctrl+V and terminal paste work in the API key and bot token boxes.
+- Cortex account sign-in: `cortex login` (browser, or `--password`), `cortex account`, `cortex logout`, and `/login`, `/account`, `/logout` in the TUI. The session is shared with Cortex Desktop on the same computer.
+- Telegram voice notes are transcribed by the Cortex server, as in Desktop: any chat provider, English, Malayalam and the other voice languages chosen on the account (one language is used as is, several mean auto-detect). Needs a signed-in account with an active plan.
+
+### Changed
+- Telegram, Telegram voice notes and the built-in web search and web fetch are Cortex plan services, as in Desktop: they need a signed-in account with an active plan. Your own SerpAPI or Brave key still opens web search, xAI's own search runs on your xAI key, and MCP web tools are never locked.
+- The pairing direction now matches Desktop (the computer shows the code). `cortex telegram-bridge --pair-code-file` is gone.
+- Slash menu: /login, /account, /logout and /telegram sit right after /provider.
+
+### Removed
+- The xAI-only speech-to-text inherited from grok-cli (`src/audio/stt`), which only worked when xAI was the chat provider.
+
+### Fixed
+- Malayalam, Hindi, Tamil, Bengali, Gujarati, Telugu and other complex scripts no longer break the screen in terminals such as GNOME Terminal, Ptyxis, xterm and Konsole (overlapping words, lost letters, fragments at the right edge). Cortex asks the terminal at startup how it sizes these scripts and pads each cluster with invisible characters so its layout matches; copied text has no padding. `CORTEX_NO_WIDTH_FIX=1` turns it off. How the letters themselves look is up to the terminal: VTE terminals draw Indic scripts crowded even with plain `printf`; WezTerm shapes Malayalam much better.
+
 ## [1.1.9] - 2026-12-01
 
 ### Added

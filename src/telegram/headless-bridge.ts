@@ -12,7 +12,6 @@ import {
   loadUserSettings,
   type SandboxMode,
   type SandboxSettings,
-  saveApprovedTelegramUserId,
   saveUserSettings,
 } from "../utils/settings";
 import { createTelegramBridge } from "./bridge";
@@ -21,7 +20,7 @@ import {
   type TelegramHeadlessBridgePathOptions,
   type TelegramHeadlessBridgePaths,
 } from "./headless-bridge-paths";
-import { approvePairingCode } from "./pairing";
+import { createPairingCode, currentPairingCode, describePairingCode } from "./pairing";
 import { createTurnCoordinator } from "./turn-coordinator";
 
 export interface TelegramHeadlessBridgeOptions {
@@ -32,7 +31,6 @@ export interface TelegramHeadlessBridgeOptions {
   sandboxSettings?: SandboxSettings;
   maxToolRounds?: number;
   logFile?: string;
-  pairCodeFile?: string;
 }
 
 interface TelegramHeadlessStartupConfig {
@@ -55,13 +53,6 @@ function appendLog(logFile: string, message: string): void {
 
 function truncate(text: string, limit = 160): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 3)}...`;
-}
-
-function ensurePairCodeFile(pairCodeFile: string): void {
-  ensureParentDir(pairCodeFile);
-  if (!fs.existsSync(pairCodeFile)) {
-    fs.writeFileSync(pairCodeFile, "", "utf8");
-  }
 }
 
 function buildTelegramAgentFactory(startupConfig: TelegramHeadlessStartupConfig): (userId: number) => Agent {
@@ -135,11 +126,8 @@ export async function runTelegramHeadlessBridge(options: TelegramHeadlessBridgeO
   };
   const pathOptions: TelegramHeadlessBridgePathOptions = {
     logFile: options.logFile,
-    pairCodeFile: options.pairCodeFile,
   };
   const paths: TelegramHeadlessBridgePaths = resolveTelegramHeadlessBridgePaths(process.cwd(), pathOptions);
-
-  ensurePairCodeFile(paths.pairCodeFile);
 
   const coordinator = createTurnCoordinator();
   const getTelegramAgent = buildTelegramAgentFactory(startupConfig);
@@ -168,8 +156,6 @@ export async function runTelegramHeadlessBridge(options: TelegramHeadlessBridgeO
     },
   });
 
-  let lastPairInput = "";
-  let pairWatcher: ReturnType<typeof setInterval> | undefined;
   let bridgeStarted = false;
   let stopping = false;
   let resolveShutdown: (() => void) | undefined;
@@ -178,13 +164,6 @@ export async function runTelegramHeadlessBridge(options: TelegramHeadlessBridgeO
   });
   const startupAbortController = new AbortController();
 
-  const stopPairWatcher = () => {
-    if (pairWatcher) {
-      clearInterval(pairWatcher);
-      pairWatcher = undefined;
-    }
-  };
-
   const stop = async (signal: string) => {
     if (stopping) {
       return;
@@ -192,7 +171,6 @@ export async function runTelegramHeadlessBridge(options: TelegramHeadlessBridgeO
 
     stopping = true;
     startupAbortController.abort();
-    stopPairWatcher();
     process.off("SIGINT", onSigInt);
     process.off("SIGTERM", onSigTerm);
     appendLog(paths.logFile, `shutdown: ${signal}`);
@@ -228,32 +206,21 @@ export async function runTelegramHeadlessBridge(options: TelegramHeadlessBridgeO
     bridgeStarted = true;
     appendLog(paths.logFile, "telegram_bridge_started");
 
-    pairWatcher = setInterval(() => {
-      try {
-        const code = fs.readFileSync(paths.pairCodeFile, "utf8").trim().toUpperCase();
-        if (!code || code === lastPairInput) {
-          return;
-        }
-
-        lastPairInput = code;
-        const result = approvePairingCode(code);
-        if (result.ok) {
-          saveApprovedTelegramUserId(result.userId);
-          fs.writeFileSync(paths.pairCodeFile, "", "utf8");
-          appendLog(paths.logFile, `pair_approved user=${result.userId} code=${code.slice(0, 2)}****`);
-          return;
-        }
-
-        appendLog(paths.logFile, `pair_rejected: ${result.error}`);
-      } catch (error) {
-        appendLog(paths.logFile, `pair_watcher_error: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }, 1000);
+    // Pairing, as in Desktop: show a code here, the phone sends /pair CODE.
+    if ((loadUserSettings().telegram?.approvedUserIds ?? []).length === 0) {
+      const pairing = currentPairingCode() ?? createPairingCode();
+      const line = `Pair your phone: send /pair ${pairing.code} to @${bot.username ?? "your bot"}. ${describePairingCode(pairing)}`;
+      console.log(line);
+      appendLog(paths.logFile, `pairing_code_shown expires=${new Date(pairing.expiresAt).toISOString()}`);
+    } else {
+      console.log(
+        `Telegram bridge running as @${bot.username ?? "bot"}. Paired chats: ${(loadUserSettings().telegram?.approvedUserIds ?? []).length}.`,
+      );
+    }
 
     await shutdownComplete;
   } catch (error) {
     if (!stopping) {
-      stopPairWatcher();
       process.off("SIGINT", onSigInt);
       process.off("SIGTERM", onSigTerm);
       if (bridgeStarted) {

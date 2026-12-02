@@ -8,7 +8,6 @@ describe("resolveTelegramHeadlessBridgePaths", () => {
 
     expect(resolveTelegramHeadlessBridgePaths(cwd)).toEqual({
       logFile: path.resolve(cwd, "telegram-remote-bridge.log"),
-      pairCodeFile: path.resolve(cwd, "telegram-pair-code.txt"),
     });
   });
 
@@ -18,11 +17,9 @@ describe("resolveTelegramHeadlessBridgePaths", () => {
     expect(
       resolveTelegramHeadlessBridgePaths(cwd, {
         logFile: path.join("logs", "bridge.log"),
-        pairCodeFile: path.join("state", "pair.txt"),
       }),
     ).toEqual({
       logFile: path.resolve(cwd, "logs", "bridge.log"),
-      pairCodeFile: path.resolve(cwd, "state", "pair.txt"),
     });
   });
 });

@@ -36,7 +36,7 @@ CI (`.github/workflows/typecheck.yml`) runs format → lint → typecheck → bi
 - `telegram/` — Telegram bridge (grammy), headless bridge, pairing, streaming previews, audio input.
 - `daemon/scheduler.ts` — schedule daemon.
 - `memory/project-memory.ts` — per-project memory file.
-- `audio/stt/` — speech-to-text (`xai-stt.ts`, xAI provider only).
+- `account/` — Cortex account, shared with Desktop (`~/.cortex/auth.json`, `~/.cortex/device_id`): `auth-store.ts`, `client.ts` (Bearer + refresh on 401, `getMe`, `getLicenseKey`), `login.ts` (browser flow on the server-pinned `127.0.0.1:18923/callback`, `--password`, logout; never re-signs-in over a working session, since the same device id would revoke Desktop's), `voice.ts` (`/api/v1/proxy/chat/` `speech_to_text`, used by Telegram voice notes).
 - `headless/output.ts` — text/JSON output for `-p` mode.
 - `utils/` — `settings.ts` (user/project settings), `skills.ts`, `instructions.ts`, `workspace-trust.ts`, `install-manager.ts`, `at-mentions.ts`, `file-index.ts`, `cortex-dirs.ts`.
 
@@ -55,6 +55,8 @@ CI (`.github/workflows/typecheck.yml`) runs format → lint → typecheck → bi
 - Shell selection (sh / Git Bash / PowerShell) lives in `src/tools/shell.ts`.
 
 ## Gotchas
+
+- Complex scripts: OpenTUI sizes text by grapheme cluster, most terminals (VTE, xterm) by codepoint, so Indic text drifted. `ui/text-width.ts` probes the terminal at startup (cursor position reports, rules in `utils/text-width-rules.ts`) and pads short clusters with invisible U+1160 *before* the cluster (OpenTUI re-places the cursor after multi-codepoint graphemes). Padding is stripped in `terminal-selection-text.ts`; the prompt's EditBuffer is not padded. Off switch: `CORTEX_NO_WIDTH_FIX=1`.
 
 - Release repo (Cortex-AI-IDE/cortex-ide-cortex-cli) is set in three places: `DEFAULT_RELEASES_REPO` in `src/utils/install-manager.ts`, `DEFAULT_REPO` in `install.sh` and `install.ps1`; env `CORTEX_RELEASES_REPO` overrides all three.
 - Branding rule: Cortex names belong to the app only (name, logo, tagline, `CORTEX_PROVIDER`/`CORTEX_MODEL`/`CORTEX_*` app settings). Provider settings carry the provider's name (`XAI_API_KEY`, `OPENAI_BASE_URL`, ...), and `grok-*` appears only as xAI model ids. Logo rows live in `src/ui/intro.ts`.

@@ -7,33 +7,17 @@ export const INTRO_TITLE = "CORTEX CLI";
 export const INTRO_TAGLINE = "Think Limitless. Build Beyond.";
 
 /**
- * The Cortex hexagon mark in braille dots (traced from the brand logo; finer
- * detail than block characters at the same size). Every row has the same
- * width so centring keeps the shape.
+ * The single glyph in front of the wordmark on the home screen (draft C,
+ * "Wordmark only"): no ASCII art, so nothing can blur in any font.
  */
-export const CORTEX_LOGO: readonly string[] = [
-  "⠀⠀⠀⠀⠀⣀⣴⣾⣷⣤⣀⠀⠀⠀⠀⠀",
-  "⠀⠀⣀⣴⣾⣿⣿⣿⣿⡿⠟⣡⣤⡀⠀⠀",
-  "⣴⣾⣿⣿⣿⣿⡿⠟⠩⣶⣿⣿⣿⣿⣷⣦",
-  "⣿⣿⣿⡿⠟⠉⠀⠀⠀⠈⠙⠻⣿⣿⣿⣿",
-  "⠿⢛⣥⣶⣿⣶⣄⡀⢀⣠⣶⣷⣦⣝⠻⠿",
-  "⣀⡙⠻⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠟⣁⣀",
-  "⣿⣿⣷⣤⡙⠻⢿⣿⣿⡿⠛⣁⣴⣾⣿⣿",
-  "⠻⣿⣿⣿⣿⣷⠆⠉⣡⣴⣿⣿⣿⣿⡿⠟",
-  "⠀⠀⠙⠛⠋⣠⣶⣿⣿⣿⣿⡿⠟⠉⠀⠀",
-  "⠀⠀⠀⠀⠀⠙⠻⢿⡿⠛⠉⠀⠀⠀⠀⠀",
-];
+export const INTRO_MARK = "\u2B22";
 
-/** Smaller trace of the same mark for short terminals. */
-export const CORTEX_LOGO_COMPACT: readonly string[] = [
-  "⠀⠀⠀⣀⣴⣾⣷⣦⡀⠀⠀⠀",
-  "⣠⣴⣿⣿⣿⡿⢛⣭⣾⣷⣦⣄",
-  "⣿⣿⠿⣋⠁⠀⠀⠉⣛⢿⣿⣿",
-  "⠉⢶⣿⣿⣷⣦⣴⣾⣿⣷⠮⠙",
-  "⣿⣶⣬⣙⠿⣿⣿⠟⣋⣵⣾⣿",
-  "⠙⠻⣿⠿⢃⣠⣴⣿⣿⣿⠟⠋",
-  "⠀⠀⠀⠀⠻⢿⡿⠟⠉⠀⠀⠀",
-];
+/**
+ * Letter-spaced display form of the name on the home screen. The tracking
+ * carries the emphasis that the old inverted badge used to carry, without
+ * putting a solid block on the screen.
+ */
+export const INTRO_WORDMARK = "C O R T E X";
 
 /** Shown under the tagline while no provider key has been saved yet. */
 export const INTRO_SETUP_HINT = "Setup needed: add an API key to start chatting";

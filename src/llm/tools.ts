@@ -1,5 +1,6 @@
 import { generateText, type ToolSet, tool } from "ai";
 import { z } from "zod";
+import { checkAccess } from "../account/subscription";
 import { executePostToolFailureHooks, executePostToolHooks, executePreToolHooks } from "../hooks/index";
 import { isLspToolEnabled, queryLsp } from "../lsp/runtime";
 import { LSP_TOOL_OPERATIONS } from "../lsp/types";
@@ -54,6 +55,21 @@ interface CreateToolsOptions {
   sessionId?: string;
   providerId?: ProviderId;
   askUser?: AskUserHandler;
+}
+
+/**
+ * Built-in web tools are a Cortex plan service, as in Desktop (agent_bridge.py):
+ * without one the model is told to stop trying them and say so, or to use an
+ * MCP web tool the user connected, which is never locked.
+ */
+async function webToolLocked(feature: string): Promise<ToolResult | null> {
+  const access = await checkAccess(feature);
+  if (access.ok) return null;
+  return {
+    success: false,
+    output: "",
+    error: `STOP: ${access.message} Do not retry search_web or web_fetch. If an MCP tool that can search or fetch the web is connected, use it instead; otherwise tell the user and answer from your own knowledge.`,
+  };
 }
 
 export function createTools(
@@ -295,7 +311,10 @@ export function createTools(
       inputSchema: z.object({
         url: z.string().describe("The http(s) URL to fetch"),
       }),
-      execute: async ({ url }, { abortSignal }) => webFetch(url, { signal: abortSignal }),
+      execute: async ({ url }, { abortSignal }) => {
+        const locked = await webToolLocked("Web fetch");
+        return locked ?? webFetch(url, { signal: abortSignal });
+      },
     }),
 
     search_x: tool({
@@ -384,7 +403,12 @@ export function createTools(
       inputSchema: z.object({
         query: z.string().describe("The search query"),
       }),
-      execute: async ({ query }, { abortSignal }) => webSearch(query, { signal: abortSignal }),
+      execute: async ({ query }, { abortSignal }) => {
+        // The user's own SerpAPI or Brave key pays for the search itself.
+        const ownKey = Boolean(process.env.SERPAPI_API_KEY || process.env.BRAVE_API_KEY);
+        const locked = ownKey ? null : await webToolLocked("Web search");
+        return locked ?? webSearch(query, { signal: abortSignal });
+      },
     });
     delete tools.search_x;
     delete tools.generate_image;

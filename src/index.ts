@@ -3,6 +3,9 @@ import { InvalidArgumentError, program } from "commander";
 import * as dotenv from "dotenv";
 import readline from "readline";
 import packageJson from "../package.json";
+import { loadSession } from "./account/auth-store";
+import { getMe } from "./account/client";
+import { describeAccount, type LoginResult, loginWithBrowser, loginWithPassword, logout } from "./account/login";
 import { Agent } from "./agent/agent";
 import { completeDelegation, failDelegation, loadDelegation } from "./agent/delegations";
 import {
@@ -24,6 +27,7 @@ import { refreshDynamicProviders } from "./providers/dynamic";
 import { PROVIDER_REGISTRY, requireProviderId } from "./providers/registry";
 import { runTelegramHeadlessBridge } from "./telegram/headless-bridge";
 import { startScheduleDaemon } from "./tools/schedule";
+import { installWidthPadding, makeWidthPadder, openTuiClusterWidth, probeWidthRules } from "./ui/text-width";
 import { processAtMentions } from "./utils/at-mentions.js";
 import { runScriptManagedUninstall, runScriptManagedUpdate } from "./utils/install-manager";
 import {
@@ -34,6 +38,7 @@ import {
   getCurrentSandboxSettings,
   getModelApiKey,
   getProviderId,
+  getTelegramBotToken,
   loadResumeLatest,
   mergeSandboxSettings,
   type SandboxMode,
@@ -88,6 +93,10 @@ async function startInteractive(
   const { createElement } = await import("react");
   const { App } = await import("./ui/app");
 
+  // Ask the terminal how it sizes complex scripts before OpenTUI takes the
+  // screen (ui/text-width.ts); null means it already agrees with OpenTUI.
+  // CORTEX_NO_WIDTH_FIX=1 turns it off.
+  const widthRules = process.env.CORTEX_NO_WIDTH_FIX ? null : await probeWidthRules();
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
     // Lets terminals (Kitty, iTerm2, WezTerm, …) report Command as `super` on KeyEvent — needed for ⌘C in the TUI.
@@ -96,6 +105,10 @@ async function startInteractive(
       alternateKeys: true,
     },
   });
+
+  // Sized with "unicode": OpenTUI draws its screen buffers that way whatever
+  // the text buffers use, and the padding has to match what reaches the screen.
+  if (widthRules) installWidthPadding(makeWidthPadder(widthRules, openTuiClusterWidth("unicode")));
 
   const onExit = () => {
     // Don't hold the exit for a recap still being written; give it a moment, then go.
@@ -507,7 +520,6 @@ program
   .option("--no-sandbox", "Run agent shell commands directly on the host")
   .option("--max-tool-rounds <n>", "Max tool execution rounds", "400")
   .option("--log-file <path>", "Bridge log file", "telegram-remote-bridge.log")
-  .option("--pair-code-file <path>", "Pairing code file", "telegram-pair-code.txt")
   .action(async (options) => {
     changeDirectoryOrExit(options.directory);
     const config = resolveConfig(options);
@@ -522,8 +534,16 @@ program
         sandboxMode: config.sandboxMode,
         sandboxSettings: config.sandboxSettings,
         logFile: options.logFile,
-        pairCodeFile: options.pairCodeFile,
       });
+    } catch (err) {
+      // Setup problems (no bot token, no API key) are one line, not a stack trace.
+      console.error(err instanceof Error ? err.message : String(err));
+      if (!getTelegramBotToken()) {
+        console.error(
+          "Add one with /remote-control in `cortex`, or set TELEGRAM_BOT_TOKEN (create a bot with @BotFather).",
+        );
+      }
+      process.exit(1);
     } finally {
       process.on("SIGTERM", exitCleanlyOnSigterm);
     }
@@ -588,6 +608,73 @@ program
     const updated = result.success && result.output.startsWith("Updated");
     console.log(updated ? `${result.output} Restart cortex to use it.` : result.output);
     process.exit(result.success ? 0 : 1);
+  });
+
+/** Ask on the terminal; `hidden` keeps the answer off the screen (passwords). */
+function promptLine(question: string, hidden = false): Promise<string> {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    if (hidden) {
+      const out = rl as unknown as { _writeToOutput: (s: string) => void; output: NodeJS.WriteStream };
+      out._writeToOutput = (s: string) => {
+        if (s.startsWith(question) || s === "\r\n" || s === "\n") out.output.write(s);
+      };
+    }
+    rl.question(question, (answer) => {
+      rl.close();
+      if (hidden) process.stdout.write("\n");
+      resolve(answer.trim());
+    });
+  });
+}
+
+program
+  .command("login")
+  .description("Sign in to your Cortex account (shared with Cortex Desktop; enables Telegram voice notes)")
+  .option("--password", "Sign in with email and password instead of the browser")
+  .action(async (options) => {
+    try {
+      let result: LoginResult;
+      if (options.password) {
+        const email = await promptLine("Email: ");
+        const password = await promptLine("Password: ", true);
+        result = await loginWithPassword(email, password);
+      } else {
+        result = await loginWithBrowser();
+      }
+      console.log(result.status === "already-signed-in" ? "Already signed in." : "Signed in.");
+      for (const line of describeAccount(result.user)) console.log(line);
+      process.exit(0);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  });
+
+program
+  .command("logout")
+  .description("Sign out of your Cortex account on this computer (Cortex Desktop too)")
+  .action(async () => {
+    const was = await logout();
+    console.log(was ? "Signed out. Cortex Desktop on this computer is signed out too." : "Not signed in.");
+    process.exit(0);
+  });
+
+program
+  .command("account")
+  .description("Show your Cortex account, plan and voice languages")
+  .action(async () => {
+    if (!loadSession()) {
+      console.log("Not signed in to a Cortex account. Run `cortex login`.");
+      process.exit(1);
+    }
+    try {
+      for (const line of describeAccount(await getMe())) console.log(line);
+      process.exit(0);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
   });
 
 program
