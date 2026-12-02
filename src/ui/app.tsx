@@ -4142,6 +4142,11 @@ function UpdateBanner({ t, notice }: { t: Theme; notice: UpdateNotice }) {
         <span style={{ fg: t.textMuted }}>{"run "}</span>
         <span style={{ fg: t.text }}>{notice.command}</span>
       </text>
+      {notice.url ? (
+        <text>
+          <span style={{ fg: t.textDim }}>{`  or copy the install command at ${notice.url}`}</span>
+        </text>
+      ) : null}
     </box>
   );
 }

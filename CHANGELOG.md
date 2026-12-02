@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.11] - 2026-12-02
+
+### Added
+- Update notice from the Cortex server: once a day `cortex` asks `cortex-ide.app/api/v1/cli/version/` for the published version, so a new release shows up above the prompt (`↑ Cortex CLI 1.1.11 is available · run cortex update`) without shipping a new client. The notice names the command for this install (`cortex update`, npm or Homebrew) and the `https://cortex-ide.app/cli/` page for copy-and-paste, and falls back to GitHub when the server cannot be reached. `CORTEX_NO_UPDATE_CHECK=1` still turns it off.
+
+### Changed
+- Downloads are counted by OS and version: `install.sh`, `install.ps1`, `cortex update` and the Homebrew formula fetch the binary through `cortex-ide.app`, which records the version, OS, CPU and channel, then redirects to the same GitHub file (the SHA-256 check against GitHub's `checksums.txt` is unchanged). No IP address, account or device id is stored. `CORTEX_DOWNLOAD_BASE=off` downloads straight from GitHub, and `CORTEX_CI=1` marks a test download so the server does not count it. If `cortex-ide.app` is unreachable, every client falls back to GitHub and the install still succeeds.
+
 ## [1.1.10] - 2026-12-02
 
 ### Added
