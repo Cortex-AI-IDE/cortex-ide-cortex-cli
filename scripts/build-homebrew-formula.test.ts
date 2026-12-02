@@ -33,6 +33,18 @@ describe("buildHomebrewFormula", () => {
     expect(formula).toContain('bin.install Dir["cortex-*"].first => "cortex"');
   });
 
+  it("downloads through the counted cortex-ide.app path for the Cortex repository", () => {
+    const formula = buildHomebrewFormula({
+      version: "1.1.11",
+      tag: "cortex@1.1.11",
+      repo: "Cortex-AI-IDE/cortex-ide-cortex-cli",
+      checksums: CHECKSUMS,
+    });
+    expect(formula).toContain('url "https://cortex-ide.app/cli/download/brew/1.1.11/cortex-darwin-arm64"');
+    expect(formula).toContain('url "https://cortex-ide.app/cli/download/brew/1.1.11/cortex-linux-x64"');
+    expect(formula).not.toContain("github.com");
+  });
+
   it("refuses to write a formula with a missing binary", () => {
     expect(() =>
       buildHomebrewFormula({

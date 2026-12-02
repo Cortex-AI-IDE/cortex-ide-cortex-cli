@@ -6,12 +6,20 @@
  *     --repo owner/cortex-cli --checksums checksums.txt > Formula/cortex.rb
  *
  * checksums.txt is the release's merged `<sha256>  <asset>` list.
+ *
+ * For the default repository the formula downloads through cortex-ide.app,
+ * which counts the download (no personal data) and redirects to the same
+ * GitHub file, so the sha256 is unchanged. The URL keeps the version and
+ * source in its path because Homebrew names the file after the URL.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
+const DEFAULT_REPO = "Cortex-AI-IDE/cortex-ide-cortex-cli";
+const COUNTED_BASE = "https://cortex-ide.app/cli/download/brew";
 
 const ASSETS = {
   macArm: "cortex-darwin-arm64",
@@ -31,7 +39,10 @@ export function parseChecksums(text: string): Map<string, string> {
 
 export function buildHomebrewFormula(opts: { version: string; tag: string; repo: string; checksums: string }): string {
   const sums = parseChecksums(opts.checksums);
-  const base = `https://github.com/${opts.repo}/releases/download/${encodeURIComponent(opts.tag)}`;
+  const base =
+    opts.repo === DEFAULT_REPO
+      ? `${COUNTED_BASE}/${encodeURIComponent(opts.version)}`
+      : `https://github.com/${opts.repo}/releases/download/${encodeURIComponent(opts.tag)}`;
   const entry = (asset: string, indent: string) => {
     const sha = sums.get(asset);
     if (!sha) throw new Error(`checksums.txt has no entry for ${asset}`);

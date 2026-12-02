@@ -8,6 +8,10 @@ DEFAULT_REPO="Cortex-AI-IDE/cortex-ide-cortex-cli"
 REPO="${CORTEX_RELEASES_REPO:-$DEFAULT_REPO}"
 RELEASES_API="https://api.github.com/repos/${REPO}/releases"
 TAG_PREFIX="cortex@"
+# The binary is fetched through cortex-ide.app, which counts the download by
+# OS and version (no personal data) and redirects to the same GitHub file.
+# CORTEX_DOWNLOAD_BASE=off turns it off; it is only used with the default repository.
+DOWNLOAD_BASE="${CORTEX_DOWNLOAD_BASE-https://cortex-ide.app/cli/download}"
 USER_DIR="${HOME}/.cortex/cli"
 INSTALL_DIR="${USER_DIR}/bin"
 METADATA_PATH="${USER_DIR}/install.json"
@@ -33,6 +37,10 @@ Options:
   -b, --binary <path>      Install from a local binary instead of downloading
       --no-modify-path     Do not edit shell config files
   -h, --help               Show this help text
+
+Downloads go through cortex-ide.app, which counts them by OS and version
+(no personal data). CORTEX_DOWNLOAD_BASE=off downloads straight from GitHub.
+CORTEX_CI=1 marks a test download, which the server does not count.
 EOF
 }
 
@@ -273,6 +281,17 @@ resolve_release_version() {
   warn_if_prerelease "$RESOLVED_VERSION"
 }
 
+# The counted download. CORTEX_CI=1 marks our own test downloads so the server
+# does not count them (curl cannot be told that any other way).
+download_counted() {
+  local url="$1" out="$2"
+  if [[ "${CORTEX_CI:-}" == "1" ]]; then
+    curl -fL -H "X-Cortex-CI: 1" "$url" -o "$out"
+  else
+    curl -fL "$url" -o "$out"
+  fi
+}
+
 install_downloaded_release() {
   local tmp_dir binary_file checksum_file
   tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/cortex-install.XXXXXX")
@@ -282,7 +301,15 @@ install_downloaded_release() {
   checksum_file="${tmp_dir}/checksums.txt"
 
   echo "Downloading ${ASSET_NAME}..."
-  curl -fSL "${RELEASE_BASE_URL}/${ASSET_NAME}" -o "$binary_file"
+  # Counted download first; GitHub directly if cortex-ide.app is unreachable.
+  # checksums.txt always comes from GitHub, so the check below covers both.
+  if [[ -z "$DOWNLOAD_BASE" || "$DOWNLOAD_BASE" == "off" || "$REPO" != "$DEFAULT_REPO" ]]; then
+    curl -fSL "${RELEASE_BASE_URL}/${ASSET_NAME}" -o "$binary_file"
+  elif ! download_counted "${DOWNLOAD_BASE}/${ASSET_NAME}?v=${RESOLVED_VERSION}&via=install" "$binary_file" \
+    2> >(grep -v '^curl: (' >&2); then
+    echo "cortex-ide.app did not answer; downloading from GitHub instead."
+    curl -fSL "${RELEASE_BASE_URL}/${ASSET_NAME}" -o "$binary_file"
+  fi
   curl -fsSL "${RELEASE_BASE_URL}/checksums.txt" -o "$checksum_file"
   verify_checksum "$binary_file" "$checksum_file"
 

@@ -14,6 +14,11 @@
   Through `irm | iex` parameters cannot be passed, so these environment
   variables work too: CORTEX_VERSION, CORTEX_RELEASES_REPO.
 
+  The binary is fetched through cortex-ide.app, which counts the download by
+  OS and version (no personal data) and redirects to the same GitHub file.
+  Set CORTEX_DOWNLOAD_BASE=off to download straight from GitHub, and
+  CORTEX_CI=1 to mark a test download the server does not count.
+
 .EXAMPLE
   .\install.ps1 -Version 1.2.0
   .\install.ps1 -Binary .\cortex.exe -NoModifyPath
@@ -33,6 +38,9 @@ $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is very slow with
 $DEFAULT_REPO = "Cortex-AI-IDE/cortex-ide-cortex-cli"
 $Repo = if ($env:CORTEX_RELEASES_REPO) { $env:CORTEX_RELEASES_REPO } else { $DEFAULT_REPO }
 $TagPrefix = "cortex@"
+$DownloadBase = if ($null -ne $env:CORTEX_DOWNLOAD_BASE) { $env:CORTEX_DOWNLOAD_BASE } else { "https://cortex-ide.app/cli/download" }
+# CORTEX_CI=1 marks our own test downloads so the server does not count them.
+$CountedHeaders = if ($env:CORTEX_CI -eq "1") { @{ "X-Cortex-CI" = "1" } } else { @{} }
 $AssetName = "cortex-windows-x64.exe"
 $UserDir = Join-Path $env:USERPROFILE ".cortex\cli"
 $InstallDir = Join-Path $UserDir "bin"
@@ -71,7 +79,23 @@ if ($Binary) {
     $exe = Join-Path $tmp $AssetName
     $sums = Join-Path $tmp "checksums.txt"
     Write-Host "Downloading $AssetName..."
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$AssetName" -OutFile $exe
+    # Counted download first (it needs the version number); GitHub directly
+    # if cortex-ide.app is unreachable. checksums.txt always comes from GitHub.
+    $counted = $false
+    if ($DownloadBase -and $DownloadBase -ne "off" -and $Repo -eq $DEFAULT_REPO) {
+      try {
+        $v = $Version
+        if (-not $v) {
+          $latest = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest"
+          $v = ([string]$latest.tag_name).Substring($TagPrefix.Length)
+        }
+        Invoke-WebRequest -UseBasicParsing -Headers $CountedHeaders -Uri "$DownloadBase/$AssetName`?v=$v&via=install" -OutFile $exe
+        $counted = $true
+      } catch {
+        $counted = $false
+      }
+    }
+    if (-not $counted) { Invoke-WebRequest -UseBasicParsing -Uri "$base/$AssetName" -OutFile $exe }
     Invoke-WebRequest -UseBasicParsing -Uri "$base/checksums.txt" -OutFile $sums
 
     $line = Get-Content $sums | Where-Object { $_ -match "\s\*?$([Regex]::Escape($AssetName))$" } | Select-Object -First 1

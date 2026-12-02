@@ -19,6 +19,35 @@ export const CORTEX_RELEASES_API = CORTEX_GITHUB_REPO
   ? `https://api.github.com/repos/${CORTEX_GITHUB_REPO}/releases`
   : "";
 const RELEASE_TAG_PREFIX = "cortex@";
+/**
+ * Updates are fetched through cortex-ide.app, which counts them by OS and
+ * version (no personal data) and redirects to the same GitHub file, as the
+ * install scripts do. CORTEX_DOWNLOAD_BASE=off goes straight to GitHub; a
+ * custom CORTEX_RELEASES_REPO always does.
+ */
+const DEFAULT_DOWNLOAD_BASE = "https://cortex-ide.app/cli/download";
+
+/** The counted download URL for this update, or null to use GitHub directly. */
+export function countedDownloadUrl(
+  assetName: string,
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
+  repo: string = CORTEX_GITHUB_REPO,
+): string | null {
+  const base = env.CORTEX_DOWNLOAD_BASE ?? DEFAULT_DOWNLOAD_BASE;
+  if (!base || base === "off" || repo !== DEFAULT_RELEASES_REPO) return null;
+  return `${base.replace(/\/+$/, "")}/${encodeURIComponent(assetName)}?v=${encodeURIComponent(version)}&via=update`;
+}
+
+/**
+ * Headers for the binary request. CORTEX_CI=1 marks our own test downloads,
+ * which the server does not count (as install.sh and install.ps1 do).
+ */
+export function downloadHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const headers: Record<string, string> = { Accept: "application/octet-stream" };
+  if (env.CORTEX_CI === "1") headers["X-Cortex-CI"] = "1";
+  return headers;
+}
 export const SCRIPT_INSTALL_METHOD = "script";
 
 const FETCH_TIMEOUT_MS = 5_000;
@@ -217,7 +246,15 @@ export async function runScriptManagedUpdate(currentVersion: string): Promise<Sc
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-update-"));
   try {
     const downloadedPath = path.join(tempDir, release.asset.name);
-    await downloadBinary(release.asset.browser_download_url, downloadedPath);
+    // Counted download first, GitHub directly if cortex-ide.app fails. The
+    // checksum below comes from GitHub either way.
+    const counted = countedDownloadUrl(release.asset.name, release.version);
+    try {
+      if (!counted) throw new Error("not counted");
+      await downloadBinary(counted, downloadedPath);
+    } catch {
+      await downloadBinary(release.asset.browser_download_url, downloadedPath);
+    }
 
     const checksumsText = await downloadText(release.checksums.browser_download_url);
     const expectedHash = parseChecksumsFile(checksumsText).get(release.asset.name);
@@ -359,7 +396,7 @@ function normalizeReleaseVersion(tagName: string): string | null {
 }
 
 async function downloadBinary(url: string, dest: string): Promise<void> {
-  const res = await fetch(url, { headers: { Accept: "application/octet-stream" } });
+  const res = await fetch(url, { headers: downloadHeaders() });
   if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
   fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
 }
