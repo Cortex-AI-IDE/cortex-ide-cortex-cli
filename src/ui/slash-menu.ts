@@ -1,3 +1,5 @@
+import { slugifySkillName } from "../utils/skill-slug";
+
 export interface SlashMenuItem {
   id: string;
   label: string;
@@ -90,4 +92,72 @@ function tokenizeSearchText(value: string): string[] {
   const normalized = value.toLowerCase();
   const tokens = normalized.split(/[^a-z0-9]+/).filter(Boolean);
   return [normalized, ...tokens];
+}
+
+/** Skill rows in the slash menu carry this id prefix so selection can tell them apart. */
+export const SKILL_MENU_ITEM_PREFIX = "skill:";
+
+/** How many skill rows the menu shows at once; 248 rows would bury every command. */
+export const SKILL_MENU_LIMIT = 20;
+
+export interface SkillLike {
+  name: string;
+  description: string;
+}
+
+function shorten(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
+}
+
+/** Turn discovered skills into slash-menu rows, matched by display name or slug. */
+export function buildSkillMenuItems(
+  skills: SkillLike[],
+  query = "",
+  limit: number = SKILL_MENU_LIMIT,
+): SlashMenuItem[] {
+  const needle = query.trim().replace(/^\/+/, "").toLowerCase();
+  const slugNeedle = slugifySkillName(needle);
+
+  const matched = needle
+    ? skills.filter(
+        (skill) =>
+          skill.name.toLowerCase().includes(needle) ||
+          (slugNeedle.length > 0 && slugifySkillName(skill.name).includes(slugNeedle)),
+      )
+    : skills;
+
+  return matched.slice(0, limit).map((skill) => ({
+    id: `${SKILL_MENU_ITEM_PREFIX}${slugifySkillName(skill.name)}`,
+    label: `skill ${skill.name}`,
+    description: shorten(skill.description, 90),
+  }));
+}
+
+/** Buffer to stop the slash menu from calling the scorer on an empty query. */
+export const SKILL_MENU_MIN_QUERY = 2;
+
+/**
+ * `/skills` with no argument lists everything; `/skills <name>` toggles one.
+ * Returns null when the text is some other command.
+ */
+export function parseSkillsCommand(cmd: string): { query: string | null } | null {
+  const trimmed = cmd.trim();
+  const [head, ...rest] = trimmed.split(/\s+/);
+  if (head?.toLowerCase() !== "/skills") return null;
+  const query = rest.join(" ").trim();
+  return { query: query || null };
+}
+
+/**
+ * `/skill <name> [args]` injects a skill into the conversation now.
+ * Returns null when the text is some other command.
+ */
+export function parseSkillCommand(cmd: string): { query: string; args: string } | null {
+  const trimmed = cmd.trim();
+  const [head, ...rest] = trimmed.split(/\s+/);
+  if (head?.toLowerCase() !== "/skill") return null;
+  const query = rest[0] ?? "";
+  const args = rest.slice(1).join(" ").trim();
+  return { query, args };
 }

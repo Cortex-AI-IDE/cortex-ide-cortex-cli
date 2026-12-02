@@ -48,7 +48,10 @@ import {
 } from "./utils/settings";
 import { detectInstallChannel, updateCommandFor } from "./utils/update-check";
 import {
+  buildWorkspaceTrustPrompt,
   getWorkspaceTrustDecision,
+  getWorkspaceTrustPath,
+  isRecognizedTrustAnswer,
   isShuruSandboxSupported,
   resolveWorkspaceTrustPromptAnswer,
   saveWorkspaceTrustDecision,
@@ -223,42 +226,26 @@ async function promptWorkspaceTrust(
   cwd: string,
   sandboxSupported = isShuruSandboxSupported(),
 ): Promise<ReturnType<typeof resolveWorkspaceTrustPromptAnswer>> {
-  const message = sandboxSupported
-    ? [
-        "",
-        `Cortex has not been run in ${cwd} before.`,
-        "",
-        "Sandbox mode isolates agent shell commands in a Shuru microVM so",
-        "untrusted repos cannot touch your host filesystem or network by default.",
-        "",
-        "Run cortex in sandbox mode for this directory?",
-        "",
-        "  [Y] Yes, always in sandbox",
-        "  [n] No, run on host",
-        "  [s] Yes, this session only",
-        "",
-        "Choice [Y/n/s]: ",
-      ].join("\n")
-    : [
-        "",
-        `Cortex has not been run in ${cwd} before.`,
-        "",
-        "Sandbox mode is only available on macOS Apple Silicon in this version.",
-        "",
-        "Run cortex directly on the host for this directory?",
-        "",
-        "  [Y] Yes, remember host mode",
-        "  [s] Yes, this session only",
-        "",
-        "Choice [Y/s]: ",
-      ].join("\n");
+  const message = buildWorkspaceTrustPrompt({ cwd, sandboxSupported });
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   try {
     const answer = await new Promise<string>((resolve) => {
       rl.question(message, resolve);
     });
-    return resolveWorkspaceTrustPromptAnswer(answer, sandboxSupported);
+    const decision = resolveWorkspaceTrustPromptAnswer(answer, sandboxSupported);
+    if (!decision.quit && !isRecognizedTrustAnswer(answer)) {
+      process.stderr.write(
+        [
+          "",
+          "  That was not one of the options, so the default was used.",
+          `  Saved for ${cwd}. To be asked again, delete:`,
+          `    ${getWorkspaceTrustPath()}`,
+          "",
+        ].join("\n"),
+      );
+    }
+    return decision;
   } finally {
     rl.close();
   }
@@ -274,6 +261,10 @@ async function resolveWorkspaceTrustSandboxMode(sandboxMode: SandboxMode, option
   if (!process.stdin.isTTY || !process.stderr.isTTY) return sandboxMode;
 
   const decision = await promptWorkspaceTrust(cwd);
+  if (decision.quit) {
+    process.stderr.write("\nCortex did not start. Nothing in this folder was changed.\n");
+    process.exit(0);
+  }
   if (decision.remember) saveWorkspaceTrustDecision(cwd, decision.sandboxMode);
   return decision.sandboxMode;
 }
@@ -640,7 +631,9 @@ program
         const password = await promptLine("Password: ", true);
         result = await loginWithPassword(email, password);
       } else {
-        result = await loginWithBrowser();
+        // A terminal that understands OSC 8 gets a clickable link; anything
+        // else just shows the URL, which is still copyable.
+        result = await loginWithBrowser(undefined, { clickable: Boolean(process.stdout.isTTY) });
       }
       console.log(result.status === "already-signed-in" ? "Already signed in." : "Signed in.");
       for (const line of describeAccount(result.user)) console.log(line);

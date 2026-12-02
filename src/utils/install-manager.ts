@@ -485,6 +485,7 @@ function applyWindowsUpdate(
 
   const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
     detached: true,
+    windowsHide: true,
     stdio: "ignore",
   });
   child.unref();

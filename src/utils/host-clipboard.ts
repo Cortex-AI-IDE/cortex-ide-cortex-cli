@@ -1,54 +1,74 @@
 import { spawnSync } from "node:child_process";
-import os from "node:os";
+import {
+  clipboardReadCandidates,
+  clipboardWriteCandidates,
+  currentContext,
+  type PlatformContext,
+} from "./platform-bridge";
 
 /**
- * Put plain text on the OS clipboard (OpenCode-style fallback when OSC 52 is not enough).
+ * Plain-text clipboard access, through the bridges in platform-bridge.ts.
+ *
+ * Two bugs lived here. Under WSL the only candidates were `wl-copy`/`xclip`/
+ * `xsel`, none of which a default WSL distribution has, so copying silently
+ * did nothing while the UI still said "Copied". And the calls had no timeout,
+ * so a `wl-copy` with no compositor behind it left the whole CLI frozen. Both
+ * are fixed: the Windows clipboard is reached through `clip.exe`, every call
+ * is bounded, and the write reports whether it really happened.
  */
-export function copyTextToHostClipboard(text: string): void {
-  const platform = os.platform();
 
-  if (platform === "darwin") {
-    const r = spawnSync("pbcopy", [], { input: text });
-    if (r.status === 0) return;
-  }
+export interface ClipboardDeps {
+  ctx?: PlatformContext;
+  /** Injected so tests never touch the real clipboard. */
+  run?: (file: string, args: string[], input?: string) => { status: number | null; stdout?: string };
+}
 
-  if (platform === "linux") {
-    if (process.env.WAYLAND_DISPLAY) {
-      const w = spawnSync("wl-copy", [], { input: text });
-      if (w.status === 0) return;
+const CLIPBOARD_TIMEOUT_MS = 2000;
+
+function defaultRun(file: string, args: string[], input?: string): { status: number | null; stdout?: string } {
+  const result = spawnSync(file, args, {
+    input,
+    encoding: "utf8",
+    timeout: CLIPBOARD_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  return {
+    status: result.status,
+    stdout: typeof result.stdout === "string" ? result.stdout : undefined,
+  };
+}
+
+/** Returns true only when a clipboard tool really took the text. */
+export function copyTextToHostClipboard(text: string, deps: ClipboardDeps = {}): boolean {
+  const ctx = deps.ctx ?? currentContext();
+  const run = deps.run ?? defaultRun;
+
+  for (const candidate of clipboardWriteCandidates(ctx)) {
+    try {
+      if (run(candidate.file, candidate.args, text).status === 0) return true;
+    } catch {
+      /* try the next tool */
     }
-    const x = spawnSync("xclip", ["-selection", "clipboard"], { input: text });
-    if (x.status === 0) return;
-    const s = spawnSync("xsel", ["--clipboard", "--input"], { input: text });
-    if (s.status === 0) return;
   }
-
-  if (platform === "win32") {
-    const clip = spawnSync("clip", [], { input: text });
-    if (clip.status === 0) return;
-  }
+  return false;
 }
 
 /**
- * Read plain text from the OS clipboard. Terminals send Ctrl+V as a bare ^V
+ * Returns null when no reader works. Terminals send Ctrl+V as a bare ^V
  * keystroke (only Ctrl+Shift+V / right-click send a bracketed paste), so the
- * app has to fetch the clipboard itself. Returns null when no reader works,
- * e.g. on Wayland without wl-clipboard installed.
+ * app has to fetch the clipboard itself.
  */
-export function readTextFromHostClipboard(): string | null {
-  const platform = os.platform();
-  const readers: [string, string[]][] = [];
+export function readTextFromHostClipboard(deps: ClipboardDeps = {}): string | null {
+  const ctx = deps.ctx ?? currentContext();
+  const run = deps.run ?? defaultRun;
 
-  if (platform === "darwin") readers.push(["pbpaste", []]);
-  if (platform === "linux") {
-    if (process.env.WAYLAND_DISPLAY) readers.push(["wl-paste", ["--no-newline"]]);
-    readers.push(["xclip", ["-selection", "clipboard", "-o"]], ["xsel", ["--clipboard", "--output"]]);
-  }
-  if (platform === "win32") readers.push(["powershell", ["-NoProfile", "-Command", "Get-Clipboard"]]);
-
-  for (const [cmd, args] of readers) {
-    const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 1500 });
-    if (r.status === 0 && typeof r.stdout === "string") return r.stdout;
+  for (const candidate of clipboardReadCandidates(ctx)) {
+    try {
+      const result = run(candidate.file, candidate.args);
+      if (result.status === 0 && typeof result.stdout === "string") return result.stdout;
+    } catch {
+      /* try the next reader */
+    }
   }
   return null;
 }

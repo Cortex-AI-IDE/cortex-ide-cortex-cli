@@ -5,7 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.12] - 2026-12-02
+
+### Added
+- The CLI now ships the same 248 skills as the Cortex desktop app, embedded in the binary and unpacked once to `~/.cortex/cli/skills/<hash>/` on first run. Discovery has three layers, lowest precedence first: bundled, `~/.agents/skills`, and `.agents/skills` upward to the git root. A skill with the same name in a higher layer replaces the lower one.
+- Active skills. `/skills <name>` switches a skill on or off and the choice persists in `~/.cortex/cli/skills-state.json`; active skills ride in the system prompt with their full body, so the model follows them without re-reading the file. `/skill <name> [instructions]` injects one immediately, and typing two or more characters after `/` lists matching skills as menu rows. `/skills` now reports per-scope counts and marks the active set.
+- CI now runs the test suite. `bun run test` is a step in the `ci` job, before the binary build, and a new `cross-platform-tests` job runs the same suite on `macos-latest` and `windows-latest`. That job is `continue-on-error` until a first green run is recorded, then it becomes a blocking gate.
+- Unit tests for the platform seams: shell selection for hooks, the directory walk behind filename search, the per-platform media opener, the Windows kill plan, the clipboard readers, and the desktop helper resolver.
+- `WINDOWS.md`: a handover guide for Windows work, covering requirements, the three install paths, the development loop, how the shell is chosen, every platform-specific branch in the code with its file and line, the known gaps, the release matrix, testing status and a troubleshooting table.
+
+### Fixed
+- Command hooks used `sh -c`, which does not exist on Windows without Git Bash: the hook failed with ENOENT and the failure was swallowed. Hooks now run through the same shell the bash tool uses, and a hook that cannot start reports which shell was tried.
+- Filename search returned nothing in a folder that is not a git repository on Windows, because the fallback ran `find`, which is a text search tool there. It is now a bounded directory walk on every platform.
+- Opening an image or video from a tool result did nothing on Windows. The opener is now chosen per platform, with `cmd /c start` on Windows.
+- Stopping a background process on Windows killed the shell but left its children running, which kept ports held after a timeout. The whole tree is killed now.
+- Detached children opened a console window on Windows: the schedule daemon, scheduled runs, the update helper, background tasks, language servers and the checkpoint runner now spawn with `windowsHide`.
+- Pasting a screenshot did nothing on Windows and needed `pngpaste` on macOS. It uses PowerShell on Windows, and on macOS falls back to the built-in `osascript` when `pngpaste` is absent.
+- Desktop control tools could not start in an installed build, because the helper was launched as `cortex agent-desktop.js`. The checked out copy is used only when a JavaScript runtime can run it; otherwise the published `agent-desktop` binary is used, and the error names a real install command.
+- A hook that exited with code 2 and wrote nothing to stderr produced a block with an empty reason, and a hook that exited before reading stdin could crash the process with an unhandled EPIPE.
+- Opening the sign-in URL reported "opening your browser" even when nothing opened. The launcher was started and its exit code never checked, which is what a desktop with no registered browser handler does, and on WSL the command did not exist at all. The link is now put on the clipboard first, each platform's opener is tried in order and its exit code verified, and the message says when nothing opened and the link must be pasted by hand.
+- Terminal paste was dropped in the MCP server editor, the sub-agent editor, the API key dialog and the Telegram token dialog, and a single-line paste in the prompt vanished. OpenTUI only inserts pasted text when a field supplies its own paste handler, so every text field now has one.
+- The workspace trust prompt was four lines, and on Linux and Windows answering `n` was treated as yes and remembered, so there was no way to decline. It now says what the agent may do, names the platform the sandbox requires, offers quit, and a typo no longer passes in silence.
+- The `install.sh` cleanup trap ran on an empty path and could leave the temporary folder behind. The build-number comparison also used a GNU-awk-only flag that silently failed on macOS.
+
+### Changed
+- The installer shows its progress like other CLIs do: the version and platform first, then the download size as it arrives in megabytes with a percentage, the installed path, the folder added to `PATH`, and a green success block with the command to run. On a terminal the progress line redraws in place; when the output is piped it prints one finished line and no carriage returns. Colour is dropped when the output is not a terminal or `NO_COLOR` is set. A server that reports no `Content-Length` shows the bytes only, and the install still succeeds.
 
 ## [1.1.11] - 2026-12-02
 

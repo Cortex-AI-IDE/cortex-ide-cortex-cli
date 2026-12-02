@@ -6,6 +6,7 @@ import path from "path";
 import { executeEventHooks } from "../hooks/index";
 import type { CwdChangedHookInput } from "../hooks/types";
 import type { ToolResult } from "../types/index";
+import { killTree } from "../utils/process-control";
 import type { SandboxMode, SandboxSettings } from "../utils/settings";
 import { getShell } from "./shell";
 
@@ -111,6 +112,7 @@ export class BashTool {
           {
             cwd: this.cwd,
             timeout,
+            windowsHide: true,
             maxBuffer: 10 * 1024 * 1024,
             env: { ...process.env, FORCE_COLOR: "0" },
           },
@@ -144,19 +146,10 @@ export class BashTool {
 
         const onAbort = () => {
           aborted = true;
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            finish({ success: false, error: "[Cancelled]" });
-            return;
-          }
+          killTree(child, "SIGTERM");
 
           forceKillTimer = setTimeout(() => {
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              /* already exited */
-            }
+            killTree(child, "SIGKILL");
           }, 1_000);
         };
 
@@ -198,6 +191,7 @@ export class BashTool {
       const child = spawn(shell.file, shell.args(prepared.command), {
         cwd: this.cwd,
         detached: false,
+        windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, FORCE_COLOR: "0" },
       });
@@ -300,14 +294,10 @@ export class BashTool {
     }
 
     try {
-      entry.child.kill("SIGTERM");
+      killTree(entry.child, "SIGTERM");
       await new Promise<void>((resolve) => {
         const timeout = setTimeout(() => {
-          try {
-            entry.child.kill("SIGKILL");
-          } catch {
-            /* already dead */
-          }
+          killTree(entry.child, "SIGKILL");
           resolve();
         }, 3_000);
         entry.child.on("exit", () => {
@@ -347,11 +337,7 @@ export class BashTool {
   async cleanup(): Promise<void> {
     for (const entry of this.bgProcesses.values()) {
       if (entry.alive) {
-        try {
-          entry.child.kill("SIGTERM");
-        } catch {
-          /* */
-        }
+        killTree(entry.child, "SIGTERM");
       }
       try {
         await unlink(entry.logPath);

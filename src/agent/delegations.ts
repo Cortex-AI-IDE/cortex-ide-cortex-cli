@@ -106,6 +106,7 @@ export class DelegationManager {
       {
         cwd,
         detached: true,
+        windowsHide: true,
         stdio: "ignore",
         env: { ...process.env, CORTEX_BACKGROUND_CHILD: "1" },
       },

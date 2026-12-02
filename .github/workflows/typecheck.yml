@@ -30,5 +30,41 @@ jobs:
     - name: Type Check
       run: bun run typecheck
 
+    # Runs before the binary build so a failing test stops the job in seconds
+    # instead of after a full compile.
+    - name: Test
+      run: bun run test
+
     - name: Build standalone binary
       run: bun run build:binary
+
+  # The suite above runs on Linux only. Shell resolution, clipboard readers and
+  # process control all branch on process.platform, so the branches that only
+  # run on macOS and Windows were never executed by CI at all.
+  #
+  # continue-on-error is deliberate and temporary. Nobody on the team can run
+  # the suite on Windows locally, so a blocking gate would be red for a week or
+  # more while unrelated failures get triaged. Remove this line once a run here
+  # is green, and the job becomes a real gate.
+  cross-platform-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.3.11
+
+    - name: Install Dependencies
+      run: bun install --frozen-lockfile
+
+    - name: Test
+      run: bun run test
+

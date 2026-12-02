@@ -2,7 +2,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { imageFromBytes, imageFromText, savePastedImage, sniffImageFormat } from "./pasted-image";
+import {
+  imageFromBytes,
+  imageFromText,
+  macClipboardScript,
+  readMacClipboardImage,
+  readWindowsClipboardImage,
+  savePastedImage,
+  sniffImageFormat,
+  windowsClipboardScript,
+} from "./pasted-image";
 
 /** Minimal but real-enough headers so magic-byte sniffing has something to read. */
 const PNG_BYTES = Uint8Array.from([
@@ -97,5 +106,116 @@ describe("savePastedImage", () => {
 
     expect(fs.existsSync(savedPath)).toBe(true);
     expect(savedPath.endsWith(".jpg")).toBe(true);
+  });
+});
+
+type Runner = (cmd: string, args: string[], encoding: "utf8" | "buffer") => string | Buffer | null;
+
+/** Records what the reader asked the OS for, so the test can prove the order. */
+function recordingRunner(answer: (cmd: string, args: string[]) => string | Buffer | null) {
+  const calls: string[] = [];
+  const runner: Runner = (cmd, args) => {
+    calls.push(cmd);
+    return answer(cmd, args);
+  };
+  return { runner, calls };
+}
+
+describe("macOS clipboard reader", () => {
+  it("uses pngpaste when it is installed, without calling osascript", () => {
+    const { runner, calls } = recordingRunner((cmd) => (cmd === "pngpaste" ? Buffer.from(PNG_BYTES) : null));
+
+    const result = readMacClipboardImage(runner, () => Buffer.from([]));
+
+    expect(result?.mediaType).toBe("image/png");
+    expect(Array.from(result?.data ?? [])).toEqual(Array.from(PNG_BYTES));
+    expect(calls).toEqual(["pngpaste"]);
+  });
+
+  it("falls back to the built in osascript reader when pngpaste is missing", () => {
+    // This is the case that used to end in a silent text fallback on a Mac
+    // without Homebrew.
+    const { runner, calls } = recordingRunner((cmd) => {
+      if (cmd === "pngpaste") return null;
+      if (cmd === "osascript") return "OK";
+      return null;
+    });
+
+    const result = readMacClipboardImage(runner, () => Buffer.from(PNG_BYTES));
+
+    expect(result?.mediaType).toBe("image/png");
+    expect(Array.from(result?.data ?? [])).toEqual(Array.from(PNG_BYTES));
+    expect(calls).toEqual(["pngpaste", "osascript"]);
+  });
+
+  it("returns null when the clipboard holds no image", () => {
+    const { runner } = recordingRunner((cmd) => (cmd === "pngpaste" ? null : "NO_IMAGE"));
+
+    expect(readMacClipboardImage(runner, () => Buffer.from(PNG_BYTES))).toBeNull();
+  });
+
+  it("returns null when neither reader exists", () => {
+    const { runner } = recordingRunner(() => null);
+
+    expect(readMacClipboardImage(runner, () => Buffer.from(PNG_BYTES))).toBeNull();
+  });
+
+  it("deletes the temp file it asked osascript to write", () => {
+    let writtenPath = "";
+    const runner: Runner = (cmd, args) => {
+      if (cmd !== "osascript") return null;
+      const match = /POSIX file "([^"]+)"/.exec(args[1] ?? "");
+      writtenPath = match?.[1] ?? "";
+      fs.writeFileSync(writtenPath, Buffer.from(PNG_BYTES));
+      return "OK";
+    };
+
+    const result = readMacClipboardImage(runner, (filePath) => fs.readFileSync(filePath));
+
+    expect(result?.mediaType).toBe("image/png");
+    expect(writtenPath.length).toBeGreaterThan(0);
+    expect(fs.existsSync(writtenPath)).toBe(false);
+  });
+});
+
+describe("Windows clipboard reader", () => {
+  it("saves the clipboard image with PowerShell and reads it back", () => {
+    const { runner, calls } = recordingRunner((cmd) => (cmd === "powershell.exe" ? "OK" : null));
+
+    const result = readWindowsClipboardImage(runner, () => Buffer.from(PNG_BYTES));
+
+    expect(result?.mediaType).toBe("image/png");
+    expect(Array.from(result?.data ?? [])).toEqual(Array.from(PNG_BYTES));
+    expect(calls).toEqual(["powershell.exe"]);
+  });
+
+  it("returns null when the clipboard holds no image", () => {
+    const { runner } = recordingRunner(() => "NO_IMAGE");
+
+    expect(readWindowsClipboardImage(runner, () => Buffer.from(PNG_BYTES))).toBeNull();
+  });
+
+  it("returns null when PowerShell is unavailable", () => {
+    const { runner } = recordingRunner(() => null);
+
+    expect(readWindowsClipboardImage(runner, () => Buffer.from(PNG_BYTES))).toBeNull();
+  });
+});
+
+describe("clipboard helper scripts", () => {
+  it("asks AppleScript for a PNG and names the target file", () => {
+    const script = macClipboardScript("/tmp/shot.png");
+
+    expect(script).toContain("\u00abclass PNGf\u00bb");
+    expect(script).toContain("NO_IMAGE");
+    expect(script).toContain("POSIX file");
+  });
+
+  it("asks PowerShell for the clipboard image and names the target file", () => {
+    const script = windowsClipboardScript("shot.png");
+
+    expect(script).toContain("System.Windows.Forms.Clipboard]::GetImage()");
+    expect(script).toContain("shot.png");
+    expect(script).toContain("NO_IMAGE");
   });
 });

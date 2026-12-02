@@ -15,12 +15,11 @@ lib/
 build/
 *.tsbuildinfo
 
-# Environment variables
+# Environment variables and local secrets
+# Any .env variant is ignored, including .env.staging, .env.backup and .env.*.local
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
 
 # IDE and editor files
 .vscode/
@@ -113,6 +112,20 @@ skills-lock.json
 
 # Secrets / credentials
 telegram-pair-code.txt
+.netrc
+.npmrc
+.pypirc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*.sqlite
+*.sqlite3
 
 # Local docs (not tracked)
 docs/

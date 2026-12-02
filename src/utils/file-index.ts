@@ -1,8 +1,40 @@
 import { execSync } from "child_process";
-import { basename, resolve } from "path";
+import { readdirSync } from "fs";
+import { basename, join, resolve, sep } from "path";
 import { findGitRoot } from "./git-root.js";
 
 const REFRESH_TTL_MS = 30_000;
+const MAX_FILES = 5000;
+const MAX_DEPTH = 12;
+
+/**
+ * Directories that never belong in a filename search. The old shell fallback
+ * listed four of these by hand; a plain recursive walk needs the whole set or
+ * the 5000 entry cap is spent inside node_modules.
+ */
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".hg",
+  ".svn",
+  "dist",
+  "build",
+  "out",
+  "target",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+  "coverage",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".gradle",
+  ".idea",
+]);
+
 const BINARY_EXTENSIONS = new Set([
   ".png",
   ".jpg",
@@ -56,22 +88,93 @@ function isBinaryPath(filePath: string): boolean {
   return BINARY_EXTENSIONS.has(filePath.slice(ext).toLowerCase());
 }
 
+/** Normalise to forward slashes so a Windows run and a Linux run agree. */
+function toPosix(filePath: string): string {
+  return sep === "/" ? filePath : filePath.split(sep).join("/");
+}
+
+/**
+ * Recursively list files under `root`, relative and forward slashed.
+ *
+ * This replaces `find . -type f ... | head -5000` run through a shell. That
+ * command was wrong on Windows, where `find` is a text search tool and not a
+ * file finder, so the fallback silently produced an empty list and filename
+ * search stopped working in any folder that was not a git repository.
+ */
+export function walkFiles(
+  root: string,
+  options: { limit?: number; maxDepth?: number; skipDirs?: Set<string> } = {},
+): string[] {
+  const limit = options.limit ?? MAX_FILES;
+  const maxDepth = options.maxDepth ?? MAX_DEPTH;
+  const skipDirs = options.skipDirs ?? SKIP_DIRS;
+  const out: string[] = [];
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+
+  while (stack.length > 0 && out.length < limit) {
+    const current = stack.pop();
+    if (!current) break;
+
+    let entries: import("fs").Dirent[];
+    try {
+      entries = readdirSync(current.dir, { withFileTypes: true });
+    } catch {
+      continue; // unreadable directory, keep going with the rest
+    }
+
+    // Sorted so results are stable across runs and file systems.
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
+      if (out.length >= limit) break;
+
+      if (entry.isDirectory()) {
+        if (current.depth >= maxDepth) continue;
+        if (skipDirs.has(entry.name)) continue;
+        stack.push({ dir: join(current.dir, entry.name), depth: current.depth + 1 });
+        continue;
+      }
+
+      if (!entry.isFile()) continue; // symlinks and sockets are not indexed
+
+      const absolute = join(current.dir, entry.name);
+      const relative = toPosix(absolute.slice(root.length + 1));
+      if (isBinaryPath(relative)) continue;
+      out.push(relative);
+    }
+  }
+
+  return out;
+}
+
+/** `git ls-files` respects ignore rules for free, so it is still preferred. */
+function listGitFiles(gitRoot: string): string[] {
+  const raw = execSync("git ls-files --cached --others --exclude-standard", {
+    cwd: gitRoot,
+    encoding: "utf-8",
+    maxBuffer: 10 * 1024 * 1024,
+    timeout: 5000,
+  });
+  return raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !isBinaryPath(line));
+}
+
 function collectFiles(cwd: string): string[] {
   const gitRoot = findGitRoot(cwd);
+
+  if (gitRoot) {
+    try {
+      return listGitFiles(gitRoot);
+    } catch {
+      // git is missing or the repo is in a bad state: fall through to the walk
+      // instead of returning "no files", which looked identical to "no matches".
+    }
+  }
+
   try {
-    const cmd = gitRoot
-      ? "git ls-files --cached --others --exclude-standard"
-      : "find . -type f -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*' | head -5000";
-    const raw = execSync(cmd, {
-      cwd: gitRoot ?? cwd,
-      encoding: "utf-8",
-      maxBuffer: 10 * 1024 * 1024,
-      timeout: 5000,
-    });
-    return raw
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !isBinaryPath(l));
+    return walkFiles(gitRoot ?? cwd);
   } catch {
     return [];
   }

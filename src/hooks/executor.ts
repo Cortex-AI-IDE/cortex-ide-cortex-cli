@@ -1,8 +1,22 @@
 import { spawn } from "child_process";
+import { getShell, type ShellSpec } from "../tools/shell.js";
 import type { AggregatedHookResult, CommandHook, HookInput, HookOutput, HookResult } from "./types.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const BLOCKING_EXIT_CODE = 2;
+
+/**
+ * The command and arguments used to run a hook.
+ *
+ * Hooks used to hardcode `sh -c`, which does not exist on a Windows machine
+ * without Git Bash: the spawn failed, the hook was recorded as a non blocking
+ * error, and hook authors saw nothing run and nothing explain it. The shell is
+ * now the same one the bash tool uses, so a hook and a command the agent runs
+ * behave alike on every platform.
+ */
+export function buildHookSpawn(command: string, shell: ShellSpec = getShell()): { file: string; args: string[] } {
+  return { file: shell.file, args: shell.args(command) };
+}
 
 /**
  * Execute a single command hook by spawning a shell process.
@@ -39,9 +53,12 @@ export function execCommandHook(
       resolve(result);
     };
 
-    const child = spawn("sh", ["-c", hook.command], {
+    const shell = getShell();
+    const hookSpawn = buildHookSpawn(hook.command, shell);
+    const child = spawn(hookSpawn.file, hookSpawn.args, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
       env: { ...process.env, CORTEX_HOOK_EVENT: input.hook_event_name },
     });
 
@@ -53,9 +70,11 @@ export function execCommandHook(
     });
 
     child.on("error", (err) => {
+      // Naming the shell is the difference between "it did nothing" and a
+      // fixable report, which is the failure this path used to hide.
       finish({
         outcome: "non_blocking_error",
-        stderr: err.message,
+        stderr: `${err.message} (hook shell: ${shell.label})`,
         exitCode: null,
         command: hook.command,
       });
@@ -96,6 +115,12 @@ export function execCommandHook(
       });
     });
 
+    // A hook can exit before reading stdin, which makes the write fail with
+    // EPIPE. That arrives as a stream error event, not a throw, so without a
+    // listener it would be an unhandled error that takes the process down.
+    child.stdin?.on("error", () => {
+      /* the hook stopped reading; the exit code still tells the story */
+    });
     try {
       child.stdin?.write(jsonInput);
       child.stdin?.end();
@@ -173,7 +198,10 @@ function aggregateResults(results: HookResult[]): AggregatedHookResult {
       blocked = true;
       blockingErrors.push({
         command: result.command,
-        stderr: result.stderr ?? "Hook returned exit code 2",
+        // `??` is not enough here: a hook that exits 2 without writing to
+        // stderr yields an empty string, and the user then sees a block with
+        // no reason attached.
+        stderr: result.stderr || "Hook exited with code 2 (blocking) and wrote nothing to stderr",
       });
     }
 

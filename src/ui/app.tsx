@@ -23,6 +23,7 @@ import { getAnyModelInfo, getModelGroups, modelsForProvider, onCatalogChange } f
 import { getDynamicProvider, onDynamicProvidersChange, parseDynamicModelId } from "../providers/dynamic";
 import { getKeyProviders, type KeyProviderRow, keyProvidersFor } from "../providers/key-providers";
 import { PROVIDER_REGISTRY, type ProviderId } from "../providers/registry";
+import { loadActiveSkillNames, toggleSkill } from "../skills/state";
 import type { RecentProject } from "../storage/index";
 import { createTelegramBridge, type TelegramBridgeHandle, type TelegramBridgeStatus } from "../telegram/bridge";
 import { formatRunMessage, type RunEvent, shouldNotify } from "../telegram/notify";
@@ -47,6 +48,7 @@ import { MODES } from "../types/index";
 import { processAtMentions } from "../utils/at-mentions.js";
 import { FileIndex } from "../utils/file-index.js";
 import { copyTextToHostClipboard, readTextFromHostClipboard } from "../utils/host-clipboard";
+import { openMediaFile } from "../utils/open-media";
 import {
   imageFromBytes,
   imageFromText,
@@ -79,7 +81,7 @@ import {
   saveRecapsEnabled,
   saveUserSettings,
 } from "../utils/settings";
-import { discoverSkills, formatSkillsForChat } from "../utils/skills";
+import { buildSkillInjectionPrompt, discoverSkills, formatSkillsForChat, resolveSkill } from "../utils/skills";
 import { formatSubagentName } from "../utils/subagent-display";
 import { checkForUpdate, type UpdateNotice } from "../utils/update-check";
 import { buildVerifyPrompt } from "../verify/entrypoint";
@@ -93,6 +95,8 @@ import {
 import { BtwOverlay, type BtwState } from "./components/btw-overlay.js";
 import { CortexSpinner } from "./components/cortex-spinner";
 import { SuggestionOverlay } from "./components/SuggestionOverlay.js";
+import { isBinaryPaste, sanitizePastedFieldText } from "./field-paste";
+import { pasteHandlerFor } from "./field-paste-handler";
 import { type TypeaheadState, useTypeahead } from "./hooks/useTypeahead.js";
 import {
   API_KEY_PLACEHOLDERS,
@@ -116,7 +120,17 @@ import {
 } from "./plan";
 import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } from "./project-picker";
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
-import { filterSlashMenuItems, parseProjectCommand, SLASH_MENU_ITEMS, type SlashMenuItem } from "./slash-menu";
+import {
+  buildSkillMenuItems,
+  filterSlashMenuItems,
+  parseProjectCommand,
+  parseSkillCommand,
+  parseSkillsCommand,
+  SKILL_MENU_ITEM_PREFIX,
+  SKILL_MENU_MIN_QUERY,
+  SLASH_MENU_ITEMS,
+  type SlashMenuItem,
+} from "./slash-menu";
 import { spinnerForTool, THINKING_SPINNER } from "./spinners";
 import { buildTelegramPanelRows, describeBridgeStatus, telegramPanelPatch } from "./telegram-panel";
 import {
@@ -264,6 +278,8 @@ const BUILTIN_TYPED_SLASH_COMMANDS = new Set([
   "/recaps",
   "/memory",
   "/mem",
+  "/skills",
+  "/skill",
   "/remote-control",
   "/mcp",
   "/mcps",
@@ -442,6 +458,33 @@ const CONNECT_CHANNELS: { id: string; label: string; description: string }[] = [
 
 const MCP_REMOTE_FIELDS: McpEditorField[] = ["transport", "label", "url", "headers", "env"];
 const MCP_STDIO_FIELDS: McpEditorField[] = ["transport", "label", "command", "args", "cwd", "env"];
+
+/** MCP editor fields that hold one line, so a paste keeps only its first line. */
+const MCP_SINGLE_LINE_FIELDS: ReadonlySet<McpEditorField> = new Set<McpEditorField>(["label", "url", "command", "cwd"]);
+
+/** The same for the sub-agent editor. */
+const SUBAGENT_SINGLE_LINE_FIELDS: ReadonlySet<SubagentEditorField> = new Set<SubagentEditorField>(["name"]);
+
+/**
+ * Insert the system clipboard into a modal text field.
+ *
+ * Many terminals send Ctrl+V as a plain key instead of a bracketed paste, so
+ * each modal handles it itself. Returns false and reports the shared hint when
+ * the clipboard is empty or the field is not a text area.
+ */
+function insertClipboardText(
+  target: TextareaRenderable | null,
+  singleLine: boolean,
+  reportError: (message: string) => void,
+): boolean {
+  const text = sanitizePastedFieldText(readTextFromHostClipboard() ?? "", { singleLine });
+  if (!target || !text) {
+    reportError(CLIPBOARD_READ_HINT);
+    return false;
+  }
+  target.insertText(text);
+  return true;
+}
 
 export interface AppStartupConfig {
   apiKey: string | undefined;
@@ -699,9 +742,56 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   // Desktop's model dropdown: every catalog group, routed to its provider.
   const filteredModels = filterPickerEntries(buildPickerEntries(catalogVersion), modelSearchQuery);
   const filteredModelIds = filteredModels.map((m) => m.model.id);
-  const filteredSlashItems = filterSlashMenuItems(SLASH_MENU_ITEMS, slashSearchQuery);
+  // Skill rows join the menu once the query is long enough to mean something;
+  // dumping 248 rows on a bare "/" would bury every built-in command.
+  const skillSlashItems = useMemo(() => {
+    const query = slashSearchQuery.trim().replace(/^\/+/, "");
+    if (query.length < SKILL_MENU_MIN_QUERY) return [];
+    return buildSkillMenuItems(discoverSkills(agent.getCwd()), query);
+  }, [slashSearchQuery, agent]);
+  const filteredSlashItems = filterSlashMenuItems([...SLASH_MENU_ITEMS, ...skillSlashItems], slashSearchQuery);
   const mcpRows = buildMcpBrowseRows(mcpServers, POPULAR_MCP_CATALOG, mcpSearchQuery);
   const mcpEditorFields = mcpEditorDraft.transport === "stdio" ? MCP_STDIO_FIELDS : MCP_REMOTE_FIELDS;
+
+  /** The text area that owns Ctrl+V for the focused MCP editor field. */
+  const focusedMcpField = useCallback((): TextareaRenderable | null => {
+    switch (mcpEditorField) {
+      case "label":
+        return mcpLabelRef.current;
+      case "url":
+        return mcpUrlRef.current;
+      case "headers":
+        return mcpHeadersRef.current;
+      case "command":
+        return mcpCommandRef.current;
+      case "args":
+        return mcpArgsRef.current;
+      case "cwd":
+        return mcpCwdRef.current;
+      case "env":
+        return mcpEnvRef.current;
+      default:
+        return null;
+    }
+  }, [mcpEditorField]);
+
+  const pasteIntoMcpField = useCallback(() => {
+    if (insertClipboardText(focusedMcpField(), MCP_SINGLE_LINE_FIELDS.has(mcpEditorField), setMcpEditorError)) {
+      setMcpEditorError(null);
+    }
+  }, [focusedMcpField, mcpEditorField]);
+
+  const pasteIntoAgentsField = useCallback(() => {
+    const target =
+      agentsEditorField === "name"
+        ? subagentNameRef.current
+        : agentsEditorField === "instruction"
+          ? subagentInstructionRef.current
+          : null;
+    if (insertClipboardText(target, SUBAGENT_SINGLE_LINE_FIELDS.has(agentsEditorField), setAgentsEditorError)) {
+      setAgentsEditorError(null);
+    }
+  }, [agentsEditorField]);
   // /project rows: recent workspaces narrowed by what's typed, plus an extra
   // "open this folder" row so a never-opened path is reachable from the picker.
   const projectPickerRows = useMemo(
@@ -1639,11 +1729,17 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     const text = sel ? getCompactTuiSelectionText(sel) : "";
     if (!text) return false;
     renderer.copyToClipboardOSC52(text);
-    copyTextToHostClipboard(text);
+    const hostCopied = copyTextToHostClipboard(text);
     renderer.clearSelection();
-    showCopyBanner();
+    if (hostCopied) {
+      showCopyBanner();
+    } else {
+      // OSC 52 alone: the terminal may hold it, but nothing is on the
+      // desktop clipboard, so pasting into another app would do nothing.
+      showFlashNotice("Copied in the terminal only: no clipboard tool found");
+    }
     return true;
-  }, [renderer, showCopyBanner]);
+  }, [renderer, showCopyBanner, showFlashNotice]);
 
   const handleRootMouseUp = useCallback(() => {
     copyTuiSelectionToHost();
@@ -2412,6 +2508,60 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         ]);
         return true;
       }
+      const skillsCommand = parseSkillsCommand(cmd);
+      if (skillsCommand) {
+        const skills = discoverSkills(agent.getCwd());
+        const known = skills.map((skill) => skill.name);
+        if (!skillsCommand.query) {
+          setMessages((prev) => [
+            ...prev,
+            buildAssistantEntry(formatSkillsForChat(skills, agent.getCwd(), loadActiveSkillNames(undefined, known))),
+          ]);
+          return true;
+        }
+        const skill = resolveSkill(skills, skillsCommand.query);
+        if (!skill) {
+          setMessages((prev) => [
+            ...prev,
+            buildAssistantEntry(`No skill matches "${skillsCommand.query}". Run /skills to list them.`),
+          ]);
+          return true;
+        }
+        const result = toggleSkill(skill.name, undefined, known);
+        setMessages((prev) => [
+          ...prev,
+          buildAssistantEntry(
+            result.nowActive
+              ? `${skill.name} is active. Its instructions now ride in every system prompt; turn it off with /skills ${skill.name}.`
+              : `${skill.name} is off.`,
+          ),
+        ]);
+        return true;
+      }
+
+      const skillInvoke = parseSkillCommand(cmd);
+      if (skillInvoke) {
+        if (!skillInvoke.query) {
+          setMessages((prev) => [
+            ...prev,
+            buildAssistantEntry(
+              "Usage: /skill <name> [instructions]\nExample: /skill code-review focus on the auth change",
+            ),
+          ]);
+          return true;
+        }
+        const skill = resolveSkill(discoverSkills(agent.getCwd()), skillInvoke.query);
+        if (!skill) {
+          setMessages((prev) => [
+            ...prev,
+            buildAssistantEntry(`No skill matches "${skillInvoke.query}". Run /skills to list them.`),
+          ]);
+          return true;
+        }
+        processMessage(buildSkillInjectionPrompt(skill, skillInvoke.args));
+        return true;
+      }
+
       const projectTarget = parseProjectCommand(cmd);
       if (projectTarget !== null) {
         if (projectTarget) {
@@ -2543,6 +2693,23 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     (item: SlashMenuItem) => {
       setShowSlashMenu(false);
       inputRef.current?.clear();
+
+      // A skill row injects that skill right away, the same way the desktop app
+      // turns every skill into its own command.
+      if (item.id.startsWith(SKILL_MENU_ITEM_PREFIX)) {
+        const slug = item.id.slice(SKILL_MENU_ITEM_PREFIX.length);
+        const skill = resolveSkill(discoverSkills(agent.getCwd()), slug);
+        if (skill) {
+          processMessage(buildSkillInjectionPrompt(skill));
+        } else {
+          setMessages((p) => [
+            ...p,
+            buildAssistantEntry(`No skill matches "${slug}" any more. Run /skills to refresh the list.`),
+          ]);
+        }
+        return;
+      }
+
       switch (item.id) {
         case "new":
         case "clear":
@@ -2617,16 +2784,22 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           ]);
           break;
         }
-        case "skills":
+        case "skills": {
+          const skills = discoverSkills(agent.getCwd());
+          const active = loadActiveSkillNames(
+            undefined,
+            skills.map((skill) => skill.name),
+          );
           setMessages((p) => [
             ...p,
             {
               type: "assistant",
-              content: formatSkillsForChat(discoverSkills(agent.getCwd()), agent.getCwd()),
+              content: formatSkillsForChat(skills, agent.getCwd(), active),
               timestamp: new Date(),
             },
           ]);
           break;
+        }
         case "mcp":
           openMcpModal();
           break;
@@ -2930,6 +3103,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           setMcpSearchQuery("");
           return;
         }
+        // Ctrl+V reads the system clipboard, as in the credential dialogs: many
+        // terminals send it as a plain key, not a bracketed paste.
+        if (key.ctrl && key.name === "v") {
+          key.preventDefault();
+          pasteIntoMcpField();
+          return;
+        }
         if (key.name === "return") {
           submitMcpEditor();
           return;
@@ -2956,6 +3136,12 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
         if (key.name === "x" && key.ctrl && editingSubagent) {
           removeEditingSubagent();
+          return;
+        }
+        // Ctrl+V reads the system clipboard, as in the credential dialogs.
+        if (key.ctrl && key.name === "v") {
+          key.preventDefault();
+          pasteIntoAgentsField();
           return;
         }
         if (key.name === "return") {
@@ -3594,6 +3780,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       mcpRows,
       modelPickerIndex,
       openCatalogMcp,
+      pasteIntoAgentsField,
+      pasteIntoMcpField,
       openMcpEditor,
       replacePasteBlocks,
       openSubagentEditor,
@@ -3645,6 +3833,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
   const handlePaste = useCallback(
     (event: PasteEvent) => {
+      if (isBinaryPaste(event.metadata)) return;
       // Raw image bytes come first: a pasted screenshot must never be decoded
       // as text and dumped into the prompt as mojibake.
       const image = imageFromBytes(event.bytes);
@@ -3652,7 +3841,18 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         event.preventDefault();
         return;
       }
-      if (applyPromptPaste(decodePasteBytes(event.bytes))) event.preventDefault();
+      const text = decodePasteBytes(event.bytes);
+      if (applyPromptPaste(text)) {
+        event.preventDefault();
+        return;
+      }
+      // A short single-line paste belongs in the prompt box. opentui does not
+      // insert it for us: it calls `handlePaste`, which no renderable
+      // implements, so the text used to be dropped here. Insert it ourselves.
+      const inline = sanitizePastedFieldText(text, { singleLine: true });
+      if (!inline) return;
+      event.preventDefault();
+      inputRef.current?.insertText(inline);
     },
     [applyImagePaste, applyPromptPaste],
   );
@@ -4489,6 +4689,7 @@ function ApiKeyModal({
           <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1} width="100%">
             <textarea
               ref={inputRef}
+              onPaste={pasteHandlerFor(inputRef, true)}
               focused={true}
               placeholder={placeholder}
               textColor={t.text}
@@ -5211,13 +5412,6 @@ function ToolTextOutputView({ t, label, content }: { t: Theme; label: string; co
   );
 }
 
-function openMediaFile(filePath: string): void {
-  try {
-    const cmd = process.platform === "darwin" ? "open" : "xdg-open";
-    require("child_process").execFile(cmd, [filePath]);
-  } catch {}
-}
-
 function MediaAutoOpenView({ t, label, toolResult }: { t: Theme; label: string; toolResult: ToolResult }) {
   const media = toolResult.media ?? [];
   const openedRef = useRef<Set<string>>(new Set());
@@ -5499,6 +5693,7 @@ function TelegramTokenModal({
           <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1} width="100%">
             <textarea
               ref={inputRef}
+              onPaste={pasteHandlerFor(inputRef, true)}
               focused={true}
               placeholder="123456:ABC..."
               textColor={t.text}

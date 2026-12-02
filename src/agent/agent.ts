@@ -43,6 +43,7 @@ import { buildMcpToolSet } from "../mcp/runtime";
 import { readProjectMemory, updateConversationSummary, upsertMemoryEntry } from "../memory/project-memory";
 import { modelSupportsVision } from "../providers/catalog";
 import type { ProviderId } from "../providers/registry";
+import { loadActiveSkillNames } from "../skills/state";
 import {
   appendCompaction,
   appendMessages,
@@ -92,7 +93,7 @@ import {
   type SandboxSettings,
 } from "../utils/settings";
 import { runSideQuestion, type SideQuestionResult } from "../utils/side-question";
-import { discoverSkills, formatSkillsForPrompt } from "../utils/skills";
+import { discoverSkills, formatActiveSkillsPromptBlock, formatSkillsForPrompt } from "../utils/skills";
 import { buildVerifyDetectPrompt, normalizeVerifyRecipe, prepareVerifySandbox } from "../verify/entrypoint";
 import { runVerifyOrchestration } from "../verify/orchestrator";
 import {
@@ -380,8 +381,17 @@ export function buildSystemPrompt(
     ? `\n\nCUSTOM INSTRUCTIONS:\n${custom}\n\nFollow the above alongside standard instructions.\n`
     : "";
 
-  const skillsText = formatSkillsForPrompt(discoverSkills(cwd));
+  const discoveredSkills = discoverSkills(cwd);
+  const activeSkillNames = loadActiveSkillNames(
+    undefined,
+    discoveredSkills.map((skill) => skill.name),
+  );
+  const skillsText = formatSkillsForPrompt(discoveredSkills, activeSkillNames);
   const skillsSection = skillsText ? `\n\n${skillsText}\n` : "";
+  const activeSkillsText = formatActiveSkillsPromptBlock(
+    discoveredSkills.filter((skill) => activeSkillNames.includes(skill.name)),
+  );
+  const activeSkillsSection = activeSkillsText ? `\n\n${activeSkillsText}\n` : "";
   const subagentsSection = formatCustomSubagentsPromptSection(subagents ?? loadValidSubAgents());
   const sandboxSection = formatSandboxPromptSection(sandboxMode, sandboxSettings);
 
@@ -402,7 +412,7 @@ export function buildSystemPrompt(
     ? `\n\nPREVIOUS SESSION RECAP (what was already done in this project's last session):\n${previousRecap}`
     : "";
 
-  return `${modePrompt(mode)}${sandboxSection}${customSection}${skillsSection}${subagentsSection}${memorySection}${previousRecapSection}${scratchSection}${planSection}
+  return `${modePrompt(mode)}${sandboxSection}${customSection}${skillsSection}${activeSkillsSection}${subagentsSection}${memorySection}${previousRecapSection}${scratchSection}${planSection}
 
 Current working directory: ${cwd}
 ${describePlatform()}`;

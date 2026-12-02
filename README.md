@@ -8,7 +8,7 @@ Cortex CLI is a terminal based AI coding agent with bring your own key (BYOK) su
 - Eight model providers behind one flag: OpenRouter, OpenAI, Anthropic, DeepSeek, Alibaba Qwen, Xiaomi MiMo, xAI, and any OpenAI compatible endpoint.
 - Agent tools: bash, read file, write file, edit file, grep, glob, todo list, ask user, task delegation, schedules, LSP, MCP, web search, web fetch, and desktop computer control (macOS).
 - Sessions with transcripts and recaps, per-project memory (`.cortex/memory/MEMORY.md`, auto-updated from recaps and injected into every prompt), sub agents, hooks, project instructions (AGENTS.md), workspace trust, and an optional Telegram remote control bridge.
-- Agent skills loaded from `.agents/skills/<name>/SKILL.md` (project) and `~/.agents/skills/<name>/SKILL.md` (user). The `planning-and-task-breakdown` skill is included.
+- Agent skills: 248 bundled inside the binary, plus project skills from `.agents/skills/<name>/SKILL.md` and user skills from `~/.agents/skills/<name>/SKILL.md`. Switch one on with `/skills <name>` or inject one now with `/skill <name>`.
 - Web search and web fetch for every provider, like Cortex Desktop: `search_web` tries your `SERPAPI_API_KEY`, then DuckDuckGo, then your `BRAVE_API_KEY`; `web_fetch` reads any page as plain text. Both are Cortex plan services (your own SerpAPI or Brave key opens `search_web` without one). With the xAI provider, `search_web` uses xAI's own search on your xAI key.
 - xAI exclusive features (X search, image and video generation, Batch API) are available when the xAI provider is active and hidden otherwise.
 - Cortex account (`cortex login`, shared with Cortex Desktop): with an active plan it unlocks the hosted services, Telegram remote control, Telegram voice notes (English, Malayalam and the other voice languages) and web search/fetch, with any provider.
@@ -137,7 +137,7 @@ The dialog is provider aware. `up` and `down` switch provider, the input placeho
 | `/agents` | `/agent` | Manage custom sub-agents |
 | `/schedule` | `/schedules` | View scheduled runs |
 | `/remote-control` | | Remote control (Telegram bridge) |
-| `/skills` | | Manage skills |
+| `/skills` | | List, toggle and inject bundled and project skills |
 | `/review` | | Review recent changes |
 | `/verify` | | Run local verification |
 | `/commit-push` | | Commit and push |
@@ -239,7 +239,26 @@ The agent can: run bash commands, read, write and edit files, search content wit
 
 ## Skills
 
-Put a folder with a `SKILL.md` file under `.agents/skills/` in your repository or `~/.agents/skills/` for your user. The agent sees a catalog of skills in its system prompt and reads the ones that fit the task. List installed skills in the UI with `/skills`.
+The CLI ships the same 248 skills as the Cortex desktop app. They are embedded in the binary and unpacked once to `~/.cortex/cli/skills/<hash>/`, so an installed build never needs a sibling checkout.
+
+Three layers are searched, lowest precedence first:
+
+| Layer | Location |
+|---|---|
+| bundled | `~/.cortex/cli/skills/<hash>/`, unpacked for you on first run |
+| user | `~/.agents/skills/<name>/SKILL.md` |
+| project | `<repo>/.agents/skills/<name>/SKILL.md`, searched upward to the git root |
+
+A skill with the same `name` in a higher layer replaces the lower one, so a project skill can override a bundled skill of the same name.
+
+| Command | What it does |
+|---|---|
+| `/skills` | List every skill with per-scope counts and `[active]` markers |
+| `/skills <name>` | Switch a skill on or off; the choice persists across restarts |
+| `/skill <name> [instructions]` | Inject that skill into the conversation now |
+| `/` then two or more characters | Matching skills appear as menu rows and inject on selection |
+
+Active skills ride in the system prompt with their full `SKILL.md` body, so the model follows them without reading the file again. A skill can be named as written (`Code Review`) or by slug (`code-review`).
 
 ## Development
 
@@ -252,6 +271,8 @@ bun run build      # compile to dist/
 ```
 
 Tests run under Node through vitest; a small shim maps `bun:sqlite` to `node:sqlite` for the test runner only, while the CLI itself runs on Bun.
+
+On Windows, see [WINDOWS.md](./WINDOWS.md) for the installer, the shell it picks, and the parts that still need work.
 
 ## License and attribution
 

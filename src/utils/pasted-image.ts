@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -190,24 +190,115 @@ function readLinuxClipboardImage(): ClipboardRead {
   return null;
 }
 
-function readMacClipboardImage(): ClipboardRead {
-  const data = run("pngpaste", ["-"], "buffer");
-  if (Buffer.isBuffer(data) && data.length > 0) {
-    return { data: new Uint8Array(data), mediaType: "image/png" };
+type Runner = (cmd: string, args: string[], encoding: "utf8" | "buffer") => string | Buffer | null;
+type ReadImageFile = (path: string) => Buffer;
+
+export function readMacClipboardImage(
+  runTool: Runner = run,
+  readImageFile: ReadImageFile = readFileSync,
+): ClipboardRead {
+  // 1. pngpaste, when the user happens to have it: fastest and lossless.
+  const pasted = runTool("pngpaste", ["-"], "buffer");
+  if (Buffer.isBuffer(pasted) && pasted.length > 0) {
+    return { data: new Uint8Array(pasted), mediaType: "image/png" };
   }
-  return null;
+
+  // 2. osascript, which ships with macOS. Without this, a user who never ran
+  // `brew install pngpaste` got a silent text fallback on every screenshot.
+  return readClipboardImageViaFile(runTool, readImageFile, "mac", "osascript", (targetPath) => [
+    "-e",
+    macClipboardScript(targetPath),
+  ]);
+}
+
+/** The AppleScript that writes the clipboard image to `targetPath`. */
+export function macClipboardScript(targetPath: string): string {
+  return [
+    "try",
+    "  set imgData to the clipboard as \u00abclass PNGf\u00bb",
+    "on error",
+    '  return "NO_IMAGE"',
+    "end try",
+    `set outFile to POSIX file "${targetPath}"`,
+    "set fh to open for access outFile with write permission",
+    "set eof fh to 0",
+    "write imgData to fh",
+    "close access fh",
+    'return "OK"',
+  ].join("\n");
+}
+
+/** The PowerShell that saves the clipboard image to `targetPath`. */
+export function windowsClipboardScript(targetPath: string): string {
+  return [
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "$img = [System.Windows.Forms.Clipboard]::GetImage()",
+    "if ($img -eq $null) { 'NO_IMAGE'; exit 0 }",
+    `$img.Save('${targetPath}', [System.Drawing.Imaging.ImageFormat]::Png)`,
+    "'OK'",
+  ].join("; ");
+}
+
+export function readWindowsClipboardImage(
+  runTool: Runner = run,
+  readImageFile: ReadImageFile = readFileSync,
+): ClipboardRead {
+  // Windows has no clipboard image reader on the command line, and PowerShell
+  // is on every Windows machine, so this needs no extra install.
+  return readClipboardImageViaFile(runTool, readImageFile, "win", "powershell.exe", (targetPath) => [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    windowsClipboardScript(targetPath),
+  ]);
+}
+
+/**
+ * Run a helper that writes the clipboard image to a temp file, then read and
+ * delete that file. Returns null for "no image" and for "helper missing",
+ * because both mean the same thing to the caller: fall back to text.
+ */
+function readClipboardImageViaFile(
+  runTool: Runner,
+  readImageFile: ReadImageFile,
+  prefix: string,
+  command: string,
+  buildArgs: (targetPath: string) => string[],
+): ClipboardRead {
+  const targetPath = tempImagePath(prefix);
+
+  try {
+    const result = runTool(command, buildArgs(targetPath), "utf8");
+    if (typeof result !== "string" || !result.includes("OK")) return null;
+
+    const bytes = readImageFile(targetPath);
+    if (!bytes || bytes.length === 0) return null;
+    return { data: new Uint8Array(bytes), mediaType: "image/png" };
+  } catch {
+    return null;
+  } finally {
+    try {
+      unlinkSync(targetPath);
+    } catch {
+      /* the helper never created it */
+    }
+  }
+}
+
+function tempImagePath(prefix: string): string {
+  const unique = Math.random().toString(36).slice(2, 8);
+  return path.join(os.tmpdir(), `cortex-clipboard-${prefix}-${process.pid}-${Date.now()}-${unique}.png`);
 }
 
 /**
  * Read an image off the OS clipboard. Returns null when the clipboard holds no
  * image or no reader is installed — callers fall back to the text path.
  */
-export function readImageFromHostClipboard(): PastedImage | null {
-  const platform = os.platform();
-
+export function readImageFromHostClipboard(platform: NodeJS.Platform = os.platform()): PastedImage | null {
   let raw: ClipboardRead = null;
   if (platform === "linux") raw = readLinuxClipboardImage();
   else if (platform === "darwin") raw = readMacClipboardImage();
+  else if (platform === "win32") raw = readWindowsClipboardImage();
 
   if (!raw) return null;
 

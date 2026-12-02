@@ -1,10 +1,12 @@
-import { spawn } from "child_process";
 import { randomBytes } from "crypto";
 import http from "http";
 import os from "os";
 import packageJson from "../../package.json";
+import { copyTextToHostClipboard } from "../utils/host-clipboard";
+import { openUrl } from "../utils/open-url";
 import { type CortexSession, type CortexUser, clearSession, loadSession, saveSession } from "./auth-store";
 import { CortexApiError, cortexRequest, deviceInfo, getMe, NotSignedInError, publicRequest } from "./client";
+import { loginPromptLines } from "./login-prompt";
 
 /**
  * Sign in to the Cortex account, the way Desktop does.
@@ -55,21 +57,15 @@ async function existingSession(): Promise<LoginResult | null> {
   }
 }
 
-export function openInBrowser(url: string): boolean {
-  const [cmd, args] =
-    process.platform === "darwin"
-      ? ["open", [url]]
-      : process.platform === "win32"
-        ? ["cmd", ["/c", "start", "", url]]
-        : ["xdg-open", [url]];
-  try {
-    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
-    child.on("error", () => {});
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Open the sign-in page and report whether a browser really started.
+ *
+ * `spawn()` reports a missing program through an "error" event, not a throw,
+ * so the previous version returned true even when nothing opened and the user
+ * was left waiting five minutes. openUrl resolves only on the "spawn" event.
+ */
+export async function openInBrowser(url: string): Promise<boolean> {
+  return openUrl(url);
 }
 
 /**
@@ -129,7 +125,10 @@ export function waitForCallback(
  * Sign in through the browser. `say` receives the lines to show the user
  * (the link, progress), so the TUI and the plain command can both use it.
  */
-export async function loginWithBrowser(say: (line: string) => void = console.log): Promise<LoginResult> {
+export async function loginWithBrowser(
+  say: (line: string) => void = console.log,
+  options: { clickable?: boolean } = {},
+): Promise<LoginResult> {
   const existing = await existingSession();
   if (existing) return existing;
 
@@ -143,12 +142,13 @@ export async function loginWithBrowser(say: (line: string) => void = console.log
     );
     const authUrl = typeof login.auth_url === "string" ? login.auth_url : "";
     if (!authUrl) throw new CortexApiError("The Cortex server did not return a sign-in link.", 500);
-    const opened = openInBrowser(authUrl);
-    say(
-      opened ? "Opening your browser to sign in to Cortex..." : "Open this link in your browser to sign in to Cortex:",
-    );
-    say(`  ${authUrl}`);
-    say("Waiting for the browser...");
+    // Put the link on the clipboard before opening anything: in WSL there is
+    // no X or Wayland clipboard server, and the Windows one is one interop
+    // call away. This is also the path that saves the user when no browser
+    // opens at all.
+    const opened = await openInBrowser(authUrl);
+    const copied = copyTextToHostClipboard(authUrl);
+    for (const line of loginPromptLines(authUrl, { opened, copied, clickable: options.clickable })) say(line);
     const code = await callback.code;
     const session = sessionFrom(
       await publicRequest("POST", "/api/v1/auth/callback/", { code, state, device_info: deviceInfo() }),

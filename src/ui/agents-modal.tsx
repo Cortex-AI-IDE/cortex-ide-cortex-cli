@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useRef } from "react";
 import type { ModelInfo } from "../types/index";
 import type { CustomSubagentConfig } from "../utils/settings";
 import { formatSubagentName } from "../utils/subagent-display";
+import { pasteHandlerFor } from "./field-paste-handler";
 import type { Theme } from "./theme";
 
 const EDITOR_KEYBINDINGS = [{ name: "return", action: "submit" as const }];
@@ -207,6 +208,7 @@ export function SubagentEditorModal({
             <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
               <textarea
                 ref={nameRef}
+                onPaste={pasteHandlerFor(nameRef, true)}
                 focused={focusedField === "name"}
                 placeholder="e.g. security-review"
                 textColor={t.text}
@@ -232,6 +234,7 @@ export function SubagentEditorModal({
             <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
               <textarea
                 ref={instructionRef}
+                onPaste={pasteHandlerFor(instructionRef, false)}
                 focused={focusedField === "instruction"}
                 placeholder="How this sub-agent should behave..."
                 textColor={t.text}

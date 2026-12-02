@@ -1,6 +1,6 @@
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync } from "fs";
+import { mkdirSync } from "fs";
 import { createRequire } from "module";
 import { dirname, isAbsolute, join, resolve } from "path";
 import type { ComputerToolMetadata, ToolResult } from "../types/index";
@@ -530,6 +530,11 @@ function normalizeFailureDetail(result: AgentDesktopRunResult, parsed?: AgentDes
   if (lower.includes("native binary not found")) {
     return `${detail}\nIf Bun blocked the install hook, run \`node ./node_modules/agent-desktop/scripts/postinstall.js\` from the repo root.`;
   }
+  if (lower.includes("enoent") || lower.includes("command not found") || lower.includes("is not recognized")) {
+    // An installed build has no node_modules, so the advice has to name a real
+    // fix rather than a path that is not on the user's machine.
+    return `${detail}\nThe desktop helper is not installed. Run \`npm i -g agent-desktop\`, or start cortex from a checkout that has it in node_modules.`;
+  }
   if (lower.includes("supports macos only") || lower.includes("macos only")) {
     return `${detail}\nagent-desktop currently supports macOS only.`;
   }
@@ -556,6 +561,7 @@ async function runAgentDesktop(args: string[], cwd: string, abortSignal?: AbortS
         [...invoker.prefixArgs, ...args],
         {
           cwd,
+          windowsHide: true,
           env: buildAgentDesktopEnv(),
           maxBuffer: 10 * 1024 * 1024,
         },
@@ -620,25 +626,49 @@ export function buildAgentDesktopEnv(source: NodeJS.ProcessEnv = process.env): N
   return env;
 }
 
+/**
+ * Is this executable a JavaScript runtime that can run a .js entry point?
+ *
+ * A compiled cortex binary is neither node nor bun: `cortex some-script.js`
+ * starts the CLI itself instead of running the script. The old resolver always
+ * used `process.execPath`, so in an installed build the helper was launched as
+ * `cortex agent-desktop.js`, which cannot work.
+ */
+export function isJavaScriptRuntime(execPath: string): boolean {
+  // Split on both separators: a Windows path is still a Windows path when the
+  // check runs in a test on Linux.
+  const base = (execPath.split(/[\\/]/).pop() ?? execPath).toLowerCase().replace(/\.exe$/, "");
+  return base === "node" || base === "nodejs" || base === "bun" || base === "bun-debug";
+}
+
+/**
+ * Choose the helper command. Uses the checked out copy only when a runtime can
+ * actually run it, otherwise the published binary on PATH.
+ */
+export function resolveAgentDesktopCommand(input: {
+  execPath: string;
+  packageBinPath: string | null;
+}): AgentDesktopInvoker {
+  if (input.packageBinPath && isJavaScriptRuntime(input.execPath)) {
+    return { command: input.execPath, prefixArgs: [input.packageBinPath] };
+  }
+  return { command: "agent-desktop", prefixArgs: [] };
+}
+
 function resolveAgentDesktopInvoker(): AgentDesktopInvoker {
   if (cachedInvoker) {
     return cachedInvoker;
   }
 
+  let packageBinPath: string | null = null;
   try {
     const require = createRequire(import.meta.url);
     const packagePath = require.resolve("agent-desktop/package.json");
-    const packageDir = dirname(packagePath);
-    cachedInvoker = {
-      command: process.execPath,
-      prefixArgs: [join(packageDir, "bin", "agent-desktop.js")],
-    };
+    packageBinPath = join(dirname(packagePath), "bin", "agent-desktop.js");
   } catch {
-    cachedInvoker = {
-      command: "agent-desktop",
-      prefixArgs: [],
-    };
+    packageBinPath = null;
   }
 
+  cachedInvoker = resolveAgentDesktopCommand({ execPath: process.execPath, packageBinPath });
   return cachedInvoker;
 }

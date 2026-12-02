@@ -22,6 +22,9 @@ binary_path=""
 no_modify_path=false
 written_config_file=""
 written_path_command=""
+path_note=""
+active_version=""
+download_pid=""
 
 usage() {
   cat <<'EOF'
@@ -76,6 +79,117 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# --- output -----------------------------------------------------------------
+# Colour and the live progress line only on a terminal that can take them, so
+# piping the installer into a log stays readable and deterministic.
+
+if [[ -t 1 ]] && [[ -z "${NO_COLOR:-}" ]] && [[ "${TERM:-}" != "dumb" ]]; then
+  C_RESET=$'\033[0m'
+  C_DIM=$'\033[2m'
+  C_GREEN=$'\033[32m'
+  C_RED=$'\033[31m'
+  C_BOLD=$'\033[1m'
+  is_tty=true
+else
+  C_RESET=""
+  C_DIM=""
+  C_GREEN=""
+  C_RED=""
+  C_BOLD=""
+  is_tty=false
+fi
+
+step() { printf '%s\n' "$*"; }
+note() { printf '%s%s%s\n' "$C_DIM" "$*" "$C_RESET"; }
+ok() { printf '%s%s%s\n' "$C_GREEN" "$*" "$C_RESET"; }
+die() {
+  printf '%sError: %s%s\n' "$C_RED" "$*" "$C_RESET" >&2
+  exit 1
+}
+
+# Bytes as "12.3" (MB, one decimal). awk keeps this off bash's float limits.
+megabytes() {
+  awk -v bytes="${1:-0}" 'BEGIN { printf "%.1f", bytes / 1048576 }'
+}
+
+# "Downloading... 12.3 MB / 68.4 MB (18%)", redrawn in place on a terminal.
+# Without a terminal only the finished line is printed, once.
+show_progress() {
+  local got="${1:-0}" total="${2:-0}" complete="${3:-}" line percent
+  if [[ "$total" -gt 0 ]]; then
+    percent=$((100 * got / total))
+    [[ "$percent" -gt 100 ]] && percent=100
+    line="Downloading... $(megabytes "$got") MB / $(megabytes "$total") MB (${percent}%)"
+  else
+    line="Downloading... $(megabytes "$got") MB"
+  fi
+  if [[ "$is_tty" == true ]]; then
+    if [[ -n "$complete" ]]; then
+      printf '\r%s\n' "$line"
+    else
+      printf '\r%s' "$line"
+    fi
+  elif [[ -n "$complete" ]]; then
+    printf '%s\n' "$line"
+  fi
+  return 0
+}
+
+# Size of a URL in bytes, or 0 when the server does not report one.
+remote_size() {
+  curl -fsIL --max-time 30 "$1" 2>/dev/null \
+    | awk 'tolower($1) == "content-length:" { gsub(/\r/, ""); size = $2 }
+           END { print (size ? size : 0) }'
+}
+
+cleanup_download() {
+  if [[ -n "$download_pid" ]]; then
+    kill "$download_pid" 2>/dev/null || true
+    download_pid=""
+  fi
+}
+
+trap 'cleanup_download; exit 130' INT TERM
+
+# download <url> <file> [extra curl args...]
+# Draws the progress line while curl runs, and returns curl's exit status so a
+# caller can fall back to another URL the way it always has.
+download() {
+  local url="$1" out="$2"
+  shift 2
+
+  local total got=0 status=0 err
+  total=$(remote_size "$url")
+  err=$(mktemp "${TMPDIR:-/tmp}/cortex-curl.XXXXXX")
+  : >"$out"
+
+  if [[ "$is_tty" == true ]]; then
+    curl -fL "$@" "$url" -o "$out" 2>"$err" &
+    download_pid=$!
+    while kill -0 "$download_pid" 2>/dev/null; do
+      got=$(wc -c <"$out" 2>/dev/null || echo 0)
+      show_progress "$got" "$total"
+      sleep 0.12
+    done
+    wait "$download_pid" || status=$?
+    download_pid=""
+    # Leftover text from a failed transfer would corrupt the finished line.
+    if [[ "$status" -ne 0 ]]; then printf '\n'; fi
+  else
+    curl -fL "$@" "$url" -o "$out" 2>"$err" || status=$?
+  fi
+
+  if [[ "$status" -eq 0 ]]; then
+    got=$(wc -c <"$out" 2>/dev/null || echo 0)
+    show_progress "$got" "$total" complete
+  else
+    # curl's own error text, minus the progress chatter.
+    grep -v '^curl: (' "$err" >&2 2>/dev/null || true
+  fi
+  rm -f "$err"
+  return "$status"
+}
 
 mkdir -p "$INSTALL_DIR"
 chmod 700 "$USER_DIR" "$INSTALL_DIR"
@@ -198,6 +312,7 @@ add_to_path() {
   printf '\n%s\n%s\n' "$PATH_MARKER" "$command" >> "$config_file"
   written_config_file="$config_file"
   written_path_command="$command"
+  path_note="Added ${INSTALL_DIR} to your PATH via ${config_file}"
 }
 
 maybe_update_path() {
@@ -232,8 +347,8 @@ maybe_update_path() {
   done
 
   if [[ -z "$config_file" ]]; then
-    echo "Add this to your shell config manually:" >&2
-    echo "  export PATH=$INSTALL_DIR:\$PATH" >&2
+    note "Add this to your shell config manually:"
+    note "  export PATH=$INSTALL_DIR:\$PATH"
     return
   fi
 
@@ -257,14 +372,16 @@ EOF
   esac
 }
 
+# Sets active_version and RELEASE_BASE_URL. The caller prints the "Fetching
+# latest stable version..." line before this runs, so the order on screen is
+# fetch, then install, then each download.
 resolve_release_version() {
   if [[ -z "$REPO" ]]; then
-    echo "No release repository configured. Set CORTEX_RELEASES_REPO=owner/repo, or use --binary." >&2
-    exit 1
+    die "No release repository configured. Set CORTEX_RELEASES_REPO=owner/repo, or use --binary."
   fi
   if [[ -n "$requested_version" ]]; then
-    RESOLVED_VERSION="${requested_version}"
-    RELEASE_BASE_URL="https://github.com/${REPO}/releases/download/${TAG_PREFIX}${RESOLVED_VERSION}"
+    active_version="${requested_version}"
+    RELEASE_BASE_URL="https://github.com/${REPO}/releases/download/${TAG_PREFIX}${active_version}"
     return
   fi
 
@@ -272,13 +389,12 @@ resolve_release_version() {
   tag=$(curl -fsSL "${RELEASES_API}/latest" \
     | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
     | head -n 1)
-  RESOLVED_VERSION="${tag#"$TAG_PREFIX"}"
-  if [[ -z "$RESOLVED_VERSION" ]]; then
-    echo "Failed to resolve the latest Cortex CLI release version." >&2
-    exit 1
+  active_version="${tag#"$TAG_PREFIX"}"
+  if [[ -z "$active_version" ]]; then
+    die "Failed to resolve the latest Cortex CLI release version."
   fi
   RELEASE_BASE_URL="https://github.com/${REPO}/releases/latest/download"
-  warn_if_prerelease "$RESOLVED_VERSION"
+  warn_if_prerelease "$active_version"
 }
 
 # The counted download. CORTEX_CI=1 marks our own test downloads so the server
@@ -286,31 +402,33 @@ resolve_release_version() {
 download_counted() {
   local url="$1" out="$2"
   if [[ "${CORTEX_CI:-}" == "1" ]]; then
-    curl -fL -H "X-Cortex-CI: 1" "$url" -o "$out"
+    download "$url" "$out" -H "X-Cortex-CI: 1"
   else
-    curl -fL "$url" -o "$out"
+    download "$url" "$out"
   fi
 }
 
 install_downloaded_release() {
   local tmp_dir binary_file checksum_file
   tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/cortex-install.XXXXXX")
-  trap "rm -rf \"$tmp_dir\"" EXIT
+  # Expanded now: the local name is out of scope by the time the trap fires.
+  trap "rm -rf '$tmp_dir'" EXIT
 
   binary_file="${tmp_dir}/${ASSET_NAME}"
   checksum_file="${tmp_dir}/checksums.txt"
 
-  echo "Downloading ${ASSET_NAME}..."
   # Counted download first; GitHub directly if cortex-ide.app is unreachable.
   # checksums.txt always comes from GitHub, so the check below covers both.
   if [[ -z "$DOWNLOAD_BASE" || "$DOWNLOAD_BASE" == "off" || "$REPO" != "$DEFAULT_REPO" ]]; then
-    curl -fSL "${RELEASE_BASE_URL}/${ASSET_NAME}" -o "$binary_file"
-  elif ! download_counted "${DOWNLOAD_BASE}/${ASSET_NAME}?v=${RESOLVED_VERSION}&via=install" "$binary_file" \
-    2> >(grep -v '^curl: (' >&2); then
-    echo "cortex-ide.app did not answer; downloading from GitHub instead."
-    curl -fSL "${RELEASE_BASE_URL}/${ASSET_NAME}" -o "$binary_file"
+    download "${RELEASE_BASE_URL}/${ASSET_NAME}" "$binary_file" ||
+      die "Failed to download ${ASSET_NAME}."
+  elif ! download_counted "${DOWNLOAD_BASE}/${ASSET_NAME}?v=${active_version}&via=install" "$binary_file"; then
+    note "cortex-ide.app did not answer; downloading from GitHub instead."
+    download "${RELEASE_BASE_URL}/${ASSET_NAME}" "$binary_file" ||
+      die "Failed to download ${ASSET_NAME}."
   fi
-  curl -fsSL "${RELEASE_BASE_URL}/checksums.txt" -o "$checksum_file"
+  download "${RELEASE_BASE_URL}/checksums.txt" "$checksum_file" ||
+    die "Failed to download checksums.txt."
   verify_checksum "$binary_file" "$checksum_file"
 
   cp "$binary_file" "${INSTALL_DIR}/${BINARY_NAME}"
@@ -319,8 +437,7 @@ install_downloaded_release() {
 
 install_local_binary() {
   if [[ ! -f "$binary_path" ]]; then
-    echo "Binary not found at ${binary_path}" >&2
-    exit 1
+    die "Binary not found at ${binary_path}"
   fi
   cp "$binary_path" "${INSTALL_DIR}/${BINARY_NAME}"
   [[ "$TARGET" != windows-* ]] && chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
@@ -329,27 +446,34 @@ install_local_binary() {
 resolve_installed_version() {
   INSTALLED_VERSION=$("${INSTALL_DIR}/${BINARY_NAME}" --version 2>/dev/null | tr -d '\r') || true
   : "${INSTALLED_VERSION:=unknown}"
+  if [[ "$INSTALLED_VERSION" == "unknown" && -n "$active_version" ]]; then
+    INSTALLED_VERSION="$active_version"
+  fi
 }
 
 resolve_target
 
 if [[ -n "$binary_path" ]]; then
+  step "Installing Cortex CLI (local binary)..."
   install_local_binary
 else
+  if [[ -z "$requested_version" ]]; then
+    step "Fetching latest stable version..."
+  fi
   resolve_release_version
+  step "Installing Cortex CLI ${active_version} (${TARGET})..."
   install_downloaded_release
 fi
 
+step "Installed to ${INSTALL_DIR}/${BINARY_NAME}"
 maybe_update_path
 resolve_installed_version
 write_metadata "$INSTALLED_VERSION"
 
-echo ""
-echo "Cortex CLI ${INSTALLED_VERSION} installed to ${INSTALL_DIR}/${BINARY_NAME}"
-echo ""
-echo "Run:"
-echo "  cortex --help"
-echo ""
-echo "To uninstall later:"
-echo "  cortex uninstall"
-echo ""
+printf '\n'
+ok "Cortex CLI ${INSTALLED_VERSION} installed to ${INSTALL_DIR}/${BINARY_NAME}"
+if [[ -n "$path_note" ]]; then ok "$path_note"; fi
+printf '\n'
+step "Run 'cortex' or 'cortex --help' to get started!"
+printf '\n'
+note "To uninstall later: cortex uninstall"

@@ -11,6 +11,8 @@ import {
   computerScreenshot,
   computerSnapshot,
   computerType,
+  isJavaScriptRuntime,
+  resolveAgentDesktopCommand,
 } from "./computer";
 
 describe("computer tools", () => {
@@ -183,5 +185,53 @@ describe("computer tools", () => {
       PATH: "/usr/bin:/bin",
       TERM: "xterm-256color",
     });
+  });
+});
+
+describe("isJavaScriptRuntime", () => {
+  it("recognises the runtimes that can execute a script", () => {
+    expect(isJavaScriptRuntime("/usr/local/bin/node")).toBe(true);
+    expect(isJavaScriptRuntime("/opt/homebrew/bin/bun")).toBe(true);
+    expect(isJavaScriptRuntime("C:\\Program Files\\nodejs\\node.exe")).toBe(true);
+    expect(isJavaScriptRuntime("/usr/bin/nodejs")).toBe(true);
+  });
+
+  it("rejects a compiled cortex binary", () => {
+    // `cortex agent-desktop.js` starts the CLI, it does not run the script.
+    expect(isJavaScriptRuntime("/usr/local/bin/cortex")).toBe(false);
+    expect(isJavaScriptRuntime("C:\\Users\\me\\.cortex\\bin\\cortex.exe")).toBe(false);
+  });
+});
+
+describe("resolveAgentDesktopCommand", () => {
+  it("uses the checked out copy when a runtime can run it", () => {
+    const invoker = resolveAgentDesktopCommand({
+      execPath: "/usr/local/bin/bun",
+      packageBinPath: "/repo/node_modules/agent-desktop/bin/agent-desktop.js",
+    });
+
+    expect(invoker).toEqual({
+      command: "/usr/local/bin/bun",
+      prefixArgs: ["/repo/node_modules/agent-desktop/bin/agent-desktop.js"],
+    });
+  });
+
+  it("falls back to the published binary in a compiled build", () => {
+    // The binary has no node_modules beside it, so the script path is useless.
+    const invoker = resolveAgentDesktopCommand({
+      execPath: "/usr/local/bin/cortex",
+      packageBinPath: "/repo/node_modules/agent-desktop/bin/agent-desktop.js",
+    });
+
+    expect(invoker).toEqual({ command: "agent-desktop", prefixArgs: [] });
+  });
+
+  it("falls back to the published binary when the package cannot be resolved", () => {
+    const invoker = resolveAgentDesktopCommand({
+      execPath: "/usr/local/bin/node",
+      packageBinPath: null,
+    });
+
+    expect(invoker).toEqual({ command: "agent-desktop", prefixArgs: [] });
   });
 });

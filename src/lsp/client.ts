@@ -262,6 +262,7 @@ function createConnection(process: ChildProcessWithoutNullStreams): MessageConne
 async function spawnProcess(launch: LspLaunchSpec, cwd: string): Promise<ChildProcessWithoutNullStreams> {
   const child = spawn(launch.command, launch.args ?? [], {
     cwd,
+    windowsHide: true,
     env: {
       ...globalThis.process.env,
       ...launch.env,

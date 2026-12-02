@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useRef } from "react";
 import type { McpCatalogEntry } from "../mcp/catalog";
 import { toMcpServerId } from "../mcp/validate";
 import type { McpServerConfig } from "../utils/settings";
+import { pasteHandlerFor } from "./field-paste-handler";
 import type { McpBrowserRow, McpEditorDraft, McpEditorField } from "./mcp-modal-types";
 import type { Theme } from "./theme";
 
@@ -303,6 +304,7 @@ export function McpEditorModal({
             <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
               <textarea
                 ref={labelRef}
+                onPaste={pasteHandlerFor(labelRef, true)}
                 focused={focusedField === "label"}
                 placeholder="GitHub MCP"
                 textColor={t.text}
@@ -324,6 +326,7 @@ export function McpEditorModal({
                 <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
                   <textarea
                     ref={urlRef}
+                    onPaste={pasteHandlerFor(urlRef, true)}
                     focused={focusedField === "url"}
                     placeholder="https://example.com/mcp"
                     textColor={t.text}
@@ -344,6 +347,7 @@ export function McpEditorModal({
                 <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
                   <textarea
                     ref={headersRef}
+                    onPaste={pasteHandlerFor(headersRef, false)}
                     focused={focusedField === "headers"}
                     placeholder="Authorization: Bearer ..."
                     textColor={t.text}
@@ -365,6 +369,7 @@ export function McpEditorModal({
                 <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
                   <textarea
                     ref={commandRef}
+                    onPaste={pasteHandlerFor(commandRef, true)}
                     focused={focusedField === "command"}
                     placeholder="npx"
                     textColor={t.text}
@@ -383,6 +388,7 @@ export function McpEditorModal({
                 <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
                   <textarea
                     ref={argsRef}
+                    onPaste={pasteHandlerFor(argsRef, false)}
                     focused={focusedField === "args"}
                     placeholder={"-y\n@scope/server"}
                     textColor={t.text}
@@ -401,6 +407,7 @@ export function McpEditorModal({
                 <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
                   <textarea
                     ref={cwdRef}
+                    onPaste={pasteHandlerFor(cwdRef, true)}
                     focused={focusedField === "cwd"}
                     placeholder="/path/to/project"
                     textColor={t.text}
@@ -422,6 +429,7 @@ export function McpEditorModal({
             <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
               <textarea
                 ref={envRef}
+                onPaste={pasteHandlerFor(envRef, false)}
                 focused={focusedField === "env"}
                 placeholder="API_KEY=..."
                 textColor={t.text}

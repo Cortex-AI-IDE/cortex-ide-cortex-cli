@@ -24,20 +24,38 @@ const FAKE_CURL = `#!/bin/sh
 # download base, and serves files out of $FAKE_CURL_DIR otherwise.
 url=""
 out=""
+head=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
     -H) printf 'HEADER:%s\\n' "$2" >> "$CURL_LOG"; shift 2 ;;
-    -*) shift ;;
+    --max-time) shift 2 ;;
+    -*)
+      case "$1" in *I*) head=1 ;; esac
+      shift
+      ;;
     *) url="$1"; shift ;;
   esac
 done
-printf 'URL:%s\\n' "$url" >> "$CURL_LOG"
+if [ "$head" = "1" ]; then
+  printf 'HEAD:%s\\n' "$url" >> "$CURL_LOG"
+else
+  printf 'URL:%s\\n' "$url" >> "$CURL_LOG"
+fi
 case "$url" in
   *dead.invalid*) echo "curl: (6) Could not resolve host: dead.invalid" >&2; exit 6 ;;
 esac
 name="\${url##*/}"
 name="\${name%%\\?*}"
+if [ "$head" = "1" ]; then
+  if [ -f "$FAKE_CURL_DIR/$name" ]; then
+    size=$(wc -c < "$FAKE_CURL_DIR/$name" | tr -d ' ')
+    printf 'HTTP/1.1 200 OK\\r\\nContent-Length: %s\\r\\n\\r\\n' "$size"
+    exit 0
+  fi
+  echo "curl: (22) The requested URL returned error: 404" >&2
+  exit 22
+fi
 if [ -n "$out" ] && [ -f "$FAKE_CURL_DIR/$name" ]; then
   cp "$FAKE_CURL_DIR/$name" "$out"
   exit 0
@@ -104,7 +122,7 @@ describe.skipIf(process.platform === "win32")("install.sh counted download", () 
     expect(result.status).toBe(0);
     expect(fs.readFileSync(binaryPath, "utf8")).toBe("#!/bin/sh\necho 1.1.11\n");
 
-    const assetUrls = log.filter((line) => line.includes(assetName));
+    const assetUrls = log.filter((line) => line.startsWith("URL:") && line.includes(assetName));
     expect(assetUrls[0]).toBe(`URL:http://dead.invalid/cli/download/${assetName}?v=1.1.11&via=install`);
     expect(assetUrls[1]).toBe(
       `URL:https://github.com/Cortex-AI-IDE/cortex-ide-cortex-cli/releases/download/cortex@1.1.11/${assetName}`,
@@ -134,5 +152,20 @@ describe.skipIf(process.platform === "win32")("install.sh counted download", () 
     expect(result.status).toBe(0);
     expect(log.some((line) => line.startsWith("URL:https://cortex-ide.app/"))).toBe(false);
     expect(log.some((line) => line.includes(`cortex@1.1.11/${assetName}`))).toBe(true);
+  });
+
+  it("reports each step: installing, download size, install path, run hint", () => {
+    const sandbox = makeSandbox();
+    const { result } = install(sandbox, { CORTEX_DOWNLOAD_BASE: "off" });
+    const out = result.stdout;
+
+    expect(result.status).toBe(0);
+    // Piped output is one line per download: no carriage returns, no progress spam.
+    expect(out).not.toContain("\r");
+    expect(out).toContain(`Installing Cortex CLI 1.1.11 (${os.platform()}-`);
+    expect(out).toMatch(/Downloading\.\.\. \d+\.\d MB \/ \d+\.\d MB \(100%\)/);
+    expect(out).toContain(`Installed to ${path.join(sandbox.home, ".cortex/cli/bin/cortex")}`);
+    expect(out).toContain("Cortex CLI 1.1.11 installed to");
+    expect(out).toContain("Run 'cortex' or 'cortex --help' to get started!");
   });
 });

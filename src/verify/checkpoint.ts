@@ -13,7 +13,7 @@ function execFileAsync(command: string, args: string[], cwd: string): Promise<{ 
     execFile(
       command,
       args,
-      { cwd, env: { ...process.env, FORCE_COLOR: "0" }, maxBuffer: 10 * 1024 * 1024 },
+      { cwd, windowsHide: true, env: { ...process.env, FORCE_COLOR: "0" }, maxBuffer: 10 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
           reject(new Error((stderr || stdout || error.message).trim() || error.message));
@@ -34,6 +34,7 @@ function spawnWithProgress(
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
+      windowsHide: true,
       env: { ...process.env, FORCE_COLOR: "0" },
       stdio: ["ignore", "pipe", "pipe"],
     });

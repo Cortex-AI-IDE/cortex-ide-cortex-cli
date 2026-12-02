@@ -1,0 +1,88 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+/**
+ * The set of skills the user has switched on. It persists across restarts so an
+ * activated skill keeps shaping the conversation without being re-enabled.
+ *
+ * Stored beside the rest of the CLI user state (`~/.cortex/cli/`), versioned so
+ * a future shape change can migrate instead of guessing at the old one.
+ */
+
+export interface SkillsState {
+  version: 1;
+  active: string[];
+}
+
+export function skillsStatePath(homeDir: string = os.homedir()): string {
+  return path.join(homeDir, ".cortex", "cli", "skills-state.json");
+}
+
+function normalizeNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const name = entry.trim();
+    if (name) seen.add(name);
+  }
+  return [...seen];
+}
+
+/**
+ * Read the active set.
+ *
+ * A corrupt, missing or half-written file yields an empty set: a broken state
+ * file must never block a session. When `knownNames` is supplied, names that no
+ * longer resolve are dropped, so deleting a skill cannot wedge the file.
+ */
+export function loadActiveSkillNames(homeDir: string = os.homedir(), knownNames?: readonly string[]): string[] {
+  let names: string[] = [];
+  try {
+    const raw = fs.readFileSync(skillsStatePath(homeDir), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      names = normalizeNames((parsed as { active?: unknown }).active);
+    } else {
+      names = normalizeNames(parsed);
+    }
+  } catch {
+    return [];
+  }
+
+  if (!knownNames) return names;
+  const known = new Set(knownNames);
+  return names.filter((name) => known.has(name));
+}
+
+/** Write the active set. Best-effort: a read-only home is not a fatal error. */
+export function saveActiveSkillNames(names: string[], homeDir: string = os.homedir()): void {
+  const file = skillsStatePath(homeDir);
+  const state: SkillsState = { version: 1, active: normalizeNames(names) };
+  const temp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    fs.renameSync(temp, file);
+  } catch {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // Nothing to clean up.
+    }
+  }
+}
+
+/** Flip one skill on or off and persist the result. */
+export function toggleSkill(
+  name: string,
+  homeDir: string = os.homedir(),
+  knownNames?: readonly string[],
+): { active: string[]; nowActive: boolean } {
+  const current = loadActiveSkillNames(homeDir, knownNames);
+  const isActive = current.includes(name);
+  const next = isActive ? current.filter((entry) => entry !== name) : [...current, name];
+  saveActiveSkillNames(next, homeDir);
+  return { active: next, nowActive: !isActive };
+}
