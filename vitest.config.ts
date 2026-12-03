@@ -17,6 +17,15 @@ export default defineConfig({
     // their own `*.test.cjs` helpers written for `node:test`, which vitest cannot
     // load; they belong to the skill, not to this suite.
     exclude: ["dist/**", "node_modules/**", "tmp/**", ".claude/**", ".cursor/**", ".cortex/**", "skills/bundled/**"],
+    // Several agent tests call `await import("./agent")` inside the test body,
+    // because `vi.doMock` has to register before the module loads. That import
+    // pulls the whole agent graph, so the first test in such a file spends close
+    // to a second on module loading alone and is counted against the timeout.
+    // On a loaded machine (CI runner, or a lint and typecheck running next to the
+    // suite) that crosses the 5s default: the test fails, and the unfinished
+    // recap write then lands in the next test's mock and fails it too. 15s is
+    // headroom for loading, not permission for a slow test to hide.
+    testTimeout: 15_000,
     coverage: {
       provider: "v8",
       reporter: ["text-summary", "text"],
