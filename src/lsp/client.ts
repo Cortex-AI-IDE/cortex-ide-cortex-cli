@@ -190,9 +190,10 @@ export async function createLspClientSession(options: LspClientOptions): Promise
         },
       });
     },
-    async sendRequest<TResult>(method: string, params: unknown) {
+    async sendRequest<TResult>(method: string, params: unknown): Promise<TResult> {
       ensureActive(stopped, options.serverId);
-      return connection.sendRequest(method, params);
+      // The wire reply is untyped JSON, so TResult is a caller-supplied assertion.
+      return (await connection.sendRequest(method, params)) as TResult;
     },
     async waitForDiagnostics(filePath, timeoutMs = 1_500) {
       const normalizedPath = normalizeFsPath(filePath);

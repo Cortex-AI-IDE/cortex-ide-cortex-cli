@@ -111,6 +111,22 @@ export function buildSkillPreview(skillMdPath: string, maxLines: number): SkillP
   };
 }
 
+/**
+ * Preview lines paired with a stable React key.
+ *
+ * A file preview never reorders, but blank and repeated lines (`}`, `---`)
+ * appear many times, so neither the array index nor the text alone identifies a
+ * row. The key is the text plus which occurrence of that text it is.
+ */
+export function previewLineEntries(lines: string[]): { key: string; line: string }[] {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const occurrence = (seen.get(line) ?? 0) + 1;
+    seen.set(line, occurrence);
+    return { key: `${occurrence}:${line}`, line };
+  });
+}
+
 /** Detail card printed in chat by `/skills <name>`. */
 export function formatSkillDetail(row: SkillRow): string {
   return [

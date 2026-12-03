@@ -138,11 +138,6 @@ function smoothstep(t: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Sine ease: 0→1 with sinusoidal curve. */
-function sineEase(t: number): number {
-  return 0.5 - 0.5 * Math.cos(Math.PI * t);
-}
-
 /** Triangle wave: 0→1→0 linearly. */
 function triangle(t: number): number {
   t = t % 1;
@@ -152,11 +147,6 @@ function triangle(t: number): number {
 /** Wrap value to 0..1 range. */
 function wrap01(v: number): number {
   return ((v % 1) + 1) % 1;
-}
-
-/** Degrees from radians, normalized 0..360. */
-function deg(rad: number): number {
-  return ((((rad * 180) / Math.PI) % 360) + 360) % 360;
 }
 
 /** How far `angle` trails behind `head`, clockwise, in degrees. */
@@ -183,37 +173,13 @@ export function blendColor(color: string, background: string, alpha: number): st
   return `#${mix.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** Convert hex color to ANSI 256-color index (for terminals without true-color). */
-function hexToAnsi256(hex: string): number {
-  const rgb = parseHex(hex);
-  if (!rgb) return 7; // white fallback
-  const [r, g, b] = rgb;
-  // 216 color cube (6x6x6)
-  const ri = Math.round((r / 255) * 5);
-  const gi = Math.round((g / 255) * 5);
-  const bi = Math.round((b / 255) * 5);
-  return 16 + 36 * ri + 6 * gi + bi;
-}
-
 // ── Unicode shape characters ─────────────────────────────────────────────────
 
 /** Arc segments for smooth circular motion (8 directions). */
 const ARC_CHARS = ["◐", "◓", "◑", "◒", "◐", "◓", "◑", "◒"];
 
-/** Quarter-circle arcs for smooth rotation. */
-const QUARTER_ARCS = ["╭", "╮", "╯", "╰"];
-
-/** Half-circle arcs. */
-const HALF_ARCS = ["◠", "◡", "◠", "◡"];
-
-/** Dot characters with varying fill. */
-const DOT_CHARS = ["·", "•", "●", "◉"];
-
 /** Bar characters for equalizer effect. */
 const BAR_CHARS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-
-/** Arrow/chevron characters. */
-const ARROW_CHARS = ["↓", "↙", "←", "↖", "↑", "↗", "→", "↘"];
 
 /** Check/progress characters. */
 const CHECK_CHARS = ["○", "◐", "◑", "◒", "◓", "●"];
