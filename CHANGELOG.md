@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.14] - 2026-12-03
+
+### Fixed
+- Context window overflow. Pointing the CLI at a project could fill a 1M-token window inside one turn and leave the session stuck, every message failing with "maximum context length". Four causes, all fixed:
+  - The token estimate counted each tool result as its first 2,000 characters and each image as about 2 tokens. Tool results now count at full size and images at about 1,600 tokens. Compaction also keeps a 5% safety margin, since tool definitions are not counted.
+  - Compaction ran only at the start of a turn. Between the tool steps of one turn, older tool results are now shortened, oldest first, until the conversation fits again. The model is told the output was cut and can run the tool again.
+  - A streamed overflow error was shown but never recovered from, because `result.response` then failed with "No output generated", which the check did not match. The CLI now compacts and retries once.
+- Windows and Linux: Shuru sandbox mode is no longer offered in sandbox settings, and a saved "shuru" setting is read as off. Shuru runs only on macOS on Apple Silicon, and it was making every Bash call fail.
+
 ## [1.1.13] - 2026-12-03
 
 ### Added

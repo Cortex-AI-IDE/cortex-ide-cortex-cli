@@ -4,10 +4,13 @@ import { buildEffectiveTranscript, type PersistedCompaction } from "../storage/t
 import {
   COMPACTION_SUMMARY_HEADER,
   createCompactionSummaryMessage,
+  estimateConversationTokens,
+  estimateMessageTokens,
   findCutPoint,
   prepareCompaction,
   serializeConversation,
   shouldCompactContext,
+  shrinkToolResultsToFit,
 } from "./compaction";
 
 function user(text: string): ModelMessage {
@@ -36,11 +39,36 @@ function toolResult(toolCallId: string, toolName: string, output: unknown): Mode
 }
 
 describe("compaction helpers", () => {
-  it("triggers when context exceeds reserved headroom", () => {
+  it("triggers when context exceeds reserved headroom plus the safety margin", () => {
     const settings = { reserveTokens: 100, keepRecentTokens: 40 };
 
-    expect(shouldCompactContext(901, 1000, settings)).toBe(true);
-    expect(shouldCompactContext(900, 1000, settings)).toBe(false);
+    expect(shouldCompactContext(851, 1000, settings)).toBe(true);
+    expect(shouldCompactContext(850, 1000, settings)).toBe(false);
+  });
+
+  it("counts tool results at full size, not the 2,000-character summary view", () => {
+    const big = toolResult("call-1", "read_file", { type: "text", value: "x".repeat(40_000) });
+    expect(estimateMessageTokens(big)).toBe(10_000);
+  });
+
+  it("shortens older tool results until the conversation fits", () => {
+    const messages = [
+      user("index the project"),
+      assistantToolCall("call-1", "read_file", { path: "a.ts" }),
+      toolResult("call-1", "read_file", { type: "text", value: "a".repeat(40_000) }),
+      assistantToolCall("call-2", "read_file", { path: "b.ts" }),
+      toolResult("call-2", "read_file", { type: "text", value: "b".repeat(40_000) }),
+    ];
+    const before = estimateConversationTokens("", messages);
+    const fitted = shrinkToolResultsToFit("", messages, 12_000, 100);
+
+    expect(before).toBeGreaterThan(20_000);
+    expect(fitted).not.toBeNull();
+    expect(estimateConversationTokens("", fitted ?? [])).toBeLessThanOrEqual(12_000);
+    // The oldest result goes first; the latest one stays whole.
+    expect(estimateMessageTokens(fitted?.[2] as ModelMessage)).toBeLessThan(1_000);
+    expect(fitted?.[4]).toBe(messages[4]);
+    expect(shrinkToolResultsToFit("", messages, 1_000_000, 100)).toBeNull();
   });
 
   it("never selects a tool-result message as the cut point", () => {

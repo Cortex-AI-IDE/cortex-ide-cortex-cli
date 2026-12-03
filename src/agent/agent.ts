@@ -100,6 +100,7 @@ import { buildVerifyDetectPrompt, normalizeVerifyRecipe, prepareVerifySandbox } 
 import { runVerifyOrchestration } from "../verify/orchestrator";
 import {
   type CompactionSettings,
+  compactionTriggerTokens,
   createCompactionSummaryMessage,
   DEFAULT_KEEP_RECENT_TOKENS,
   DEFAULT_RESERVE_TOKENS,
@@ -108,6 +109,7 @@ import {
   prepareCompaction,
   relaxCompactionSettings,
   shouldCompactContext,
+  shrinkToolResultsToFit,
 } from "./compaction";
 import { DelegationManager } from "./delegations";
 import { containsEncryptedReasoning, sanitizeModelMessages } from "./reasoning";
@@ -2278,6 +2280,8 @@ export class Agent {
         let streamOk = false;
         let closeMcp: (() => Promise<void>) | undefined;
         let stepNumber = -1;
+        let finishedSteps = 0;
+        let overflowInStream = false;
         const activeToolCalls: ToolCall[] = [];
 
         try {
@@ -2329,6 +2333,18 @@ export class Agent {
             temperature: 0.7,
             ...(runtime.modelInfo?.supportsMaxOutputTokens === false ? {} : { maxOutputTokens: this.maxTokens }),
             ...(runtime.providerOptions ? { providerOptions: runtime.providerOptions } : {}),
+            // Compaction runs once per turn; tool steps inside one turn (say, reading a
+            // whole project) can still outgrow the window, so trim old tool output here.
+            prepareStep: ({ messages }) => {
+              if (!modelInfo) return undefined;
+              const fitted = shrinkToolResultsToFit(
+                system,
+                messages,
+                compactionTriggerTokens(modelInfo.contextWindow, settings),
+                settings.keepRecentTokens,
+              );
+              return fitted ? { messages: fitted } : undefined;
+            },
             experimental_onStepStart: (event: unknown) => {
               stepNumber = getStepNumber(event, stepNumber + 1);
               notifyObserver(observer?.onStepStart, {
@@ -2337,6 +2353,7 @@ export class Agent {
               });
             },
             onStepFinish: (event: unknown) => {
+              finishedSteps++;
               const currentStep = getStepNumber(event, Math.max(stepNumber, 0));
               stepNumber = Math.max(stepNumber, currentStep);
               notifyObserver(observer?.onStepFinish, {
@@ -2427,6 +2444,18 @@ export class Agent {
               }
 
               case "error": {
+                // The overflow arrives here, not as a throw; result.response then fails
+                // with "No output generated", which the throw-path check never matches.
+                if (
+                  !attemptedOverflowRecovery &&
+                  finishedSteps === 0 &&
+                  !assistantText.trim() &&
+                  modelInfo &&
+                  isContextLimitError(part.error)
+                ) {
+                  overflowInStream = true;
+                  break;
+                }
                 const authError = isAuthenticationError(part.error);
                 const friendly = humanizeApiError(part.error);
                 notifyObserver(observer?.onError, {
@@ -2451,6 +2480,12 @@ export class Agent {
             this.discardAbortedTurn(userModelMessage);
             yield { type: "done" };
             return;
+          }
+
+          if (overflowInStream) {
+            attemptedOverflowRecovery = true;
+            yield { type: "content", content: "Context window full, compacting the conversation and retrying…\n\n" };
+            continue;
           }
 
           try {

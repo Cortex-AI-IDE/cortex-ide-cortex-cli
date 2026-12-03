@@ -20,6 +20,7 @@ import {
   resolveProviderId,
 } from "../providers/registry";
 import type { AgentMode, ReasoningEffort } from "../types/index";
+import { isShuruSandboxSupported } from "./workspace-trust";
 
 export type TelegramStreamingMode = "off" | "partial";
 export type SandboxMode = "off" | "shuru";
@@ -694,10 +695,10 @@ export function mergeLspSettings(
 
 export function getCurrentSandboxMode(): SandboxMode {
   const project = loadProjectSettings();
-  if (project.sandboxMode) return normalizeSandboxMode(project.sandboxMode);
   const user = loadUserSettings();
-  if (user.sandboxMode) return normalizeSandboxMode(user.sandboxMode);
-  return "off";
+  const saved = normalizeSandboxMode(project.sandboxMode ?? user.sandboxMode);
+  // A saved "shuru" on Windows/Linux made every Bash call fail with "requires macOS".
+  return saved === "shuru" && !isShuruSandboxSupported() ? "off" : saved;
 }
 
 export function getCurrentSandboxSettings(): SandboxSettings {

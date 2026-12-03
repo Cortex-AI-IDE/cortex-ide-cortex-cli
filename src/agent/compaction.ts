@@ -26,6 +26,9 @@ export interface PreparedCompaction {
 
 const TOOL_RESULT_MAX_CHARS = 2000;
 const MIN_KEPT_TOKENS_ON_RETRY = 4000;
+// chars/4 runs low on code and JSON, and tool schemas are not counted at all.
+const CONTEXT_SAFETY_RATIO = 0.05;
+const IMAGE_TOKEN_ESTIMATE = 1_600;
 
 export const DEFAULT_RESERVE_TOKENS = 16_384;
 export const DEFAULT_KEEP_RECENT_TOKENS = 20_000;
@@ -213,19 +216,52 @@ export function getCompactionSummaryText(message: ModelMessage | undefined): str
   return message.content.slice(COMPACTION_SUMMARY_HEADER.length).trim();
 }
 
+function countImageParts(content: unknown): number {
+  if (!Array.isArray(content)) return 0;
+  return content.filter((part) => isRecord(part) && (part.type === "image" || part.type === "file")).length;
+}
+
+/** Tokens a tool output costs the model in full (the summary view truncates it). */
+function estimateToolOutputTokens(output: unknown): number {
+  if (typeof output === "string") return Math.ceil(output.length / 4);
+  if (isRecord(output) && output.type === "content" && Array.isArray(output.value)) {
+    let tokens = 0;
+    for (const item of output.value) {
+      if (isRecord(item) && item.type === "text" && typeof item.text === "string") {
+        tokens += Math.ceil(item.text.length / 4);
+      } else {
+        tokens += IMAGE_TOKEN_ESTIMATE;
+      }
+    }
+    return tokens;
+  }
+  return Math.ceil(toolOutputText(output).length / 4);
+}
+
+function estimateToolMessageTokens(content: unknown): number {
+  if (!Array.isArray(content)) return 0;
+  let tokens = 0;
+  for (const part of content) {
+    if (isRecord(part) && part.type === "tool-result") tokens += estimateToolOutputTokens(part.output);
+  }
+  return tokens;
+}
+
 export function estimateMessageTokens(message: ModelMessage): number {
   let chars = 0;
+  let extraTokens = 0;
 
   switch (message.role) {
     case "user":
       chars += extractUserContent(message.content).length;
+      extraTokens += countImageParts(message.content) * IMAGE_TOKEN_ESTIMATE;
       break;
     case "assistant":
       chars += extractAssistantText(message.content).length;
       chars += extractToolCallText(message.content).join("; ").length;
       break;
     case "tool":
-      chars += extractToolResultText(message.content).join("\n").length;
+      extraTokens += estimateToolMessageTokens(message.content);
       break;
     case "system":
       chars +=
@@ -236,7 +272,7 @@ export function estimateMessageTokens(message: ModelMessage): number {
       break;
   }
 
-  return Math.ceil(chars / 4);
+  return Math.ceil(chars / 4) + extraTokens;
 }
 
 export function estimateConversationTokens(systemPrompt: string, messages: ModelMessage[], inFlightText = ""): number {
@@ -249,7 +285,77 @@ export function shouldCompactContext(
   contextWindow: number,
   settings: CompactionSettings,
 ): boolean {
-  return contextTokens > contextWindow - settings.reserveTokens;
+  return contextTokens > compactionTriggerTokens(contextWindow, settings);
+}
+
+/** Estimated size above which the conversation no longer safely fits the window. */
+export function compactionTriggerTokens(contextWindow: number, settings: CompactionSettings): number {
+  return contextWindow - settings.reserveTokens - Math.floor(contextWindow * CONTEXT_SAFETY_RATIO);
+}
+
+function toolOutputText(output: unknown): string {
+  if (isRecord(output) && output.type === "content" && Array.isArray(output.value)) {
+    return output.value
+      .map((item) => (isRecord(item) && item.type === "text" && typeof item.text === "string" ? item.text : "[Image]"))
+      .join("\n");
+  }
+  return stringifyForSummary(isRecord(output) && "value" in output ? output.value : output);
+}
+
+function shortenToolResultMessage(message: ModelMessage): { message: ModelMessage; saved: number } | null {
+  if (message.role !== "tool" || !Array.isArray(message.content)) return null;
+  let saved = 0;
+  const content = (message.content as unknown[]).map((part) => {
+    if (!isRecord(part) || part.type !== "tool-result") return part;
+    const before = estimateToolOutputTokens(part.output);
+    if (before * 4 <= TOOL_RESULT_MAX_CHARS) return part;
+    const text = toolOutputText(part.output);
+    const value = `${text.slice(0, TOOL_RESULT_MAX_CHARS)}\n\n[... ${Math.max(0, text.length - TOOL_RESULT_MAX_CHARS)} more characters removed to fit the context window. Run the tool again if you need the full output.]`;
+    const output = { type: "text" as const, value };
+    saved += before - estimateToolOutputTokens(output);
+    return { ...part, output };
+  });
+  if (saved <= 0) return null;
+  return { message: { ...message, content } as ModelMessage, saved };
+}
+
+/**
+ * Shortens older tool results, oldest first, until the estimate fits under
+ * `targetTokens`. Runs between the tool steps of one turn, where full
+ * compaction cannot. Returns null when nothing had to change.
+ */
+export function shrinkToolResultsToFit(
+  systemPrompt: string,
+  messages: ModelMessage[],
+  targetTokens: number,
+  keepRecentTokens: number,
+): ModelMessage[] | null {
+  let total = estimateConversationTokens(systemPrompt, messages);
+  if (total <= targetTokens) return null;
+
+  let protectedFrom = messages.length;
+  let recent = 0;
+  while (protectedFrom > 0 && recent < keepRecentTokens) {
+    protectedFrom--;
+    recent += estimateMessageTokens(messages[protectedFrom]);
+  }
+
+  const result = [...messages];
+  let changed = false;
+  // Older results first; the latest message stays whole as a last resort.
+  const order = [
+    ...Array.from({ length: protectedFrom }, (_, i) => i),
+    ...Array.from({ length: Math.max(0, messages.length - 1 - protectedFrom) }, (_, i) => protectedFrom + i),
+  ];
+  for (const index of order) {
+    if (total <= targetTokens) break;
+    const shortened = shortenToolResultMessage(result[index]);
+    if (!shortened) continue;
+    result[index] = shortened.message;
+    total -= shortened.saved;
+    changed = true;
+  }
+  return changed ? result : null;
 }
 
 function isValidCutPoint(message: ModelMessage): boolean {

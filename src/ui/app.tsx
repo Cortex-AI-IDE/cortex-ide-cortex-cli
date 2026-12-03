@@ -85,6 +85,7 @@ import {
 import { buildSkillInjectionPrompt, discoverSkills, resolveSkill } from "../utils/skills";
 import { formatSubagentName } from "../utils/subagent-display";
 import { checkForUpdate, type UpdateNotice } from "../utils/update-check";
+import { isShuruSandboxSupported } from "../utils/workspace-trust";
 import { buildVerifyPrompt } from "../verify/entrypoint";
 import {
   buildSubagentBrowseRows,
@@ -328,7 +329,8 @@ const SANDBOX_ROWS: SandboxRow[] = [
     label: "Mode",
     type: "toggle",
     getDisplay: (mode) => (mode === "shuru" ? "Shuru" : "Off"),
-    getOptions: () => ["Off", "Shuru"],
+    // Shuru runs only on macOS/Apple Silicon; offering it elsewhere breaks Bash.
+    getOptions: () => (isShuruSandboxSupported() ? ["Off", "Shuru"] : ["Off"]),
     apply: (_mode, _s, value) => ({ mode: value === "Shuru" ? "shuru" : "off" }),
   },
   {
