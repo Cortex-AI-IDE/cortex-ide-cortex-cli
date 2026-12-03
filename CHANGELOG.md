@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.13] - 2026-12-03
 
 ### Added
 - The `skill` tool. The system prompt no longer carries every skill's description and path; when a task matches a listed skill, the model calls `skill` with its name and gets the body, the folder, and the paths of its reference files. A skill the user already switched on is not resent, because its body is already inlined under `Active Skills`.
@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Choosing a skill or an MCP server in the "/" menu now adds a tag to the prompt (`/skill:tdd`, `/mcp:github`) instead of sending the skill on its own. Type "/" again to add more tags, then your message; Enter sends them together, for that message only. Tags with no message are not sent. The "/" menu offers only skills switched on in `/skills`: a bare "/" shows just the commands, `/ski…` lists every switched-on skill, and a name search finds switched-on ones. A switched-on skill already goes with every message, so tagging it does not send it twice.
 
 ### Fixed
+- Windows: if rundll32 cannot open the sign-in page, PowerShell opens it as an encoded command, so the `&`s in the link are never re-parsed. The WSL fallback no longer goes through `cmd /c start`, which cut the link at the first `&` (the same bug that made 1.1.11 open a broken sign-in page on Windows).
+- Windows: rows in the "/" menu no longer wrap in a narrow terminal and leave stale rows behind; every row is cut to one line.
 - Asking for an MCP server by name ("use the github mcp server") now loads its tools. The matcher expected `mcp__<server>__<tool>`, but the CLI names them `mcp_<server>__<tool>`.
 - In the `/skills` picker, pressing Space while searching no longer switches off the active skills the search hides.
 - The `/skills` picker opens on the first switched-on skill instead of row 0, so an active skill no longer looks missing.

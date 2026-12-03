@@ -47,23 +47,38 @@ export function isWsl(ctx: PlatformContext): boolean {
 }
 
 /**
+ * PowerShell opening `target` with Start-Process. The script goes in as
+ * -EncodedCommand (base64 of UTF-16LE), so no shell ever parses the URL: a
+ * plain argument would be re-parsed by PowerShell, and cmd.exe splits on `&`,
+ * which is how 1.1.11 opened a cut-off sign-in link on Windows.
+ */
+function powershellOpen(target: string): Launcher {
+  const script = `Start-Process '${target.replace(/'/g, "''")}'`;
+  return {
+    file: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+  };
+}
+
+/**
  * Ways to open a URL in the human's browser, best first.
  *
- * Windows uses rundll32 rather than `cmd /c start` because it takes the URL
- * as one argument and never lets a shell near it. Under WSL the Windows
- * binaries are reachable directly, so the URL reaches the real browser.
+ * Windows uses rundll32, which takes the URL as one argument, with PowerShell
+ * behind it; never `cmd /c start`, which cuts the URL at the first `&`. Under
+ * WSL the Windows binaries are reachable directly, so the URL reaches the real
+ * browser.
  */
 export function browserCandidates(target: string, ctx: PlatformContext): Launcher[] {
   if (isWsl(ctx)) {
     return [
       { file: "wslview", args: [target] },
       { file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", target] },
-      { file: "cmd.exe", args: ["/c", "start", "", target] },
+      powershellOpen(target),
       { file: "xdg-open", args: [target] },
     ];
   }
   if (ctx.platform === "win32") {
-    return [{ file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", target] }];
+    return [{ file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", target] }, powershellOpen(target)];
   }
   if (ctx.platform === "darwin") {
     return [{ file: "open", args: [target] }];

@@ -45,20 +45,34 @@ describe("isWsl", () => {
   });
 });
 
+/** The URL a launcher hands over: plain argv, or the decoded PowerShell command. */
+function urlCarried(candidate: { file: string; args: string[] }): string | undefined {
+  const i = candidate.args.indexOf("-EncodedCommand");
+  if (i < 0) return candidate.args.at(-1);
+  const script = Buffer.from(candidate.args[i + 1] ?? "", "base64").toString("utf16le");
+  const match = /^Start-Process '((?:[^']|'')*)'$/.exec(script);
+  return match?.[1]?.replace(/''/g, "'");
+}
+
+/** The authorize link the server hands out, with the `&`s that cmd.exe splits on. */
+const AUTHORIZE_URL =
+  "https://cortex-ide.app/api/v1/auth/authorize/?redirect_uri=http%3A%2F%2F127.0.0.1%3A18923%2Fcallback&state=806cf02fd0f573b34134272b697df2a1&os=Windows_NT&version=1.1.13";
+
 describe("browserCandidates", () => {
-  it("reaches the Windows browser through interop first under WSL", () => {
+  it("reaches the Windows browser through interop first under WSL, never through cmd.exe", () => {
     const files = browserCandidates(AUTH_URL, ctx("linux", { WSL_DISTRO_NAME: "Ubuntu" }, WSL_VERSION)).map(
       (c) => c.file,
     );
 
-    expect(files).toEqual(["wslview", "rundll32.exe", "cmd.exe", "xdg-open"]);
+    expect(files).toEqual(["wslview", "rundll32.exe", "powershell.exe", "xdg-open"]);
   });
 
-  it("uses rundll32 on native Windows so no shell parses the URL", () => {
-    const candidates = browserCandidates(AUTH_URL, ctx("win32"));
+  it("uses rundll32 on native Windows, then PowerShell, and never cmd", () => {
+    const candidates = browserCandidates(AUTHORIZE_URL, ctx("win32"));
 
-    expect(candidates).toEqual([{ file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", AUTH_URL] }]);
-    expect(candidates.some((c) => c.file === "cmd" || c.file === "cmd.exe")).toBe(false);
+    expect(candidates.map((c) => c.file)).toEqual(["rundll32.exe", "powershell.exe"]);
+    expect(candidates[0]).toEqual({ file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", AUTHORIZE_URL] });
+    expect(candidates.some((c) => /^cmd(\.exe)?$/i.test(c.file))).toBe(false);
   });
 
   it("uses open on macOS and xdg-open on Linux", () => {
@@ -66,14 +80,22 @@ describe("browserCandidates", () => {
     expect(browserCandidates(AUTH_URL, ctx("linux"))).toEqual([{ file: "xdg-open", args: [AUTH_URL] }]);
   });
 
-  it("passes the URL as one argument in every candidate", () => {
+  it("hands every launcher the whole URL, & and all", () => {
     const contexts = [ctx("linux", { WSL_DISTRO_NAME: "Ubuntu" }), ctx("win32"), ctx("darwin"), ctx("linux")];
 
-    for (const context of contexts) {
-      for (const candidate of browserCandidates(AUTH_URL, context)) {
-        expect(candidate.args).toContain(AUTH_URL);
+    for (const url of [AUTH_URL, AUTHORIZE_URL, "https://example.com/?a=1&b='x'"]) {
+      for (const context of contexts) {
+        for (const candidate of browserCandidates(url, context)) {
+          expect(urlCarried(candidate)).toBe(url);
+        }
       }
     }
+  });
+
+  it("gives PowerShell a script it cannot re-parse: an encoded command, not the raw URL", () => {
+    const ps = browserCandidates(AUTHORIZE_URL, ctx("win32")).find((c) => c.file === "powershell.exe");
+    expect(ps?.args).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand", expect.any(String)]);
+    expect(ps?.args.join(" ")).not.toContain("&");
   });
 });
 
