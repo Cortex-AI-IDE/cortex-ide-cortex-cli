@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+- Tool output is capped: every tool result is cut to 2,000 lines or 50 KB, with the full text saved under `~/.cortex/cli/tool-output/` (kept 7 days) and its path in the result; `read_file` returns one page and says which `start_line` continues. A 120 KB file read used to add 128 KB to every later request.
+- Reading an unchanged file again returns a one-line note instead of the whole file, including after resuming a session.
+- Old, re-fetchable tool results (reads, shell, search, web, MCP) are cleared once more than ~40k tokens of newer output exist and clearing frees at least 20k; the newest result always stays.
+- The system prompt is identical on every turn, so providers that cache the start of a prompt (DeepSeek, OpenAI, xAI) reuse it: skills ranked for the request and the project memory no longer change it per turn. Ranked skills now ride on the latest user message for that request only. Newly loaded MCP tools are appended, not inserted. Anthropic gets cache breakpoints on the tools, the system prompt and the latest message.
+- Measured with a fake model reading the same 120 KB file over four turns: the fourth request went from 552 KB to 93 KB.
+- The footer shows how much of the last request was served from the provider's cache (`· 80% cached`) when the provider reports it.
+- Streaming redraws at most 30 times a second instead of once per token, past messages no longer re-render while a reply streams, finished paragraphs are parsed once, and the context counter is cached. A 1,500-chunk reply used 4.3 s of CPU plus 2.4 s catching up after it ended; it now uses 2.8 s plus 0.8 s, and a long chat costs the same as a new one.
+
+### Changed
+- Task tracking: the agent is told to keep `todo_write` current (one item in progress, updated as steps start and finish), and after every three tool steps without an update it gets a short reminder with the progress, so the task panel no longer sits at "0/7" while the work is done.
+- While the agent works, the prompt shows the spinner in front of the mode label instead of replacing it, so the prompt no longer jumps and looks squashed.
+
 ### Added
 - Transient provider failures no longer throw away a turn. Every request now gets two SDK-level retries (408/429/5xx, overloaded, dropped connections), and a turn that failed before showing any text, calling any tool, or finishing a step is replayed up to twice, using the provider's `retry-after` when it sends one. Auth, validation and context-window errors still surface immediately, and a retry can never duplicate streamed text or a tool side effect.
 - `bun run test:coverage`: the suite with v8 coverage and a floor (statements 59 / branches 49 / functions 63 / lines 60). CI runs it in place of the plain test step, so coverage cannot slide backwards unnoticed.

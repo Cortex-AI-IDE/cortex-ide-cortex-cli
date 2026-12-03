@@ -3,7 +3,7 @@ import { decodePasteBytes, type PasteEvent, parseKeypress } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import os from "os";
 import path from "path";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadSession } from "../account/auth-store";
 import { getMe } from "../account/client";
 import { describeAccount, loginWithBrowser, logout } from "../account/login";
@@ -101,6 +101,7 @@ import { CortexSpinner } from "./components/cortex-spinner";
 import { SuggestionOverlay } from "./components/SuggestionOverlay.js";
 import { isBinaryPaste, sanitizePastedFieldText } from "./field-paste";
 import { pasteHandlerFor } from "./field-paste-handler";
+import { createFrameBatcher } from "./frame-batcher";
 import { type TypeaheadState, useTypeahead } from "./hooks/useTypeahead.js";
 import {
   API_KEY_PLACEHOLDERS,
@@ -110,7 +111,7 @@ import {
   INTRO_TAGLINE,
   INTRO_WORDMARK,
 } from "./intro";
-import { Markdown } from "./markdown";
+import { Markdown, StreamingMarkdown } from "./markdown";
 import { buildMcpBrowseRows, McpBrowserModal, McpEditorModal } from "./mcp-modal";
 import { createEmptyMcpEditorDraft, type McpEditorDraft, type McpEditorField } from "./mcp-modal-types";
 import {
@@ -161,6 +162,8 @@ type ContextStats = {
   remainingTokens: number;
   ratioUsed: number;
   ratioRemaining: number;
+  /** Share of the latest request served from the provider's prompt cache. */
+  cacheHitRatio?: number | null;
 };
 type PasteBlock = { id: number; content: string; lines: number; isImage?: boolean };
 type FileMentionBlock = { id: number; path: string };
@@ -649,6 +652,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const { width, height } = useTerminalDimensions();
   const processedInitial = useRef(false);
   const contentAccRef = useRef("");
+  const reasoningAccRef = useRef("");
   const startTimeRef = useRef(0);
   const isProcessingRef = useRef(false);
   const hasApiKeyRef = useRef(initialHasApiKey);
@@ -1394,14 +1398,29 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     }
   }, []);
 
+  // Streamed text lands in the refs above; the screen catches up once per frame.
+  const scrollToBottomRef = useRef(scrollToBottom);
+  scrollToBottomRef.current = scrollToBottom;
+  const streamBatcher = useMemo(
+    () =>
+      createFrameBatcher(() => {
+        setStreamContent(sanitizeContent(contentAccRef.current));
+        setStreamReasoning(reasoningAccRef.current);
+        scrollToBottomRef.current();
+      }),
+    [],
+  );
+
   const clearLiveTurnUi = useCallback(() => {
+    streamBatcher.cancel();
+    reasoningAccRef.current = "";
     setStreamContent("");
     setStreamReasoning("");
     setActiveToolCalls([]);
     setActiveSubagent(null);
     setLiveTurnSourceLabel(null);
     contentAccRef.current = "";
-  }, []);
+  }, [streamBatcher]);
 
   const finishTurnProcessing = useCallback(() => {
     const nextQueued = queuedMessagesRef.current.shift();
@@ -1435,6 +1454,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const flushPendingAssistantMessage = useCallback(() => {
     const activeTurn = activeTurnRef.current;
     if (!activeTurn) return;
+    streamBatcher.cancel();
 
     const cleaned = sanitizeContent(contentAccRef.current);
     if (!cleaned) {
@@ -1461,15 +1481,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
     contentAccRef.current = "";
     setStreamContent("");
-  }, []);
+  }, [streamBatcher]);
 
   const applyLocalAssistantDelta = useCallback(
     (delta: string) => {
       contentAccRef.current += delta;
-      setStreamContent(sanitizeContent(contentAccRef.current));
-      setTimeout(scrollToBottom, 10);
+      streamBatcher.schedule();
     },
-    [scrollToBottom],
+    [streamBatcher],
   );
 
   const applyTelegramAssistantPreview = useCallback(
@@ -1479,10 +1498,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
       activeTurn.latestAssistantText = fullContent;
       contentAccRef.current = getUnflushedTelegramAssistantContent(fullContent, activeTurn.flushedAssistantChars);
-      setStreamContent(sanitizeContent(contentAccRef.current));
-      setTimeout(scrollToBottom, 10);
+      streamBatcher.schedule();
     },
-    [scrollToBottom],
+    [streamBatcher],
   );
 
   const showLiveToolCalls = useCallback(
@@ -2338,7 +2356,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                 applyLocalAssistantDelta(chunk.content || "");
                 break;
               case "reasoning":
-                setStreamReasoning((p) => p + (chunk.content || ""));
+                reasoningAccRef.current += chunk.content || "";
+                streamBatcher.schedule();
                 break;
               case "tool_calls":
                 if (chunk.toolCalls) {
@@ -2409,6 +2428,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       scrollToBottom,
       sessionTitle,
       showLiveToolCalls,
+      streamBatcher,
     ],
   );
 
@@ -4178,7 +4198,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                   index={i}
                   t={t}
                   modeColor={modeInfo.color}
-                  expandedMessages={expandedMessages}
+                  expanded={expandedMessages.has(i)}
                 />
               ))}
               {liveTurnSourceLabel && (activeToolCalls.length > 0 || streamContent || isProcessing) && (
@@ -4214,7 +4234,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
               {/* Streaming assistant content */}
               {streamContent && (
                 <box paddingLeft={3} marginTop={1} flexShrink={0}>
-                  <Markdown content={streamContent} t={t} />
+                  <StreamingMarkdown content={streamContent} t={t} />
                 </box>
               )}
               {/* Waiting indicator */}
@@ -4591,6 +4611,9 @@ function ContextMeter({ t, stats }: { t: Theme; stats: ContextStats }) {
     <text>
       <span style={{ fg: t.textMuted }}>{`${Math.round(stats.ratioRemaining * 100)}%`}</span>
       <span style={{ fg: t.textDim }}>{` ${formatTokenCount(stats.remainingTokens)}`}</span>
+      {stats.cacheHitRatio !== null && stats.cacheHitRatio !== undefined ? (
+        <span style={{ fg: t.textDim }}>{` · ${Math.round(stats.cacheHitRatio * 100)}% cached`}</span>
+      ) : null}
     </text>
   );
 }
@@ -4797,13 +4820,21 @@ function PromptModeLabel({
     );
   }
 
-  return <PromptLoadingBoxes t={t} color={modeInfo.color} />;
+  return <PromptLoadingBoxes t={t} color={modeInfo.color} label={modeInfo.label} />;
 }
 
-function PromptLoadingBoxes({ t, color }: { t: Theme; color: string }) {
+/**
+ * The spinner goes in front of the mode label instead of replacing it. A
+ * three-cell spinner in place of "Agent" made the prompt jump left and look
+ * squashed for the whole turn.
+ */
+function PromptLoadingBoxes({ t, color, label }: { t: Theme; color: string; label: string }) {
   return (
     <text>
       <CortexSpinner kind={THINKING_SPINNER.kind} color={color} background={t.backgroundElement} />
+      <span style={{ fg: color }}>
+        <b>{` ${label}`}</b>
+      </span>
     </text>
   );
 }
@@ -4997,18 +5028,23 @@ function UserMessageContent({ content, t, expanded }: { content: string; t: Them
   );
 }
 
-function MessageView({
+/**
+ * One past message. Memoised: the live reply updates up to 30 times a second,
+ * and without memo every earlier message (with its Markdown) re-rendered each
+ * time, so a long chat cost several times more CPU per token than a new one.
+ */
+const MessageView = memo(function MessageView({
   entry,
   index,
   t,
   modeColor,
-  expandedMessages,
+  expanded,
 }: {
   entry: ChatEntry;
   index: number;
   t: Theme;
   modeColor: string;
-  expandedMessages?: Set<number>;
+  expanded: boolean;
 }) {
   switch (entry.type) {
     case "user":
@@ -5029,7 +5065,7 @@ function MessageView({
             flexDirection="column"
           >
             {entry.sourceLabel ? <text fg={t.textMuted}>{entry.sourceLabel}</text> : null}
-            <UserMessageContent content={entry.content} t={t} expanded={expandedMessages?.has(index) ?? false} />
+            <UserMessageContent content={entry.content} t={t} expanded={expanded} />
           </box>
         </box>
       );
@@ -5166,7 +5202,7 @@ function MessageView({
     default:
       return <text fg={t.textMuted}>{entry.content}</text>;
   }
-}
+});
 
 /* ── Diff View ────────────────────────────────────────────────── */
 

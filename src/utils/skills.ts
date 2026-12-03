@@ -269,6 +269,28 @@ export function formatSkillsForPrompt(
   return sections.join("\n\n");
 }
 
+/**
+ * Skills that fit this request, for the turn context rather than the system
+ * prompt. Past SKILL_DESCRIPTION_LIMIT inactive skills the system prompt lists
+ * names only (so it stays the same every turn and the provider can cache it);
+ * this block gives the top matches their descriptions for this one request.
+ * Null when the system prompt already describes every skill, or there is
+ * nothing to rank against.
+ */
+export function formatSkillSuggestions(
+  skills: DiscoveredSkill[],
+  activeNames: readonly string[],
+  query: string,
+): string | null {
+  if (!query.trim()) return null;
+  const active = new Set(activeNames);
+  const inactive = skills.filter((s) => !active.has(s.name));
+  if (inactive.length <= SKILL_DESCRIPTION_LIMIT) return null;
+  const ranked = rankForPrompt(inactive, query, SKILL_ROUTER_TOP_K);
+  if (ranked.length === 0) return null;
+  return `Skills that may fit this request (call \`skill\` with a name to load it):\n${renderDescribed(ranked)}`;
+}
+
 /** Plain-text listing for /skills slash command in the TUI. */
 export function formatSkillsForChat(
   skills: DiscoveredSkill[],

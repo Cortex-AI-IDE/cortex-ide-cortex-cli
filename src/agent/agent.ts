@@ -1,3 +1,4 @@
+import { isAbsolute, resolve as resolvePath } from "node:path";
 import { APICallError } from "@ai-sdk/provider";
 import { convertToBase64 } from "@ai-sdk/provider-utils";
 import { type ModelMessage, stepCountIs, streamText, type ToolSet, tool } from "ai";
@@ -64,8 +65,12 @@ import {
 import type { AskUserHandler } from "../tools/ask-user";
 import { BashTool } from "../tools/bash";
 import { isDesktopControlSupported } from "../tools/computer";
+import { readFile } from "../tools/file";
+import { ReadTracker } from "../tools/read-tracker";
 import { type ScheduleDaemonStatus, ScheduleManager, type StoredSchedule } from "../tools/schedule";
 import { describePlatform } from "../tools/shell";
+import { loadTodos } from "../tools/todos";
+import { capToolOutputs } from "../tools/tool-output";
 import type {
   AgentMode,
   ChatEntry,
@@ -96,11 +101,17 @@ import {
   type SandboxSettings,
 } from "../utils/settings";
 import { runSideQuestion, type SideQuestionResult } from "../utils/side-question";
-import { discoverSkills, formatActiveSkillsPromptBlock, formatSkillsForPrompt } from "../utils/skills";
+import {
+  discoverSkills,
+  formatActiveSkillsPromptBlock,
+  formatSkillSuggestions,
+  formatSkillsForPrompt,
+} from "../utils/skills";
 import { buildVerifyDetectPrompt, normalizeVerifyRecipe, prepareVerifySandbox } from "../verify/entrypoint";
 import { runVerifyOrchestration } from "../verify/orchestrator";
 import {
   type CompactionSettings,
+  clearOldToolResults,
   compactionTriggerTokens,
   createCompactionSummaryMessage,
   DEFAULT_KEEP_RECENT_TOKENS,
@@ -114,6 +125,14 @@ import {
 } from "./compaction";
 import { DelegationManager } from "./delegations";
 import { containsEncryptedReasoning, sanitizeModelMessages } from "./reasoning";
+import {
+  type PromptCacheRead,
+  promptCacheRead,
+  stepsSinceTodoWrite,
+  todoReminder,
+  withAnthropicCacheHints,
+  withTurnContext,
+} from "./turn-context";
 import { buildVisionUserMessages } from "./vision-input";
 
 const MAX_TOOL_ROUNDS = 400;
@@ -239,6 +258,11 @@ WORKFLOW:
 7. Verify changes by reading modified files
 8. Run tests or builds with bash to confirm correctness
 9. Use search_web (and web_fetch to read a result) when you need up-to-date information
+
+TASK TRACKING:
+- For work with three or more steps, call todo_write first with the whole plan: the first step in_progress, the rest pending.
+- Keep it current: when a step finishes, call todo_write in the same response as the tool call that starts the next step, marking it completed and the next one in_progress. Exactly one item is in_progress while you work.
+- If the plan changes, send the new full list. Before your final answer, mark every finished item completed; leave an item pending only if it is genuinely not done, and say so.
 
 DEFAULT DELEGATION POLICY:
 - Prefer the task tool by default for code review, code quality analysis, architecture research, root-cause investigation, bug triage, verification, or any request that likely needs reading multiple files before acting.
@@ -415,6 +439,8 @@ export function buildSystemPrompt(
    * most plausible. Empty means no ranking, and the router falls back to names.
    */
   query = "",
+  /** Project memory to show; undefined reads MEMORY.md now. The agent passes a per-session snapshot. */
+  memoryOverride?: string | null,
 ): string {
   const custom = loadCustomInstructions(cwd);
   const customSection = custom
@@ -444,7 +470,7 @@ export function buildSystemPrompt(
   ensureCortexDirs(cwd);
   const scratchSection = `\n\n${scratchRulesSection(cwd)}`;
 
-  const memoryText = readProjectMemory(cwd);
+  const memoryText = memoryOverride === undefined ? readProjectMemory(cwd) : memoryOverride;
   const memorySection = memoryText
     ? `\n\nPROJECT MEMORY (auto-saved local notes for this project; details may be stale, verify when relevant):\n${memoryText}`
     : "";
@@ -665,6 +691,24 @@ export class Agent {
    * result become a real, callable tool on the next message.
    */
   private loadedMcpTools = new Set<string>();
+  /** Repeat reads of unchanged files; cleared whenever old tool results leave the history. */
+  private readTracker = new ReadTracker();
+  /**
+   * MEMORY.md as it was when the session started. The recap appends to it
+   * after every turn, and reading it fresh changed the system prompt each turn,
+   * which cost a prompt-cache miss on the whole conversation.
+   */
+  private memorySnapshot: string | null | undefined;
+  /** Cache read of the latest model step, for the footer (promptCacheRead). */
+  private lastPromptCache: PromptCacheRead | null = null;
+  private statsCache: {
+    key: string;
+    systemTokens: number;
+    messages: ModelMessage[] | null;
+    length: number;
+    last: ModelMessage | null;
+    messageTokens: number;
+  } | null = null;
   /** Names and deferral state from the last MCP build, for the prompt section. */
   private mcpNames: string[] = [];
   private mcpDeferred = false;
@@ -722,6 +766,14 @@ export class Agent {
       this.mode = this.session.mode;
       const transcript = loadTranscriptState(this.session.id);
       this.messages = transcript.messages;
+      this.readTracker.clear();
+      this.memorySnapshot = undefined;
+      const cwd = this.bash.getCwd();
+      this.readTracker.seedFromHistory(
+        this.messages,
+        (path, start, end) => readFile(path, cwd, start, end).output,
+        (path) => (isAbsolute(path) ? path : resolvePath(cwd, path)),
+      );
       this.messageSeqs = transcript.seqs;
       this.sessionStore.setModel(this.session.id, this.modelId);
     }
@@ -864,6 +916,8 @@ export class Agent {
     this.workspace = null;
     this.session = null;
     this.messages = [];
+    this.readTracker.clear();
+    this.memorySnapshot = undefined;
     this.messageSeqs = [];
     this.planContext = null;
     this.previousRecap = null;
@@ -905,18 +959,45 @@ export class Agent {
     remainingTokens: number;
     ratioUsed: number;
     ratioRemaining: number;
+    cacheHitRatio: number | null;
   } {
-    const system = buildSystemPrompt(
-      this.bash.getCwd(),
-      this.mode,
-      this.bash.getSandboxMode(),
-      this.planContext,
-      undefined,
-      this.bash.getSandboxSettings(),
-      this.previousRecap,
-      lastUserText(this.messages),
+    // The UI asks on every render (up to 30 a second while streaming). Building
+    // the system prompt costs ~6 ms and the history estimate grows with the chat,
+    // so both are cached until what they depend on changes.
+    const key = `${this.bash.getCwd()}\u0000${this.mode}\u0000${this.bash.getSandboxMode()}\u0000${this.planContext ?? ""}\u0000${this.memorySnapshot ?? ""}`;
+    if (this.statsCache?.key !== key) {
+      const system = buildSystemPrompt(
+        this.bash.getCwd(),
+        this.mode,
+        this.bash.getSandboxMode(),
+        this.planContext,
+        undefined,
+        this.bash.getSandboxSettings(),
+        this.previousRecap,
+        "",
+        this.projectMemory(),
+      );
+      this.statsCache = {
+        key,
+        systemTokens: Math.ceil(system.length / 4),
+        messages: null,
+        length: -1,
+        last: null,
+        messageTokens: 0,
+      };
+    }
+    const cache = this.statsCache;
+    const last = this.messages.at(-1) ?? null;
+    if (cache.messages !== this.messages || cache.length !== this.messages.length || cache.last !== last) {
+      cache.messageTokens = estimateConversationTokens("", this.messages);
+      cache.messages = this.messages;
+      cache.length = this.messages.length;
+      cache.last = last;
+    }
+    const usedTokens = Math.min(
+      contextWindow,
+      cache.systemTokens + cache.messageTokens + Math.ceil(inFlightText.length / 4),
     );
-    const usedTokens = Math.min(contextWindow, estimateConversationTokens(system, this.messages, inFlightText));
     const remainingTokens = Math.max(0, contextWindow - usedTokens);
 
     return {
@@ -925,6 +1006,7 @@ export class Agent {
       remainingTokens,
       ratioUsed: usedTokens / contextWindow,
       ratioRemaining: remainingTokens / contextWindow,
+      cacheHitRatio: this.lastPromptCache ? this.lastPromptCache.cachedTokens / this.lastPromptCache.inputTokens : null,
     };
   }
 
@@ -1032,6 +1114,8 @@ export class Agent {
 
     if (!this.persistSession) {
       this.messages = [];
+      this.readTracker.clear();
+      this.memorySnapshot = undefined;
       this.messageSeqs = [];
       return null;
     }
@@ -1040,6 +1124,8 @@ export class Agent {
     this.workspace = this.sessionStore.getWorkspace();
     this.session = this.sessionStore.createSession(this.modelId, this.mode, this.bash.getCwd());
     this.messages = [];
+    this.readTracker.clear();
+    this.memorySnapshot = undefined;
     this.messageSeqs = [];
     return this.getSessionSnapshot();
   }
@@ -1792,6 +1878,21 @@ export class Agent {
     }
   }
 
+  private projectMemory(): string | null {
+    if (this.memorySnapshot === undefined) this.memorySnapshot = readProjectMemory(this.bash.getCwd());
+    return this.memorySnapshot;
+  }
+
+  /** What changes per request, sent on the latest user message (withTurnContext). */
+  private buildTurnContext(): string {
+    const skills = discoverSkills(this.bash.getCwd());
+    const active = loadActiveSkillNames(
+      undefined,
+      skills.map((skill) => skill.name),
+    );
+    return formatSkillSuggestions(skills, active, lastUserText(this.messages)) ?? "";
+  }
+
   /** The system prompt a chat turn sends (also what compaction measures against). */
   private buildTurnSystemPrompt(): string {
     const base = applyModelConstraints(
@@ -1803,7 +1904,10 @@ export class Agent {
         loadValidSubAgents(),
         this.bash.getSandboxSettings(),
         this.previousRecap,
-        lastUserText(this.messages),
+        // No per-request ranking here: the system prompt must be identical every
+        // turn so the provider can cache it. Ranked skills go in the turn context.
+        "",
+        this.projectMemory(),
       ),
       this.modelId,
     );
@@ -1843,7 +1947,7 @@ export class Agent {
 
     if (!plan.deferred) {
       return {
-        tools: plan.tools,
+        tools: capToolOutputs(plan.tools),
         errors: bundle.errors,
         close: bundle.close,
         deferred: false,
@@ -1880,7 +1984,7 @@ export class Agent {
     });
 
     return {
-      tools: { ...plan.tools, mcp_tool_search: searchTool },
+      tools: capToolOutputs({ ...plan.tools, mcp_tool_search: searchTool }),
       errors: bundle.errors,
       close: bundle.close,
       deferred: true,
@@ -1916,6 +2020,17 @@ export class Agent {
     };
   }
 
+  /**
+   * Clear old, re-fetchable tool output before a turn (clearOldToolResults).
+   * Earlier reads are gone afterwards, so the read tracker forgets them too.
+   */
+  private clearOldToolOutput(): void {
+    const cleared = clearOldToolResults(this.messages);
+    if (!cleared) return;
+    this.messages = cleared;
+    this.readTracker.clear();
+  }
+
   private async compactForContext(
     provider: LlmProvider,
     system: string,
@@ -1949,6 +2064,7 @@ export class Agent {
     // Also into MEMORY.md, so a new session (not only a resumed one) picks up from here.
     updateConversationSummary(this.bash.getCwd(), this.session.id, summary);
     this.messages = [createCompactionSummaryMessage(summary), ...preparation.keptMessages];
+    this.readTracker.clear();
     this.messageSeqs = [null, ...keptSeqs];
 
     const postCompactInput: PostCompactHookInput = {
@@ -1985,6 +2101,7 @@ export class Agent {
           ? relaxCompactionSettings(this.getCompactionSettings())
           : this.getCompactionSettings();
         if (modelInfo) {
+          this.clearOldToolOutput();
           await this.compactForContext(
             provider,
             system,
@@ -2011,6 +2128,7 @@ export class Agent {
           sessionId: this.session?.id ?? undefined,
           providerId: this.providerId,
           askUser: this.askUser ?? undefined,
+          readTracker: this.readTracker,
         });
         let tools: ToolSet = runtime.modelInfo?.supportsClientTools === false ? {} : baseTools;
         if (this.mode === "agent" && runtime.modelInfo?.supportsClientTools !== false) {
@@ -2297,6 +2415,7 @@ export class Agent {
             ? relaxCompactionSettings(this.getCompactionSettings())
             : this.getCompactionSettings();
           if (modelInfo) {
+            this.clearOldToolOutput();
             await this.compactForContext(
               provider,
               system,
@@ -2319,6 +2438,7 @@ export class Agent {
             sessionId: this.session?.id ?? undefined,
             providerId: this.providerId,
             askUser: this.askUser ?? undefined,
+            readTracker: this.readTracker,
           });
           let tools: ToolSet = runtime.modelInfo?.supportsClientTools === false ? {} : baseTools;
           if (this.mode === "agent" && runtime.modelInfo?.supportsClientTools !== false) {
@@ -2330,11 +2450,16 @@ export class Agent {
             }
           }
 
+          const turnMessages = withTurnContext(this.messages, this.buildTurnContext());
+          const cached =
+            this.providerId === "anthropic"
+              ? withAnthropicCacheHints(system, turnMessages, tools)
+              : { system, messages: turnMessages, tools };
           const result = streamText({
             model: runtime.model,
-            system,
-            messages: this.messages,
-            tools,
+            ...("system" in cached ? { system: cached.system } : {}),
+            messages: cached.messages,
+            tools: cached.tools,
             stopWhen: stepCountIs(this.maxToolRounds),
             // Per-request retries inside the SDK; the whole-turn retry below
             // covers errors that only surface once the stream is open.
@@ -2345,15 +2470,26 @@ export class Agent {
             ...(runtime.providerOptions ? { providerOptions: runtime.providerOptions } : {}),
             // Compaction runs once per turn; tool steps inside one turn (say, reading a
             // whole project) can still outgrow the window, so trim old tool output here.
-            prepareStep: ({ messages }) => {
-              if (!modelInfo) return undefined;
-              const fitted = shrinkToolResultsToFit(
-                system,
-                messages,
-                compactionTriggerTokens(modelInfo.contextWindow, settings),
-                settings.keepRecentTokens,
-              );
-              return fitted ? { messages: fitted } : undefined;
+            prepareStep: ({ messages, steps }) => {
+              let next = messages;
+              if (modelInfo) {
+                const fitted = shrinkToolResultsToFit(
+                  system,
+                  messages,
+                  compactionTriggerTokens(modelInfo.contextWindow, settings),
+                  settings.keepRecentTokens,
+                );
+                if (fitted) {
+                  // Old results were shortened, so earlier reads are no longer whole.
+                  this.readTracker.clear();
+                  next = fitted;
+                }
+              }
+              // Keep the task panel honest: nudge the model when it has gone a few
+              // steps without updating an unfinished list. Request only, never stored.
+              const reminder = todoReminder(loadTodos(this.bash.getCwd()), stepsSinceTodoWrite(steps));
+              if (reminder) next = [...next, { role: "user", content: reminder }];
+              return next === messages ? undefined : { messages: next };
             },
             experimental_onStepStart: (event: unknown) => {
               stepNumber = getStepNumber(event, stepNumber + 1);
@@ -2372,6 +2508,8 @@ export class Agent {
                 finishReason: getFinishReason(event),
                 usage: getUsage(event),
               });
+              this.lastPromptCache =
+                promptCacheRead((event as { usage?: unknown } | null)?.usage) ?? this.lastPromptCache;
             },
             onFinish: ({ totalUsage }) => {
               this.recordUsage(totalUsage, "message", runtime.modelId);

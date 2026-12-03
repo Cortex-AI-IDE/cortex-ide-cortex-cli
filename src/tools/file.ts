@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, resolve } from "path";
 import { summarizeDiagnostics, syncFileWithLsp } from "../lsp/runtime";
 import type { LspDiagnosticFile } from "../lsp/types";
+import { MAX_BYTES, MAX_LINES } from "./tool-output";
 
 export interface FileDiff {
   filePath: string;
@@ -38,6 +39,9 @@ function computeDiff(filePath: string, before: string, after: string): FileDiff 
   return { filePath, additions, removals, patch, isNew: before === "" };
 }
 
+/** A single line longer than this is cut, so one minified line cannot fill a page. */
+const MAX_LINE_CHARS = 2_000;
+
 export function readFile(filePath: string, cwd: string, startLine?: number, endLine?: number): FileResult {
   try {
     const full = resolvePath(filePath, cwd);
@@ -49,12 +53,28 @@ export function readFile(filePath: string, cwd: string, startLine?: number, endL
     const totalLines = lines.length;
 
     const start = Math.max(0, (startLine ?? 1) - 1);
-    const end = Math.min(totalLines, endLine ?? totalLines);
-    const slice = lines.slice(start, end);
+    const requestedEnd = Math.min(totalLines, endLine ?? totalLines);
 
-    const numbered = slice.map((line, i) => `${start + i + 1} | ${line}`).join("\n");
+    // One page at most: MAX_LINES lines or MAX_BYTES bytes. A whole large file
+    // used to go into the conversation and be resent with every request.
+    const numberedLines: string[] = [];
+    let bytes = 0;
+    let end = start;
+    while (end < requestedEnd && numberedLines.length < MAX_LINES) {
+      const row = `${end + 1} | ${lines[end]}`;
+      const rowBytes = Buffer.byteLength(row, "utf8") + 1;
+      if (numberedLines.length > 0 && bytes + rowBytes > MAX_BYTES) break;
+      numberedLines.push(row.length > MAX_LINE_CHARS ? `${row.slice(0, MAX_LINE_CHARS)}… (line cut)` : row);
+      bytes += rowBytes;
+      end++;
+    }
+
     const header = `[${filePath}: lines ${start + 1}-${end} of ${totalLines}]`;
-    return { success: true, output: `${header}\n${numbered}` };
+    const more =
+      end < requestedEnd
+        ? `\n[more: call read_file with start_line=${end + 1} to continue, or grep for what you need]`
+        : "";
+    return { success: true, output: `${header}\n${numberedLines.join("\n")}${more}` };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return { success: false, output: `Failed to read file: ${msg}` };
