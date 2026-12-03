@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.17] - 2026-12-03
+
+### Added
+- `/theme` (also `/themes`, `/colors`): pick a colour theme. The list has Cortex's own theme plus the desktop app's 16: Dark+, Light+, One Dark Pro, Dracula, Monokai, GitHub Dark/Light, Night Owl, Tokyo Night, Catppuccin Mocha, Nord, Solarized Light, and an Accessibility group (High Contrast Dark/Light, Distinct Colors Dark/Light). Moving through the list previews each theme live, Enter keeps it (saved as `colorTheme` in user settings), and Esc goes back. Code blocks, diffs, tables, the plan panel and spinners follow the theme.
+- The Windows installer shows download progress (`Downloading... 45.2 MB / 126.8 MB (35%)`), redrawn in place.
+
+### Changed
+- Tool-line spinners now use the Spinner Lab designs: orbit, pulse ring, neural constellation, radar sweep, equalizer bars, a four-row data stack, a breathing grid for thinking, a pen drawing a line, particle scatter, a download arrow, and workflow diamonds. Each is a short row of cells with its own brightness and a fixed width, so the tool name next to it no longer jitters. The data stack shows all four rows from its first frame.
+- Both install scripts end the same way: the installed version, where it went, and three commands (`cortex`, `cortex --help`, `cortex uninstall`), with "Open a new terminal" only when the PATH was just changed.
+
+### Fixed
+- `install.sh` showed no percentage on Linux and macOS: cortex-ide.app answers HEAD with 405, so the size is now read from the same file on GitHub.
+- `install.sh` under Git Bash on Windows stopped right after copying the binary (`[[ … ]] && chmod` returned false as a function's last command under `set -e`).
+- Tool-line spinners blended onto black even in light themes; they now use the theme background.
+- `bun run demo:spinners` failed to start (it imported `spinnerCells`, which no longer existed).
+
 ## [1.1.16] - 2026-12-03
 
 ### Fixed

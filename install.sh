@@ -25,6 +25,7 @@ written_path_command=""
 path_note=""
 active_version=""
 download_pid=""
+download_size_hint=""
 
 usage() {
   cat <<'EOF'
@@ -160,7 +161,7 @@ download() {
   shift 2
 
   local total got=0 status=0 err
-  total=$(remote_size "$url")
+  total="${download_size_hint:-$(remote_size "$url")}"
   err=$(mktemp "${TMPDIR:-/tmp}/cortex-curl.XXXXXX")
   : >"$out"
 
@@ -419,6 +420,11 @@ install_downloaded_release() {
   binary_file="${tmp_dir}/${ASSET_NAME}"
   checksum_file="${tmp_dir}/checksums.txt"
 
+  # cortex-ide.app answers HEAD with 405, so the counted URL never gave a size
+  # and the progress line had no percentage. GitHub serves the same file.
+  download_size_hint=$(remote_size "${RELEASE_BASE_URL}/${ASSET_NAME}") || download_size_hint=""
+  [[ "${download_size_hint:-0}" -gt 0 ]] || download_size_hint=""
+
   # Counted download first; GitHub directly if cortex-ide.app is unreachable.
   # checksums.txt always comes from GitHub, so the check below covers both.
   if [[ -z "$DOWNLOAD_BASE" || "$DOWNLOAD_BASE" == "off" || "$REPO" != "$DEFAULT_REPO" ]]; then
@@ -429,12 +435,14 @@ install_downloaded_release() {
     download "${RELEASE_BASE_URL}/${ASSET_NAME}" "$binary_file" ||
       die "Failed to download ${ASSET_NAME}."
   fi
+  download_size_hint=""
   download "${RELEASE_BASE_URL}/checksums.txt" "$checksum_file" ||
     die "Failed to download checksums.txt."
   verify_checksum "$binary_file" "$checksum_file"
 
   cp "$binary_file" "${INSTALL_DIR}/${BINARY_NAME}"
-  [[ "$TARGET" != windows-* ]] && chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
+  # if, not &&: a false test as the function's last command made set -e exit on Windows.
+  if [[ "$TARGET" != windows-* ]]; then chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"; fi
 }
 
 install_local_binary() {
@@ -442,7 +450,8 @@ install_local_binary() {
     die "Binary not found at ${binary_path}"
   fi
   cp "$binary_path" "${INSTALL_DIR}/${BINARY_NAME}"
-  [[ "$TARGET" != windows-* ]] && chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
+  # if, not &&: a false test as the function's last command made set -e exit on Windows.
+  if [[ "$TARGET" != windows-* ]]; then chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"; fi
 }
 
 resolve_installed_version() {
@@ -467,15 +476,17 @@ else
   install_downloaded_release
 fi
 
-step "Installed to ${INSTALL_DIR}/${BINARY_NAME}"
 maybe_update_path
 resolve_installed_version
 write_metadata "$INSTALLED_VERSION"
 
 printf '\n'
-ok "Cortex CLI ${INSTALLED_VERSION} installed to ${INSTALL_DIR}/${BINARY_NAME}"
-if [[ -n "$path_note" ]]; then ok "$path_note"; fi
+ok "Cortex CLI ${INSTALLED_VERSION} installed."
+note "Location: ${INSTALL_DIR}/${BINARY_NAME}"
+if [[ -n "$path_note" ]]; then note "$path_note"; fi
 printf '\n'
-step "Run 'cortex' or 'cortex --help' to get started!"
-printf '\n'
-note "To uninstall later: cortex uninstall"
+# A PATH change only reaches shells started after it.
+if [[ -n "$path_note" ]]; then step "Open a new terminal, then run:"; else step "Get started:"; fi
+step "  cortex             Start Cortex"
+step "  cortex --help      See all commands"
+step "  cortex uninstall   Remove Cortex"

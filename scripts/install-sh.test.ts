@@ -164,8 +164,10 @@ describe.skipIf(process.platform === "win32")("install.sh counted download", () 
     expect(out).not.toContain("\r");
     expect(out).toContain(`Installing Cortex CLI 1.1.11 (${os.platform()}-`);
     expect(out).toMatch(/Downloading\.\.\. \d+\.\d MB \/ \d+\.\d MB \(100%\)/);
-    expect(out).toContain(`Installed to ${path.join(sandbox.home, ".cortex/cli/bin/cortex")}`);
-    expect(out).toContain("Cortex CLI 1.1.11 installed to");
-    expect(out).toContain("Run 'cortex' or 'cortex --help' to get started!");
+    expect(out).toContain(`Location: ${path.join(sandbox.home, ".cortex/cli/bin/cortex")}`);
+    expect(out).toContain("Cortex CLI 1.1.11 installed.");
+    expect(out).toMatch(/ {2}cortex +Start Cortex/);
+    expect(out).toMatch(/ {2}cortex --help +See all commands/);
+    expect(out).toMatch(/ {2}cortex uninstall +Remove Cortex/);
   });
 });

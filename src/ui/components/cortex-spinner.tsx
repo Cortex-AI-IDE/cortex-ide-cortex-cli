@@ -40,14 +40,21 @@ function useSpinnerClock(): number {
 }
 
 /**
- * Compact two-character Cortex spinner for one-line spots. Each character is
- * tinted by its brightest dot, so the head glows and the tail fades. Use inside <text>.
+ * Compact one-line Cortex spinner. Each cell is tinted by its own brightness,
+ * so a head glows while its trail fades. Use inside <text>.
  */
 export function CortexSpinner({ kind, color, background = dark.background }: SpinnerStyle & { background?: string }) {
   const t = useSpinnerClock();
-  const frame = spinnerFrame(kind, t);
+  const { cells } = spinnerFrame(kind, t);
   return (
-    <span style={{ fg: blendColor(color, background, Math.max(MIN_CELL_ALPHA, frame.alpha)) }}>{frame.chars}</span>
+    <>
+      {cells.map((c, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a kind's cells are fixed in number and never reorder
+        <span key={i} style={{ fg: blendColor(color, background, Math.max(MIN_CELL_ALPHA, c.alpha)) }}>
+          {c.char}
+        </span>
+      ))}
+    </>
   );
 }
 

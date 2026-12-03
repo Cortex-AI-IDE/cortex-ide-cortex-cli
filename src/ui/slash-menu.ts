@@ -23,6 +23,7 @@ export const SLASH_MENU_ITEMS: SlashMenuItem[] = [
   { id: "sandbox", label: "sandbox", description: "Select shell sandbox mode" },
   { id: "models", label: "models", description: "Select a model", aliases: ["model", "mode"] },
   { id: "recaps", label: "recaps", description: "Turn session recaps on/off", aliases: ["recap", "summary"] },
+  { id: "theme", label: "theme", description: "Choose a color theme", aliases: ["themes", "colors"] },
   { id: "memory", label: "memory", description: "Show project memory (MEMORY.md)", aliases: ["mem"] },
   { id: "project", label: "project", description: "Switch to another project", aliases: ["projects", "cd"] },
   { id: "new", label: "new session", description: "Start a new session" },

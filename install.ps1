@@ -52,6 +52,57 @@ function Fail([string]$Message) {
   exit 1
 }
 
+# "Downloading... 12.3 MB / 126.8 MB (9%)", redrawn in place on a console.
+# Redirected output gets only the finished line.
+function Show-DownloadProgress([long]$Got, [long]$Total, [switch]$Complete) {
+  $mb = "{0:N1} MB" -f ($Got / 1MB)
+  $line = if ($Total -gt 0) {
+    $percent = [Math]::Min(100, [int](100 * $Got / $Total))
+    "Downloading... $mb / {0:N1} MB ($percent%)" -f ($Total / 1MB)
+  } else {
+    "Downloading... $mb"
+  }
+  if (-not [Console]::IsOutputRedirected) {
+    if ($Complete) { Write-Host "`r$line" } else { Write-Host "`r$line" -NoNewline }
+  } elseif ($Complete) {
+    Write-Host $line
+  }
+}
+
+# Invoke-WebRequest's own progress bar makes 5.1 crawl, so it stays off and
+# this streams the file and draws a one-line progress instead.
+function Save-Download([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{}) {
+  $request = [Net.HttpWebRequest]::Create($Uri)
+  $request.UserAgent = "cortex-install"
+  foreach ($key in $Headers.Keys) { $request.Headers.Add($key, $Headers[$key]) }
+  $response = $request.GetResponse()
+  try {
+    $total = $response.ContentLength
+    $source = $response.GetResponseStream()
+    $target = [IO.File]::Create($OutFile)
+    try {
+      $buffer = New-Object byte[] 262144
+      $got = 0L
+      $lastDraw = [DateTime]::MinValue
+      while (($read = $source.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $target.Write($buffer, 0, $read)
+        $got += $read
+        if (([DateTime]::UtcNow - $lastDraw).TotalMilliseconds -ge 120) {
+          Show-DownloadProgress $got $total
+          $lastDraw = [DateTime]::UtcNow
+        }
+      }
+    } finally {
+      $target.Close()
+      $source.Close()
+    }
+    if ($total -gt 0 -and $got -ne $total) { throw "Download of $Uri stopped at $got of $total bytes." }
+    Show-DownloadProgress $got $total -Complete
+  } finally {
+    $response.Close()
+  }
+}
+
 $arch = $env:PROCESSOR_ARCHITECTURE
 if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
 if ($arch -notin @("AMD64", "ARM64")) { Fail "Unsupported architecture: $arch (Cortex CLI needs 64-bit Windows)." }
@@ -60,6 +111,7 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 if ($Binary) {
   if (-not (Test-Path $Binary)) { Fail "Binary not found at $Binary" }
+  Write-Host "Installing Cortex CLI (local binary)..." -ForegroundColor Cyan
   Copy-Item -Force $Binary $BinaryPath
 } else {
   if (-not $Repo) { Fail "No release repository configured. Set CORTEX_RELEASES_REPO=owner/repo, or use -Binary." }
@@ -80,25 +132,28 @@ if ($Binary) {
     }
   }
   $base = if ($Version) { "https://github.com/$Repo/releases/download/$TagPrefix$Version" } else { "https://github.com/$Repo/releases/latest/download" }
+  $label = if ($Version) { "Cortex CLI $Version" } else { "Cortex CLI" }
+  Write-Host "Installing $label..." -ForegroundColor Cyan
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("cortex-install-" + [Guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
   try {
     $exe = Join-Path $tmp $AssetName
     $sums = Join-Path $tmp "checksums.txt"
-    Write-Host "Downloading $AssetName..."
     # Counted download first (it needs the version number); GitHub directly
     # if cortex-ide.app is unreachable. checksums.txt always comes from GitHub.
     $counted = $false
     if ($Version -and $DownloadBase -and $DownloadBase -ne "off" -and $Repo -eq $DEFAULT_REPO) {
       try {
-        Invoke-WebRequest -UseBasicParsing -Headers $CountedHeaders -Uri "$DownloadBase/$AssetName`?v=$Version&via=install" -OutFile $exe
+        Save-Download "$DownloadBase/$AssetName`?v=$Version&via=install" $exe $CountedHeaders
         $counted = $true
       } catch {
         $counted = $false
+        if (-not [Console]::IsOutputRedirected) { Write-Host "" }
+        Write-Host "cortex-ide.app did not answer; downloading from GitHub instead."
       }
     }
-    if (-not $counted) { Invoke-WebRequest -UseBasicParsing -Uri "$base/$AssetName" -OutFile $exe }
+    if (-not $counted) { Save-Download "$base/$AssetName" $exe }
     Invoke-WebRequest -UseBasicParsing -Uri "$base/checksums.txt" -OutFile $sums
 
     $line = Get-Content $sums | Where-Object { $_ -match "\s\*?$([Regex]::Escape($AssetName))$" } | Select-Object -First 1
@@ -146,10 +201,12 @@ $metadata = [ordered]@{
 [IO.File]::WriteAllText($MetadataPath, ($metadata | ConvertTo-Json))
 
 Write-Host ""
-Write-Host "Cortex CLI $installed installed to $BinaryPath" -ForegroundColor Green
+Write-Host "Cortex CLI $installed installed." -ForegroundColor Green
+Write-Host "Location: $BinaryPath" -ForegroundColor DarkGray
+if ($pathCommand) { Write-Host "Added $InstallDir to your user PATH" -ForegroundColor DarkGray }
 Write-Host ""
-Write-Host "Open a new terminal, then run:"
-Write-Host "  cortex --help"
-Write-Host ""
-Write-Host "To uninstall later:"
-Write-Host "  cortex uninstall"
+# A PATH change only reaches terminals opened after it.
+if ($pathCommand) { Write-Host "Open a new terminal, then run:" } else { Write-Host "Get started:" }
+Write-Host "  cortex             Start Cortex"
+Write-Host "  cortex --help      See all commands"
+Write-Host "  cortex uninstall   Remove Cortex"

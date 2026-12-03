@@ -18,22 +18,31 @@ function buildSyntaxStyle(t: Theme): SyntaxStyle {
     "markup.quote": { fg: RGBA.fromHex(t.mdItalic), italic: true },
     "markup.separator": { fg: RGBA.fromHex(t.mdHr) },
     code: { fg: RGBA.fromHex(t.mdCodeBlockFg), bg: RGBA.fromHex(t.mdCodeBlockBg) },
+    keyword: { fg: RGBA.fromHex(t.synKeyword) },
+    string: { fg: RGBA.fromHex(t.synString) },
+    function: { fg: RGBA.fromHex(t.synFunction) },
+    number: { fg: RGBA.fromHex(t.synNumber) },
+    comment: { fg: RGBA.fromHex(t.synComment), italic: true },
+    type: { fg: RGBA.fromHex(t.synType) },
   });
 }
 
-const TABLE_OPTIONS = {
-  widthMode: "full" as const,
-  columnFitter: "balanced" as const,
-  wrapMode: "word" as const,
-  cellPadding: 1,
-  borders: true,
-  outerBorder: true,
-  borderStyle: "rounded" as const,
-  borderColor: "#333333",
-};
+function tableOptions(t: Theme) {
+  return {
+    widthMode: "full" as const,
+    columnFitter: "balanced" as const,
+    wrapMode: "word" as const,
+    cellPadding: 1,
+    borders: true,
+    outerBorder: true,
+    borderStyle: "rounded" as const,
+    borderColor: t.border,
+  };
+}
 
 export function Markdown({ content, t }: { content: string; t: Theme }) {
   const syntaxStyle = useMemo(() => buildSyntaxStyle(t), [t]);
+  const tables = useMemo(() => tableOptions(t), [t]);
 
   return (
     <markdown
@@ -42,7 +51,7 @@ export function Markdown({ content, t }: { content: string; t: Theme }) {
       conceal={true}
       // @ts-expect-error MarkdownProps omits inherited Renderable.selectable; needed for TUI text selection
       selectable={true}
-      tableOptions={TABLE_OPTIONS}
+      tableOptions={tables}
       flexShrink={0}
     />
   );

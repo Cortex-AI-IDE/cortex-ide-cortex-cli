@@ -2,7 +2,7 @@
 /**
  * Terminal version of Cortex Desktop's spinner_demo.html: every Cortex
  * spinner animating side by side, large (true-colour pixels) and compact
- * (one-line braille), with the tools that use it.
+ * (the one-line cells tool lines show), with the tools that use it.
  *
  *   bun run demo:spinners          # until Ctrl+C
  *   bun run demo:spinners -- 5     # for 5 seconds
@@ -14,7 +14,7 @@ import {
   SPINNER_INTERVAL_MS,
   SPINNER_KINDS,
   type SpinnerKind,
-  spinnerCells,
+  spinnerFrame,
   toolsForSpinner,
 } from "../src/ui/spinners";
 
@@ -79,8 +79,8 @@ function drawCard(kind: SpinnerKind, t: number, top: number, left: number): stri
     for (const cell of line) s += cell.fg ? `${fg(cell.fg)}${bg(cell.bg ?? BACKGROUND)}${cell.char}${RESET}` : " ";
   });
   const x = left + LARGE_COLS + 2;
-  const compact = spinnerCells(kind, t)
-    .map((c) => `${fg(blendColor(color, BACKGROUND, Math.max(0.35, c.alpha)))}${c.char}`)
+  const compact = spinnerFrame(kind, t)
+    .cells.map((c) => `${fg(blendColor(color, BACKGROUND, Math.max(0.35, c.alpha)))}${c.char}`)
     .join("");
   s += `${at(top + 1, x)}${fg(color)}${ESC}[1m${NAMES[kind]}${RESET}`;
   s += `${at(top + 2, x)}${fg("#8b949e")}${label(kind)}${RESET}`;

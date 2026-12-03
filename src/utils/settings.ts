@@ -197,6 +197,8 @@ export interface UserSettings {
   /** Keys for server-defined providers, by slug (Desktop: KeyManager "dyn_<slug>"). */
   dynamicProviders?: Record<string, { apiKey?: string }>;
   defaultModel?: string;
+  /** `/theme` choice, an id from ui/theme.ts THEME_OPTIONS. */
+  colorTheme?: string;
   recapsEnabled?: boolean;
   resumeLatest?: boolean;
   sandboxMode?: SandboxMode;
@@ -728,6 +730,14 @@ export function loadRecapsEnabled(): boolean {
 
 export function saveRecapsEnabled(enabled: boolean): void {
   saveUserSettings({ recapsEnabled: enabled });
+}
+
+export function loadColorTheme(): string | undefined {
+  return loadUserSettings().colorTheme;
+}
+
+export function saveColorTheme(id: string): void {
+  saveUserSettings({ colorTheme: id });
 }
 
 export function loadResumeLatest(): boolean {

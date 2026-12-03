@@ -65,6 +65,7 @@ import {
   getProviderId,
   getTelegramBotToken,
   isReservedSubagentName,
+  loadColorTheme,
   loadMcpServers,
   loadProjectSettings,
   loadUserSettings,
@@ -74,6 +75,7 @@ import {
   resolveTelegramNotifySettings,
   type SandboxMode,
   type SandboxSettings,
+  saveColorTheme,
   saveDynamicKey,
   saveMcpServers,
   saveModelSelection,
@@ -150,7 +152,7 @@ import {
   replaceTurnEntries,
 } from "./telegram-turn-ui";
 import { getCompactTuiSelectionText } from "./terminal-selection-text";
-import { dark, type Theme } from "./theme";
+import { DEFAULT_THEME_ID, isKnownThemeId, resolveTheme, THEME_OPTIONS, type Theme } from "./theme";
 import { AskAnswersView, TodoPanel, TodoUpdateLine } from "./todo-panel";
 
 type ContextStats = {
@@ -523,7 +525,17 @@ interface ActiveTurnState {
 }
 
 export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) {
-  const t = dark;
+  const [themeId, setThemeId] = useState<string>(() => {
+    const saved = loadColorTheme();
+    return isKnownThemeId(saved) ? saved : DEFAULT_THEME_ID;
+  });
+  const [showThemePicker, setShowThemePicker] = useState(false);
+  const [themePickerIndex, setThemePickerIndex] = useState(0);
+  // While the picker is open the highlighted theme is shown live; Esc goes back.
+  const t = useMemo(
+    () => resolveTheme(showThemePicker ? THEME_OPTIONS[themePickerIndex]?.id : themeId),
+    [showThemePicker, themePickerIndex, themeId],
+  );
   const renderer = useRenderer();
   const initialHasApiKey = agent.hasApiKey();
   const [hasApiKey, setHasApiKey] = useState(initialHasApiKey);
@@ -890,6 +902,22 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
   const openRecapPicker = useCallback(() => {
     setShowRecapPicker(true);
+  }, []);
+
+  const openThemePicker = useCallback(() => {
+    setThemePickerIndex(
+      Math.max(
+        0,
+        THEME_OPTIONS.findIndex((option) => option.id === themeId),
+      ),
+    );
+    setShowThemePicker(true);
+  }, [themeId]);
+
+  const applyTheme = useCallback((id: string) => {
+    setThemeId(id);
+    saveColorTheme(id);
+    setShowThemePicker(false);
   }, []);
 
   const setReasoningEfforts = useCallback((next: Record<string, ReasoningEffort>) => {
@@ -2514,6 +2542,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         openRecapPicker();
         return true;
       }
+      if (c === "/theme" || c === "/themes" || c === "/colors") {
+        openThemePicker();
+        return true;
+      }
       if (c === "/telegram") {
         beginTelegramFromConnect();
         return true;
@@ -2715,6 +2747,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       openSandboxPicker,
       openScheduleModal,
       openProjectPicker,
+      openThemePicker,
       processMessage,
       resetToNewSession,
       subAgents,
@@ -2787,6 +2820,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           break;
         case "recaps":
           openRecapPicker();
+          break;
+        case "theme":
+          openThemePicker();
           break;
         case "remote-control":
           setConnectModalIndex(0);
@@ -2891,6 +2927,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       openSandboxPicker,
       openScheduleModal,
       openProjectPicker,
+      openThemePicker,
       processMessage,
       resetToNewSession,
       startupConfig.version,
@@ -2904,6 +2941,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     showMcpModal ||
     showSandboxPicker ||
     showRecapPicker ||
+    showThemePicker ||
     showProjectPicker ||
     showScheduleModal ||
     showAgentsModal ||
@@ -3642,6 +3680,23 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
         return;
       }
+      if (showThemePicker) {
+        if (isEscapeKey(key)) {
+          setShowThemePicker(false);
+          return;
+        }
+        if (key.name === "up" || key.name === "down") {
+          const step = key.name === "down" ? 1 : -1;
+          setThemePickerIndex((i) => (i + step + THEME_OPTIONS.length) % THEME_OPTIONS.length);
+          return;
+        }
+        if (key.name === "return") {
+          const option = THEME_OPTIONS[themePickerIndex];
+          if (option) applyTheme(option.id);
+          return;
+        }
+        return;
+      }
       if (showRecapPicker) {
         if (isEscapeKey(key)) {
           setShowRecapPicker(false);
@@ -3930,6 +3985,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       projectPathQuery,
       switchProject,
       showRecapPicker,
+      showThemePicker,
+      themePickerIndex,
+      applyTheme,
       showSandboxPicker,
       showSlashMenu,
       slashMenuIndex,
@@ -4200,7 +4258,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           </box>
           <box paddingLeft={2} paddingRight={2} paddingBottom={1} flexDirection="row" flexShrink={0}>
             <text fg={t.textDim}>{agent.getCwd().replace(os.homedir(), "~")}</text>
-            {sandboxMode === "shuru" ? <text fg="#f97316">{" · sandbox"}</text> : null}
+            {sandboxMode === "shuru" ? <text fg={t.warning}>{" · sandbox"}</text> : null}
             <box flexGrow={1} />
           </box>
         </box>
@@ -4256,7 +4314,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             <text fg={t.textDim}>
               {shortenPathStart(agent.getCwd().replace(os.homedir(), "~"), width - footerRightWidth - 8)}
             </text>
-            {sandboxMode === "shuru" ? <text fg="#f97316">{" · sandbox"}</text> : null}
+            {sandboxMode === "shuru" ? <text fg={t.warning}>{" · sandbox"}</text> : null}
             <box flexGrow={1} />
             {updateNotice ? (
               <text>
@@ -4387,6 +4445,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         />
       )}
       {showRecapPicker && <RecapPickerModal t={t} enabled={recapsEnabled} width={width} height={height} />}
+      {showThemePicker && (
+        <ThemePickerModal t={t} selectedIndex={themePickerIndex} currentId={themeId} width={width} height={height} />
+      )}
       {showProjectPicker && (
         <ProjectPickerModal
           t={t}
@@ -5352,7 +5413,7 @@ function InlineTool({
       <text fg={t.textMuted}>
         {pending && toolName ? (
           <>
-            <CortexSpinner {...spinnerForTool(toolName)} />{" "}
+            <CortexSpinner {...spinnerForTool(toolName)} background={t.background} />{" "}
           </>
         ) : (
           "→ "
@@ -5370,7 +5431,7 @@ function SubagentTaskLine({ t, agent, label, pending }: { t: Theme; agent: strin
   return (
     <box paddingLeft={3}>
       <text>
-        {pending ? <CortexSpinner {...spinnerForTool("task")} /> : null}
+        {pending ? <CortexSpinner {...spinnerForTool("task")} background={t.background} /> : null}
         {pending ? " " : ""}
         <span style={{ fg: t.subagentAccent }}>
           <b>{`${displayAgent}: ${displayLabel}`}</b>
@@ -5387,7 +5448,7 @@ function DelegationTaskLine({ t, label, pending, id }: { t: Theme; label: string
     <box paddingLeft={3}>
       <text>
         {pending ? (
-          <CortexSpinner {...spinnerForTool("delegate")} />
+          <CortexSpinner {...spinnerForTool("delegate")} background={t.background} />
         ) : (
           <span style={{ fg: t.subagentAccent }}>{"◆"}</span>
         )}{" "}
@@ -5456,11 +5517,11 @@ function DelegationListView({ t, content }: { t: Theme; content: string }) {
       {items.map((item) => {
         const statusColor =
           item.status === "complete"
-            ? "#8adf8a"
+            ? t.diffAddedFg
             : item.status === "running"
               ? t.subagentAccent
               : item.status === "error"
-                ? "#df8a8a"
+                ? t.diffRemovedFg
                 : t.textMuted;
 
         return (
@@ -6307,6 +6368,106 @@ function RecapPickerModal({
         </box>
         <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
           <text fg={t.textMuted}>{"left/right toggle  enter cycle  esc close"}</text>
+        </box>
+      </box>
+    </box>
+  );
+}
+
+type ThemePickerRow = { kind: "header"; label: string } | { kind: "option"; index: number; label: string; id: string };
+
+function buildThemePickerRows(): ThemePickerRow[] {
+  const rows: ThemePickerRow[] = [];
+  THEME_OPTIONS.forEach((option, index) => {
+    if (option.group === "accessibility" && THEME_OPTIONS[index - 1]?.group !== "accessibility") {
+      rows.push({ kind: "header", label: "Accessibility" });
+    }
+    rows.push({ kind: "option", index, label: option.label, id: option.id });
+  });
+  return rows;
+}
+
+const THEME_PICKER_ROWS = buildThemePickerRows();
+
+function ThemePickerModal({
+  t,
+  selectedIndex,
+  currentId,
+  width,
+  height,
+}: {
+  t: Theme;
+  selectedIndex: number;
+  currentId: string;
+  width: number;
+  height: number;
+}) {
+  // Title, footer and padding take 6 rows; the list scrolls to keep the highlight visible.
+  const panelHeight = Math.min(THEME_PICKER_ROWS.length + 6, Math.max(8, height - 4));
+  const visibleRows = Math.max(1, panelHeight - 6);
+  const selectedRow = THEME_PICKER_ROWS.findIndex((row) => row.kind === "option" && row.index === selectedIndex);
+  const start = Math.min(
+    Math.max(0, selectedRow - Math.floor(visibleRows / 2)),
+    Math.max(0, THEME_PICKER_ROWS.length - visibleRows),
+  );
+  const top = bottomAlignedModalTop(height, panelHeight);
+  const overlayBg = "#000000cc" as string;
+
+  return (
+    <box
+      position="absolute"
+      left={0}
+      top={0}
+      width={width}
+      height={height}
+      alignItems="center"
+      paddingTop={top}
+      backgroundColor={overlayBg}
+    >
+      <box
+        width={Math.min(56, width - 6)}
+        height={panelHeight}
+        backgroundColor={t.backgroundPanel}
+        paddingTop={1}
+        paddingBottom={1}
+        flexDirection="column"
+      >
+        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
+          <text fg={t.primary}>
+            <b>{"Color theme"}</b>
+          </text>
+          <text fg={t.textMuted}>{"esc"}</text>
+        </box>
+        <box flexGrow={1} minHeight={0} flexDirection="column" paddingTop={1}>
+          {THEME_PICKER_ROWS.slice(start, start + visibleRows).map((row) => {
+            if (row.kind === "header") {
+              return (
+                <box key={`h-${row.label}`} paddingLeft={2}>
+                  <text fg={t.text}>
+                    <b>{row.label}</b>
+                  </text>
+                </box>
+              );
+            }
+            const isSelected = row.index === selectedIndex;
+            const isCurrent = row.id === currentId;
+            return (
+              <box
+                key={row.id}
+                flexDirection="row"
+                justifyContent="space-between"
+                backgroundColor={isSelected ? t.selectedBg : undefined}
+                paddingLeft={2}
+                paddingRight={2}
+              >
+                <text fg={isSelected ? t.selected : t.text}>{row.label}</text>
+                {isCurrent ? <text fg={t.accent}>{"current"}</text> : null}
+              </box>
+            );
+          })}
+        </box>
+        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
+          <text fg={t.textMuted}>{"up/down preview  enter apply  esc cancel"}</text>
         </box>
       </box>
     </box>

@@ -6,11 +6,42 @@ import {
   GENERIC_SPINNER_COLOR,
   SPINNER_COLORS,
   SPINNER_KINDS,
+  SPINNER_WIDTH,
   spinnerForTool,
   spinnerFrame,
 } from "./spinners";
 
 describe("compact spinners", () => {
+  it.each(SPINNER_KINDS)("%s keeps one width and always shows something", (kind) => {
+    for (let i = 0; i < 60; i++) {
+      const frame = spinnerFrame(kind, i * 0.06);
+      expect(frame.cells).toHaveLength(SPINNER_WIDTH[kind]);
+      expect(frame.chars).toBe(frame.cells.map((c) => c.char).join(""));
+      expect(frame.cells.some((c) => c.char !== " " && c.alpha > 0)).toBe(true);
+      for (const c of frame.cells) {
+        expect(c.alpha).toBeGreaterThanOrEqual(0);
+        expect(c.alpha).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it("data stack shows all four rows on every frame, including the first", () => {
+    for (let i = 0; i < 60; i++) {
+      const { cells } = spinnerFrame("stack", i * 0.06);
+      expect(cells).toHaveLength(4);
+      expect(cells.every((c) => c.char !== " " && c.alpha > 0)).toBe(true);
+    }
+    expect(spinnerFrame("stack", 0).chars.trim()).toHaveLength(4);
+  });
+
+  it("mermaid lights its four diamonds in turn", () => {
+    const lit = new Set<number>();
+    for (let i = 0; i < 40; i++) {
+      lit.add(spinnerFrame("mermaid", i * 0.06).cells.findIndex((c) => c.char === "◆"));
+    }
+    expect([...lit].sort()).toEqual([0, 1, 2, 3]);
+  });
+
   it.each(SPINNER_KINDS)("%s renders a Unicode character and animates", (kind) => {
     const frames = new Set<string>();
     for (let i = 0; i < 40; i++) {
