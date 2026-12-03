@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.19] - 2026-12-03
 
 ### Performance
 - MCP servers stay connected for the session instead of being started before and closed after every message, and they start in parallel as soon as the CLI opens. With one server that takes 1.5 s to start, each message used to wait 1.5 s before the model was called; now the first waits 0.06 s and later ones 0.02 s. A server reconnects when its settings change or a call through it fails, and all are closed on exit.
