@@ -15,14 +15,14 @@ Cortex CLI (`cortex-cli`) is a single-package TypeScript CLI tool, no databases,
 | Run from src  | `bun run dev`                                                         |
 | Typecheck     | `bun run typecheck`                                                   |
 | Lint          | `bun run lint` (Biome)                                                |
-| Tests         | `bun run test` (vitest)                                               |
+| Tests         | `bun run test` (vitest); `bun run test:coverage` enforces the coverage floor |
 | Build         | `bun run build`                                                       |
-| Run built CLI | `node dist/index.js`                                                  |
-| Headless mode | `node dist/index.js --prompt "..." --max-tool-rounds N`               |
-| CLI help      | `node dist/index.js --help`                                           |
+| Run built CLI | `bun dist/index.js`                                                   |
+| Headless mode | `bun dist/index.js --prompt "..." --max-tool-rounds N`                |
+| CLI help      | `bun dist/index.js --help`                                            |
 
 
-CI runs format check, Biome lint, typecheck and a standalone binary build (`.github/workflows/typecheck.yml`).
+CI runs format check, Biome lint, typecheck, the test suite with coverage thresholds, and a standalone binary build (`.github/workflows/typecheck.yml`).
 
 ### Environment
 

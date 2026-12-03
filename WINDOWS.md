@@ -84,10 +84,11 @@ bun run build      # compile to dist/
 
 Two things behave differently from macOS and Linux:
 
-1. `bun run dev` runs the TypeScript source directly. `node dist/index.js` also
-   works, but the compiled output imports `package.json` without import
-   attributes and `node:sqlite` in place of `bun:sqlite`, so plain `node` is not
-   the supported path. Use Bun.
+1. `bun run dev` runs the TypeScript source directly, and the built CLI runs as
+   `bun dist/index.js`. Plain `node` is not supported: the CLI links
+   `bun:sqlite`, which Node cannot resolve. `src/index.ts` only checks the
+   runtime and then imports `src/cli.ts`, so `node dist/index.js` prints how to
+   install Bun instead of an `ERR_UNKNOWN_BUILTIN_MODULE` stack trace.
 2. The git pre commit hook runs Biome through husky. Husky needs Git Bash on
    `PATH` to run its shell hooks. If `git commit` prints a husky error, either
    add Git Bash to `PATH` or commit with `--no-verify` after running
