@@ -29,7 +29,7 @@ import { runTelegramHeadlessBridge } from "./telegram/headless-bridge";
 import { startScheduleDaemon } from "./tools/schedule";
 import { installWidthPadding, makeWidthPadder, openTuiClusterWidth, probeWidthRules } from "./ui/text-width";
 import { processAtMentions } from "./utils/at-mentions.js";
-import { runScriptManagedUninstall, runScriptManagedUpdate } from "./utils/install-manager";
+import { runScriptManagedUninstall } from "./utils/install-manager";
 import {
   getApiKey,
   getBaseURL,
@@ -46,7 +46,7 @@ import {
   saveModelSelection,
   saveProviderApiKey,
 } from "./utils/settings";
-import { detectInstallChannel, updateCommandFor } from "./utils/update-check";
+import { runSelfUpdate } from "./utils/update-check";
 import {
   buildWorkspaceTrustPrompt,
   getWorkspaceTrustDecision,
@@ -430,8 +430,7 @@ program
   .option("--update", "Update cortex to the latest version and exit")
   .action(async (message: string[], options) => {
     if (options.update) {
-      console.log("Self-update is not configured for Cortex CLI yet.");
-      process.exit(1);
+      await runUpdateAndExit();
     }
 
     changeDirectoryOrExit(options.directory);
@@ -579,27 +578,14 @@ program
     console.log();
   });
 
-program
-  .command("update")
-  .description("Update cortex to the latest release")
-  .action(async () => {
-    const channel = detectInstallChannel();
-    if (channel === "source") {
-      console.log("This copy of cortex was not installed by the install script, so it cannot update itself.");
-      console.log("Install the latest release with:");
-      console.log("  curl -fsSL https://cortex-ide.app/install | bash");
-      process.exit(1);
-    }
-    if (channel !== "script") {
-      console.log(`This cortex was installed with ${channel}. Update it with:\n  ${updateCommandFor(channel)}`);
-      process.exit(1);
-    }
-    console.log("Checking for a newer Cortex CLI...");
-    const result = await runScriptManagedUpdate(packageJson.version);
-    const updated = result.success && result.output.startsWith("Updated");
-    console.log(updated ? `${result.output} Restart cortex to use it.` : result.output);
-    process.exit(result.success ? 0 : 1);
-  });
+program.command("update").description("Update cortex to the latest release").action(runUpdateAndExit);
+
+async function runUpdateAndExit(): Promise<never> {
+  console.log("Checking for a newer Cortex CLI...");
+  const result = await runSelfUpdate(packageJson.version);
+  console.log(result.message);
+  process.exit(result.success ? 0 : 1);
+}
 
 /** Ask on the terminal; `hidden` keeps the answer off the screen (passwords). */
 function promptLine(question: string, hidden = false): Promise<string> {

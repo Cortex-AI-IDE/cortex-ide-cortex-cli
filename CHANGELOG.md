@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.15] - 2026-12-03
+
+### Fixed
+- `/update` in the TUI and `cortex --update` now update the CLI. Both still printed an old "self-update is not configured" note from before the release repository existed, while only `cortex update` in the shell worked. All three now share one path: a script install downloads, checks and swaps in the new binary, npm and Homebrew installs get their own update command, and a source checkout gets the install command for its OS.
+
 ## [1.1.14] - 2026-12-03
 
 ### Fixed

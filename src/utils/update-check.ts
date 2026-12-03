@@ -8,6 +8,7 @@ import {
   fetchLatestReleaseVersion,
   getCortexUserDir,
   getScriptInstallContext,
+  runScriptManagedUpdate,
 } from "./install-manager";
 
 /**
@@ -121,6 +122,37 @@ export function updateCommandFor(channel: InstallChannel): string {
     default:
       return "cortex update";
   }
+}
+
+export interface SelfUpdateResult {
+  success: boolean;
+  message: string;
+}
+
+/** One update path for `cortex update`, `cortex --update` and `/update`. */
+export async function runSelfUpdate(
+  currentVersion: string,
+  channel: InstallChannel = detectInstallChannel(),
+): Promise<SelfUpdateResult> {
+  if (channel === "source") {
+    const install =
+      process.platform === "win32"
+        ? "irm https://cortex-ide.app/install.ps1 | iex"
+        : "curl -fsSL https://cortex-ide.app/install | bash";
+    return {
+      success: false,
+      message: `This copy of cortex was not installed by the install script, so it cannot update itself. Install the latest release with:\n  ${install}`,
+    };
+  }
+  if (channel !== "script") {
+    return {
+      success: false,
+      message: `This cortex was installed with ${channel}. Update it with:\n  ${updateCommandFor(channel)}`,
+    };
+  }
+  const result = await runScriptManagedUpdate(currentVersion);
+  const updated = result.success && result.output.startsWith("Updated");
+  return { success: result.success, message: updated ? `${result.output} Restart cortex to use it.` : result.output };
 }
 
 /** False when CORTEX_RELEASES_REPO points somewhere other than the Cortex repo. */

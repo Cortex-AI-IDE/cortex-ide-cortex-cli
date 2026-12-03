@@ -2,7 +2,13 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkForUpdate, detectInstallChannel, fetchServerUpdate, updateCommandFor } from "./update-check";
+import {
+  checkForUpdate,
+  detectInstallChannel,
+  fetchServerUpdate,
+  runSelfUpdate,
+  updateCommandFor,
+} from "./update-check";
 
 const homes: string[] = [];
 const DAY = 24 * 60 * 60 * 1000;
@@ -294,5 +300,20 @@ describe("detectInstallChannel", () => {
   it("names each channel's update command", () => {
     expect(updateCommandFor("script")).toBe("cortex update");
     expect(updateCommandFor("brew")).toBe("brew upgrade cortex");
+  });
+});
+
+describe("runSelfUpdate", () => {
+  it("points npm installs at their own update command", async () => {
+    const npm = await runSelfUpdate("1.0.0", "npm");
+    expect(npm.success).toBe(false);
+    expect(npm.message).toContain("npm install -g @cortex-ide/cli@latest");
+  });
+
+  it("gives a source checkout the install command instead of a stale 'not configured' note", async () => {
+    const result = await runSelfUpdate("1.0.0", "source");
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("cortex-ide.app/install");
+    expect(result.message).not.toContain("not configured");
   });
 });

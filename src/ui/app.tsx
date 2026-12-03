@@ -84,7 +84,7 @@ import {
 } from "../utils/settings";
 import { buildSkillInjectionPrompt, discoverSkills, resolveSkill } from "../utils/skills";
 import { formatSubagentName } from "../utils/subagent-display";
-import { checkForUpdate, type UpdateNotice } from "../utils/update-check";
+import { checkForUpdate, runSelfUpdate, type UpdateNotice } from "../utils/update-check";
 import { isShuruSandboxSupported } from "../utils/workspace-trust";
 import { buildVerifyPrompt } from "../verify/entrypoint";
 import {
@@ -2869,12 +2869,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           openProjectPicker();
           break;
         case "update":
-          setMessages((p) => [
-            ...p,
-            buildAssistantEntry(
-              "Self-update is not configured yet: Cortex CLI has no release repository (set CORTEX_RELEASES_REPO once it exists).",
-            ),
-          ]);
+          setMessages((p) => [...p, buildAssistantEntry("Checking for a newer Cortex CLI…")]);
+          void runSelfUpdate(startupConfig.version)
+            .then(({ message }) => setMessages((p) => [...p, buildAssistantEntry(message)]))
+            .catch((err: unknown) => {
+              const message = err instanceof Error ? err.message : String(err);
+              setMessages((p) => [...p, buildAssistantEntry(`Update failed: ${message}`)]);
+            });
           break;
       }
     },
@@ -2892,6 +2893,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       openProjectPicker,
       processMessage,
       resetToNewSession,
+      startupConfig.version,
     ],
   );
 
