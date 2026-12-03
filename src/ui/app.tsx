@@ -609,6 +609,11 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null);
   const askResolveRef = useRef<((answer: string) => void) | null>(null);
 
+  // Start MCP servers while the user is still typing the first message.
+  useEffect(() => {
+    agent.warmMcp();
+  }, [agent]);
+
   // ask_user shows its questions in the same panel as plan questions; the
   // tool resolves when the user submits or dismisses the panel.
   useEffect(() => {
