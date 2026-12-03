@@ -1,6 +1,13 @@
 import { useSyncExternalStore } from "react";
 import { largeSpinnerRows } from "../spinner-draw.js";
-import { blendColor, SPINNER_INTERVAL_MS, type SpinnerStyle, spinnerFrame } from "../spinners.js";
+import {
+  blendColor,
+  SPINNER_INTERVAL_MS,
+  type SpinnerFrame,
+  type SpinnerKind,
+  type SpinnerStyle,
+  spinnerFrame,
+} from "../spinners.js";
 import { dark } from "../theme.js";
 
 /** Lowest brightness a compact spinner cell is drawn at, so dim tails stay visible on black. */
@@ -40,12 +47,20 @@ function useSpinnerClock(): number {
 }
 
 /**
+ * The spinner's current frame. `spinnerFrame` hands back the same object while
+ * the drawing is unchanged, and useSyncExternalStore compares snapshots with
+ * Object.is, so a tick that would draw the identical frame costs no render.
+ */
+function useSpinnerFrame(kind: SpinnerKind): SpinnerFrame {
+  return useSyncExternalStore(subscribeSpinnerClock, () => spinnerFrame(kind, spinnerNow));
+}
+
+/**
  * Compact one-line Cortex spinner. Each cell is tinted by its own brightness,
  * so a head glows while its trail fades. Use inside <text>.
  */
 export function CortexSpinner({ kind, color, background = dark.background }: SpinnerStyle & { background?: string }) {
-  const t = useSpinnerClock();
-  const { cells } = spinnerFrame(kind, t);
+  const { cells } = useSpinnerFrame(kind);
   return (
     <>
       {cells.map((c, i) => (

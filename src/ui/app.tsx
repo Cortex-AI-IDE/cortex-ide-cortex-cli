@@ -132,6 +132,7 @@ import { buildSkillPreview, buildSkillRows, formatSkillDetail } from "./skills-r
 import {
   composeSlashMenuItems,
   fitText,
+  formatSlashHelp,
   MCP_MENU_ITEM_PREFIX,
   paletteContentHeight,
   parseProjectCommand,
@@ -140,6 +141,8 @@ import {
   SKILL_MENU_ITEM_PREFIX,
   SLASH_MENU_ITEMS,
   type SlashMenuItem,
+  slashMenuRowLines,
+  slashMenuRows,
 } from "./slash-menu";
 import { spinnerForTool, THINKING_SPINNER } from "./spinners";
 import { buildTelegramPanelRows, describeBridgeStatus, telegramPanelPatch } from "./telegram-panel";
@@ -2737,10 +2740,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         return true;
       }
       if (c === "/help") {
-        setMessages((prev) => [
-          ...prev,
-          buildAssistantEntry(SLASH_MENU_ITEMS.map((i) => `/${i.label} — ${i.description}`).join("\n")),
-        ]);
+        setMessages((prev) => [...prev, buildAssistantEntry(formatSlashHelp())]);
         return true;
       }
       const customSubagentCommand = parseCustomSubagentSlashCommand(cmd, subAgents);
@@ -2865,7 +2865,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             ...p,
             {
               type: "assistant",
-              content: SLASH_MENU_ITEMS.map((i) => `/${i.label} — ${i.description}`).join("\n"),
+              content: formatSlashHelp(),
               timestamp: new Date(),
             },
           ]);
@@ -5753,10 +5753,17 @@ function SlashMenuModal({
   const listRef = useRef<ScrollBoxRenderable>(null);
   useEffect(() => {
     const item = filteredItems[selectedIndex];
-    if (item) listRef.current?.scrollChildIntoView(`slash-${item.id}`);
-  }, [selectedIndex, filteredItems]);
+    if (!item) return;
+    // The first command of a section brings its heading into view too.
+    const previous = filteredItems[selectedIndex - 1];
+    if (!searchQuery && item.group && previous?.group !== item.group) {
+      listRef.current?.scrollChildIntoView(`slash-heading-${item.group}`);
+    }
+    listRef.current?.scrollChildIntoView(`slash-${item.id}`);
+  }, [selectedIndex, filteredItems, searchQuery]);
 
-  const contentHeight = paletteContentHeight(filteredItems.length);
+  const rows = slashMenuRows(filteredItems, searchQuery);
+  const contentHeight = paletteContentHeight(slashMenuRowLines(rows));
   const maxH = Math.floor(height * 0.6);
   const panelHeight = Math.min(contentHeight, maxH);
   const top = bottomAlignedModalTop(height, panelHeight);
@@ -5797,7 +5804,21 @@ function SlashMenuModal({
           <text fg={t.text}>{searchQuery || <span style={{ fg: t.textMuted }}>{"Search..."}</span>}</text>
         </box>
         <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
-          {filteredItems.map((item, idx) => {
+          {rows.map((row) => {
+            if (row.kind === "heading") {
+              return (
+                <box
+                  key={`heading-${row.label}`}
+                  id={`slash-heading-${row.label}`}
+                  marginTop={row.first ? 0 : 1}
+                  paddingLeft={2}
+                  flexShrink={0}
+                >
+                  <text fg={t.textMuted}>{row.label}</text>
+                </box>
+              );
+            }
+            const { item, index: idx } = row;
             const isSelected = idx === selectedIndex;
             // Fit both columns before rendering. An untruncated label used to
             // wrap onto a second line and the description onto four, so rows

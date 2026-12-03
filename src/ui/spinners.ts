@@ -228,6 +228,21 @@ type Drawn = { chars: string; alpha: number } | SpinnerCell[];
 
 const cell = (char: string, alpha: number): SpinnerCell => ({ char, alpha: Math.max(0, Math.min(1, alpha)) });
 
+/**
+ * Last frame handed out per kind, so an unchanged frame keeps its identity.
+ * Frames are shared: treat `cells` as read-only.
+ */
+const frameCache = new Map<SpinnerKind, { cells: SpinnerCell[]; frame: SpinnerFrame }>();
+
+/** Do two frames look identical on screen? */
+function sameCells(a: readonly SpinnerCell[], b: readonly SpinnerCell[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].char !== b[i].char || a[i].alpha !== b[i].alpha) return false;
+  }
+  return true;
+}
+
 /** Eighth blocks, thinnest to full, for rows that fill left to right. */
 const EIGHTHS = ["▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
 
@@ -429,11 +444,21 @@ export function spinnerFrame(kind: SpinnerKind, t: number): SpinnerFrame {
   const width = SPINNER_WIDTH[kind];
   while (cells.length < width) cells.push(cell(" ", 0));
   cells.length = width;
-  return {
+
+  // Most spinners only have a handful of distinct frames, so at 60ms a tick
+  // they would repaint identical output dozens of times a second. Handing back
+  // the previous object when nothing visible changed lets useSyncExternalStore
+  // see the same snapshot and skip the render (and the terminal write).
+  const cached = frameCache.get(kind);
+  if (cached && sameCells(cached.cells, cells)) return cached.frame;
+
+  const frame: SpinnerFrame = {
     cells,
     chars: cells.map((c) => c.char).join(""),
     alpha: cells.reduce((max, c) => Math.max(max, c.alpha), 0),
   };
+  frameCache.set(kind, { cells, frame });
+  return frame;
 }
 
 /** The spinner characters for `kind` at `t` seconds. */
