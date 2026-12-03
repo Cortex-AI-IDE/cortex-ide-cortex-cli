@@ -212,7 +212,7 @@ export function SkillsModal({
             ) : (
               <>
                 <span style={{ fg: t.primary }}>{"space "}</span>
-                <span style={{ fg: t.textMuted }}>{"toggle \u00b7 "}</span>
+                <span style={{ fg: t.textMuted }}>{"on for every message \u00b7 "}</span>
                 <span style={{ fg: t.primary }}>{"\u2303o "}</span>
                 <span style={{ fg: t.textMuted }}>{"edit \u00b7 "}</span>
                 <span style={{ fg: t.primary }}>{"\u2303y "}</span>

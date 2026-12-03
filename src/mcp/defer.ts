@@ -75,7 +75,9 @@ export function mentionedMcpTools(message: string, available: ReadonlySet<string
     if (!server) continue;
     for (const name of available) {
       const parts = name.split("__");
-      if (parts.length === 3 && parts[1]?.toLowerCase() === server) found.add(name);
+      // runtime.ts names tools mcp_<server>__<tool>; mcp__<server>__<tool> is accepted too.
+      const owner = parts[0] === "mcp" ? parts[1] : parts[0]?.replace(/^mcp_/, "");
+      if (owner?.toLowerCase() === server) found.add(name);
     }
   }
   return found;

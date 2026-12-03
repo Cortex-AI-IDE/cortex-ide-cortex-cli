@@ -120,20 +120,20 @@ import {
   PlanView,
 } from "./plan";
 import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } from "./project-picker";
+import { appendTag, buildTaggedPrompt, isTagsOnly, mcpTag, parsePromptTags, skillTag, tagPrefix } from "./prompt-tags";
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
 import { SkillsModal } from "./skills-modal";
 import { openSkillsPicker, toggleSkillsPickerRow } from "./skills-picker";
 import { buildSkillPreview, buildSkillRows, formatSkillDetail } from "./skills-rows";
 import {
-  buildSkillMenuItems,
-  filterSlashMenuItems,
+  composeSlashMenuItems,
   fitText,
+  MCP_MENU_ITEM_PREFIX,
   paletteContentHeight,
   parseProjectCommand,
   parseSkillCommand,
   parseSkillsCommand,
   SKILL_MENU_ITEM_PREFIX,
-  SKILL_MENU_MIN_QUERY,
   SLASH_MENU_ITEMS,
   type SlashMenuItem,
 } from "./slash-menu";
@@ -767,14 +767,17 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   // Desktop's model dropdown: every catalog group, routed to its provider.
   const filteredModels = filterPickerEntries(buildPickerEntries(catalogVersion), modelSearchQuery);
   const filteredModelIds = filteredModels.map((m) => m.model.id);
-  // Skill rows join the menu once the query is long enough to mean something;
-  // dumping 248 rows on a bare "/" would bury every built-in command.
-  const skillSlashItems = useMemo(() => {
-    const query = slashSearchQuery.trim().replace(/^\/+/, "");
-    if (query.length < SKILL_MENU_MIN_QUERY) return [];
-    return buildSkillMenuItems(discoverSkills(agent.getCwd()), query);
-  }, [slashSearchQuery, agent]);
-  const filteredSlashItems = filterSlashMenuItems([...SLASH_MENU_ITEMS, ...skillSlashItems], slashSearchQuery);
+  // Commands, switched-on skills first, other skills once the query means
+  // something, and enabled MCP servers; see composeSlashMenuItems.
+  const filteredSlashItems = useMemo(() => {
+    if (!showSlashMenu) return SLASH_MENU_ITEMS;
+    return composeSlashMenuItems({
+      query: slashSearchQuery,
+      skills: discoverSkills(agent.getCwd()),
+      active: activeSkills,
+      servers: mcpServers,
+    });
+  }, [showSlashMenu, slashSearchQuery, activeSkills, mcpServers, agent]);
   const mcpRows = buildMcpBrowseRows(mcpServers, POPULAR_MCP_CATALOG, mcpSearchQuery);
   const mcpEditorFields = mcpEditorDraft.transport === "stdio" ? MCP_STDIO_FIELDS : MCP_REMOTE_FIELDS;
 
@@ -2720,19 +2723,27 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const handleSlashMenuSelect = useCallback(
     (item: SlashMenuItem) => {
       setShowSlashMenu(false);
+      const typed = inputRef.current?.plainText ?? "";
       inputRef.current?.clear();
 
-      // A skill row injects that skill right away, the same way the desktop app
-      // turns every skill into its own command.
-      if (item.id.startsWith(SKILL_MENU_ITEM_PREFIX)) {
-        const slug = item.id.slice(SKILL_MENU_ITEM_PREFIX.length);
-        const skill = resolveSkill(discoverSkills(agent.getCwd()), slug);
-        if (skill) {
-          processMessage(buildSkillInjectionPrompt(skill));
+      // Skill and MCP rows add a tag to the prompt and send nothing: the user
+      // adds more tags with "/" and types the message (see prompt-tags.ts).
+      const tag = item.id.startsWith(SKILL_MENU_ITEM_PREFIX)
+        ? (() => {
+            const slug = item.id.slice(SKILL_MENU_ITEM_PREFIX.length);
+            const skill = resolveSkill(discoverSkills(agent.getCwd()), slug);
+            return skill ? skillTag(skill.name) : null;
+          })()
+        : item.id.startsWith(MCP_MENU_ITEM_PREFIX)
+          ? mcpTag(item.id.slice(MCP_MENU_ITEM_PREFIX.length))
+          : undefined;
+      if (tag !== undefined) {
+        if (tag) {
+          inputRef.current?.insertText(appendTag(tagPrefix(typed), tag));
         } else {
           setMessages((p) => [
             ...p,
-            buildAssistantEntry(`No skill matches "${slug}" any more. Run /skills to refresh the list.`),
+            buildAssistantEntry(`No skill matches "${item.label}" any more. Run /skills to refresh the list.`),
           ]);
         }
         return;
@@ -3428,7 +3439,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         if (isEscapeKey(key)) {
           setShowSlashMenu(false);
           setSlashSearchQuery("");
+          // Tags typed before the menu opened stay; anything else goes.
+          const tags = tagPrefix(inputRef.current?.plainText ?? "");
           inputRef.current?.clear();
+          if (tags) inputRef.current?.insertText(tags);
           return;
         }
         if (key.name === "up") {
@@ -3749,7 +3763,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
       if (key.sequence === "/" && !isProcessing) {
         const text = inputRef.current?.plainText || "";
-        if (!text.trim()) {
+        if (!text.trim() || (isTagsOnly(text) && /\s$/.test(text))) {
           setShowSlashMenu(true);
           setSlashMenuIndex(0);
           setSlashSearchQuery("");
@@ -4032,14 +4046,32 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       message = message.replace(getFileMentionToken(block), `@${block.path}`);
     }
     if (!message.trim()) return;
+    const tags = parsePromptTags(message);
     // Slash commands run before the key gate so setup (/key, /help, /models)
     // stays usable while no key exists yet.
-    if (handleCommand(message)) return;
+    if (!tags && handleCommand(message)) return;
     if (!hasApiKeyRef.current) {
       openApiKeyModal();
       return;
     }
-    const { enhancedMessage } = processAtMentions(message.trim(), agent.getCwd());
+    let enhancedMessage = processAtMentions(message.trim(), agent.getCwd()).enhancedMessage;
+    if (tags) {
+      const tagged = buildTaggedPrompt({
+        tags: { ...tags, message: processAtMentions(tags.message, agent.getCwd()).enhancedMessage },
+        skills: discoverSkills(agent.getCwd()),
+        activeNames: loadActiveSkillNames(),
+        mcpIds: loadMcpServers()
+          .filter((server) => server.enabled)
+          .map((server) => server.id),
+      });
+      if (!tagged.ok) {
+        // Give the text back so the user only has to add what was missing.
+        inputRef.current?.insertText(message);
+        showFlashNotice(tagged.error);
+        return;
+      }
+      enhancedMessage = tagged.text;
+    }
     if (isProcessingRef.current) {
       queuedMessagesRef.current.push({ text: enhancedMessage, displayText });
       setQueuedMessages(queuedMessagesRef.current.map((msg) => msg.displayText));
@@ -4047,7 +4079,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       return;
     }
     processMessage(enhancedMessage, displayText);
-  }, [agent, clearLiveTurnUi, handleCommand, openApiKeyModal, processMessage, replacePasteBlocks, scrollToBottom]);
+  }, [
+    agent,
+    clearLiveTurnUi,
+    handleCommand,
+    openApiKeyModal,
+    processMessage,
+    replacePasteBlocks,
+    scrollToBottom,
+    showFlashNotice,
+  ]);
 
   const hasMessages = messages.length > 0 || streamContent || isProcessing;
 

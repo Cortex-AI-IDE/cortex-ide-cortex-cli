@@ -177,3 +177,13 @@ describe("formatMcpPromptSection", () => {
     expect(text).not.toContain("mcp_tool_search");
   });
 });
+
+describe("mentionedMcpTools with the CLI's real tool names", () => {
+  // runtime.ts names tools mcp_<server>__<tool>: one underscore after "mcp".
+  const real = new Set(["mcp_github__list_issues", "mcp_github__create_issue", "mcp_context7__query_docs"]);
+
+  it("loads every tool of a server named in the phrase", () => {
+    const found = mentionedMcpTools("Use the github MCP server for this request.", real);
+    expect([...found].sort()).toEqual(["mcp_github__create_issue", "mcp_github__list_issues"]);
+  });
+});
