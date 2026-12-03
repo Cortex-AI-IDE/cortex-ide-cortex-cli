@@ -20,6 +20,7 @@ async function load() {
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-telegram-"));
   vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
 });
 
 afterEach(() => {

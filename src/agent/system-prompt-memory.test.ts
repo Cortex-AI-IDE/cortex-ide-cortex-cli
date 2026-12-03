@@ -5,15 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemoryFilePath, upsertMemoryEntry } from "../memory/project-memory";
 import { closeDatabase } from "../storage/db";
 import { SessionStore } from "../storage/sessions";
+import { pointHomeAt } from "../test/fake-home";
 import { Agent, buildSystemPrompt } from "./agent";
 
-const originalHome = process.env.HOME;
 const originalCwd = process.cwd();
 
 describe("system prompt project memory", () => {
   let tempRoot = "";
   let tempHome = "";
   let tempCwd = "";
+  let restoreHome: () => void = () => {};
 
   beforeEach(() => {
     // os.tmpdir() is required: a temp dir inside the repo would make
@@ -21,7 +22,7 @@ describe("system prompt project memory", () => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-mem-tests-"));
     tempHome = fs.mkdtempSync(path.join(tempRoot, "home-"));
     tempCwd = fs.mkdtempSync(path.join(tempRoot, "cwd-"));
-    process.env.HOME = tempHome;
+    restoreHome = pointHomeAt(tempHome);
     vi.spyOn(os, "homedir").mockReturnValue(tempHome);
     closeDatabase();
     process.chdir(tempCwd);
@@ -31,8 +32,8 @@ describe("system prompt project memory", () => {
     process.chdir(originalCwd);
     closeDatabase();
     vi.restoreAllMocks();
-    process.env.HOME = originalHome;
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    restoreHome();
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it("omits the PROJECT MEMORY section when no memory file exists", () => {
