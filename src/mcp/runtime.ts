@@ -1,10 +1,9 @@
-import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
+import { createMCPClient } from "@ai-sdk/mcp";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { ToolSet } from "ai";
 import type { McpServerConfig } from "../utils/settings";
-import { validateMcpServerConfig } from "./validate";
 
-function mcpToolPrefix(server: McpServerConfig): string {
+export function mcpToolPrefix(server: McpServerConfig): string {
   return `mcp_${server.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 }
 
@@ -26,55 +25,15 @@ function toTransport(server: McpServerConfig) {
   } as const;
 }
 
-export interface McpToolBundle {
-  tools: ToolSet;
-  errors: string[];
+/** Open one MCP connection; McpPool keeps it for the session. */
+export async function connectMcpServer(server: McpServerConfig): Promise<{
+  tools(): Promise<ToolSet>;
   close(): Promise<void>;
-}
-
-export async function buildMcpToolSet(servers: McpServerConfig[]): Promise<McpToolBundle> {
-  const tools: ToolSet = {};
-  const errors: string[] = [];
-  const clients: MCPClient[] = [];
-
-  for (const server of servers) {
-    if (!server.enabled) continue;
-
-    const validation = validateMcpServerConfig(server);
-    if (!validation.ok) {
-      errors.push(`${server.label}: ${validation.error}`);
-      continue;
-    }
-
-    try {
-      const client = await createMCPClient({
-        transport: toTransport(server),
-        name: `cortex-cli-${server.id}`,
-        version: "1.0.0",
-      });
-      clients.push(client);
-
-      const mcpTools = await client.tools();
-      const prefix = mcpToolPrefix(server);
-
-      for (const [name, tool] of Object.entries(mcpTools)) {
-        const prefixedName = `${prefix}__${name}`;
-        tools[prefixedName] = {
-          ...tool,
-          description: `[MCP ${server.label}] ${tool.description ?? name}`,
-        };
-      }
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      errors.push(`${server.label}: ${message}`);
-    }
-  }
-
-  return {
-    tools,
-    errors,
-    async close() {
-      await Promise.all(clients.map((client) => client.close().catch(() => {})));
-    },
-  };
+}> {
+  const client = await createMCPClient({
+    transport: toTransport(server),
+    name: `cortex-cli-${server.id}`,
+    version: "1.0.0",
+  });
+  return { tools: () => client.tools() as Promise<ToolSet>, close: () => client.close() };
 }

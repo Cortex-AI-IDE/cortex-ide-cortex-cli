@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Performance
+- MCP servers stay connected for the session instead of being started before and closed after every message, and they start in parallel as soon as the CLI opens. With one server that takes 1.5 s to start, each message used to wait 1.5 s before the model was called; now the first waits 0.06 s and later ones 0.02 s. A server reconnects when its settings change or a call through it fails, and all are closed on exit.
 - Tool output is capped: every tool result is cut to 2,000 lines or 50 KB, with the full text saved under `~/.cortex/cli/tool-output/` (kept 7 days) and its path in the result; `read_file` returns one page and says which `start_line` continues. A 120 KB file read used to add 128 KB to every later request.
 - Reading an unchanged file again returns a one-line note instead of the whole file, including after resuming a session.
 - Old, re-fetchable tool results (reads, shell, search, web, MCP) are cleared once more than ~40k tokens of newer output exist and clearing frees at least 20k; the newest result always stays.

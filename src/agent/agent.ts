@@ -43,7 +43,7 @@ import { toolSetToBatchTools } from "../llm/tool-schemas";
 import { createTools } from "../llm/tools";
 import { shutdownWorkspaceLspManager } from "../lsp/runtime";
 import { formatMcpPromptSection, planMcpTools, searchMcpTools } from "../mcp/defer";
-import { buildMcpToolSet } from "../mcp/runtime";
+import { McpPool } from "../mcp/pool";
 import { readProjectMemory, updateConversationSummary, upsertMemoryEntry } from "../memory/project-memory";
 import { modelSupportsVision } from "../providers/catalog";
 import type { ProviderId } from "../providers/registry";
@@ -693,6 +693,8 @@ export class Agent {
   private loadedMcpTools = new Set<string>();
   /** Repeat reads of unchanged files; cleared whenever old tool results leave the history. */
   private readTracker = new ReadTracker();
+  /** MCP connections kept for the session, shared with sub-agents; closed in cleanup(). */
+  private readonly mcpPool = new McpPool();
   /**
    * MEMORY.md as it was when the session started. The recap appends to it
    * after every turn, and reading it fresh changed the system prompt each turn,
@@ -1079,7 +1081,11 @@ export class Agent {
    */
   async cleanup(options: { recapTimeoutMs?: number } = {}): Promise<void> {
     await this.waitForPendingRecap(options.recapTimeoutMs);
-    await Promise.allSettled([this.bash.cleanup(), shutdownWorkspaceLspManager(this.bash.getCwd())]);
+    await Promise.allSettled([
+      this.bash.cleanup(),
+      shutdownWorkspaceLspManager(this.bash.getCwd()),
+      this.mcpPool.closeAll(),
+    ]);
   }
 
   respondToToolApproval(approvalId: string, approved: boolean): void {
@@ -1919,6 +1925,15 @@ export class Agent {
   }
 
   /**
+   * Connect the configured MCP servers in the background, so the first message
+   * does not wait for them to start. Errors are reported on the first turn.
+   */
+  warmMcp(): void {
+    if (this.mode !== "agent") return;
+    void this.mcpPool.toolSet(loadMcpServers()).catch(() => {});
+  }
+
+  /**
    * MCP tools for this step, with deferral above the context budget.
    *
    * Below budget every tool is sent with its parameters, as before. Above it
@@ -1934,7 +1949,9 @@ export class Agent {
     deferred: boolean;
     names: string[];
   }> {
-    const bundle = await buildMcpToolSet(loadMcpServers());
+    // Connections stay open for the session (McpPool); only new or changed
+    // servers are started, all at once, so a turn no longer waits on them.
+    const bundle = await this.mcpPool.toolSet(loadMcpServers());
     const plan = planMcpTools({
       tools: bundle.tools,
       contextWindow,
@@ -1949,7 +1966,7 @@ export class Agent {
       return {
         tools: capToolOutputs(plan.tools),
         errors: bundle.errors,
-        close: bundle.close,
+        close: async () => {},
         deferred: false,
         names: plan.names,
       };
@@ -1986,7 +2003,7 @@ export class Agent {
     return {
       tools: capToolOutputs({ ...plan.tools, mcp_tool_search: searchTool }),
       errors: bundle.errors,
-      close: bundle.close,
+      close: async () => {},
       deferred: true,
       names: plan.names,
     };
