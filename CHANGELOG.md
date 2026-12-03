@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Attached images on Windows were silently ignored. The prompt scanner only recognized `file://`, `http(s)://` and paths starting with `/`, so `C:\Users\me\shot.png` - and any UNC path - never matched and the message went out as plain text.
+- Two test files derived their temp root from a fixed path and deleted it in `afterEach`, so two suites running at once deleted each other's directories and databases mid-test (`disk I/O error`, `ENOENT: mkdir /tmp/cortex-workspace-tests`). Each test now gets a unique root.
 - The eleven Windows test failures behind that gate: `os.homedir()` reads `USERPROFILE` on Windows, so tests that pointed only `HOME` at a temp directory wrote to the runner's real home; glob results were compared against POSIX separators; a `0600` file-mode assertion and a `chmod`-based "unwritable home" are POSIX-only ideas; and a temp directory was deleted before Windows released its handle.
 - `node dist/index.js` used to die with `ERR_IMPORT_ATTRIBUTE_MISSING` / `ERR_UNKNOWN_BUILTIN_MODULE` before printing anything useful. The entry point is now a thin runtime check that explains Cortex needs Bun, prints every install path and exits 1; the CLI moved to `src/cli.ts` and is imported only once the check passes. README, `AGENTS.md` and `WINDOWS.md` no longer suggest running the built CLI with Node.
 

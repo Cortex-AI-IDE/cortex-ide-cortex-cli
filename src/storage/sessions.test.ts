@@ -2,21 +2,28 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pointHomeAt } from "../test/fake-home";
 import { closeDatabase } from "./db";
 import { SessionStore } from "./sessions";
 
-const originalHome = process.env.HOME;
-
 describe("SessionStore recap persistence", () => {
-  const tempRoot = path.join(process.cwd(), ".tmp-session-tests");
+  let tempRoot = "";
   let tempHome = "";
   let tempCwd = "";
+  let restoreHome: () => void = () => {};
 
   beforeEach(() => {
-    fs.mkdirSync(tempRoot, { recursive: true });
-    tempHome = fs.mkdtempSync(path.join(tempRoot, "cortex-session-home-"));
-    tempCwd = fs.mkdtempSync(path.join(tempRoot, "cortex-session-cwd-"));
-    process.env.HOME = tempHome;
+    // The root used to be a fixed path under process.cwd(), and afterEach removed
+    // it outright. Two suites running at once therefore shared that parent, and
+    // whichever finished a test first deleted the other's database mid-test -
+    // four of four concurrent runs failed with "disk I/O error". A unique root
+    // per test has nothing to collide with.
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-session-tests-"));
+    tempHome = fs.mkdtempSync(path.join(tempRoot, "home-"));
+    tempCwd = fs.mkdtempSync(path.join(tempRoot, "cwd-"));
+    // HOME alone is not enough: os.homedir() reads USERPROFILE on Windows, and
+    // the database path is derived from it.
+    restoreHome = pointHomeAt(tempHome);
     vi.spyOn(os, "homedir").mockReturnValue(tempHome);
     closeDatabase();
   });
@@ -24,10 +31,8 @@ describe("SessionStore recap persistence", () => {
   afterEach(() => {
     closeDatabase();
     vi.restoreAllMocks();
-    process.env.HOME = originalHome;
-    fs.rmSync(tempHome, { recursive: true, force: true });
-    fs.rmSync(tempCwd, { recursive: true, force: true });
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    restoreHome();
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it("stores and reloads the latest recap metadata with the session", () => {
