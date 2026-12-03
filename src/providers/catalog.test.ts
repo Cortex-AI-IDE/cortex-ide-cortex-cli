@@ -49,6 +49,7 @@ async function importWithHome(home: string) {
   // os.homedir() reads HOME on Linux; setting it too keeps the real
   // ~/.cortex out even if the module mock is not applied.
   vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
   vi.resetModules();
   vi.doMock("os", async () => {
     const actual = await vi.importActual<typeof import("os")>("os");
@@ -208,6 +209,7 @@ describe("model selection per provider", () => {
     // home so the repo's own .cortex/cli/settings.json cannot leak in.
     vi.spyOn(process, "cwd").mockReturnValue(home);
     vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
     vi.resetModules();
     vi.doMock("os", async () => {
       const actual = await vi.importActual<typeof import("os")>("os");

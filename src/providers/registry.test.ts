@@ -87,6 +87,7 @@ describe("provider-aware settings", () => {
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-registry-home-"));
     vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
     vi.resetModules();
     vi.doMock("os", async () => {
       const actual = await vi.importActual<typeof import("os")>("os");
