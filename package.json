@@ -1,7 +1,7 @@
 {
   "name": "cortex-cli",
   "version": "1.1.18",
-  "description": "Cortex CLI — a BYOK open-source AI coding agent with multi-provider support (OpenAI, Anthropic, OpenRouter, DeepSeek, Qwen, MiMo, xAI), built with Bun and OpenTUI.",
+  "description": "Cortex CLI \u2014 a BYOK open-source AI coding agent with multi-provider support (OpenAI, Anthropic, OpenRouter, DeepSeek, Qwen, MiMo, xAI), built with Bun and OpenTUI.",
   "type": "module",
   "main": "dist/index.js",
   "exports": {
@@ -22,6 +22,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bunx vitest run",
     "test:watch": "bunx vitest",
+    "test:coverage": "bunx vitest run --coverage",
     "lint": "biome check src/",
     "format": "biome format src/",
     "format:fix": "biome format --write src/",
@@ -76,13 +77,14 @@
     "@types/npmcli__arborist": "^6.3.3",
     "@types/react": "^19.2.14",
     "@types/semver": "^7.7.1",
+    "@vitest/coverage-v8": "^4.1.0",
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "bun": ">=1.2.0"
   },
   "preferGlobal": true
 }

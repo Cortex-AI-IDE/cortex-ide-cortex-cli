@@ -37,6 +37,7 @@ import {
   resolveModelRuntime,
 } from "../llm/client";
 import { DEFAULT_MODEL, getModelInfo, normalizeModelId } from "../llm/models";
+import { canRetryTurn, delay as retryDelay, retryDelayMs, retryNotice, STREAM_MAX_RETRIES } from "../llm/retry";
 import { toolSetToBatchTools } from "../llm/tool-schemas";
 import { createTools } from "../llm/tools";
 import { shutdownWorkspaceLspManager } from "../lsp/runtime";
@@ -1595,7 +1596,9 @@ export class Agent {
         messages: childMessages,
         tools: childRuntime.modelInfo?.supportsClientTools === false ? {} : childTools,
         stopWhen: stepCountIs(Math.min(this.maxToolRounds, isExplore ? 60 : 120)),
-        maxRetries: 0,
+        // Per-request retries inside the SDK: a transient 429/5xx is retried
+        // before any step output exists, so nothing is replayed.
+        maxRetries: STREAM_MAX_RETRIES,
         abortSignal: signal,
         temperature: isExplore ? 0.2 : 0.5,
         ...(childRuntime.modelInfo?.supportsMaxOutputTokens === false
@@ -2251,6 +2254,10 @@ export class Agent {
     const modelInfo = runtime.modelInfo;
     this.planContext = null;
     let attemptedOverflowRecovery = false;
+    // Whole-turn retries. Only spent while nothing has been shown to the user
+    // and no step has finished, so a retry can never duplicate output or a tool
+    // side effect (see the guards on each retry site).
+    let turnRetries = 0;
 
     if (this.batchApi) {
       try {
@@ -2282,6 +2289,7 @@ export class Agent {
         let stepNumber = -1;
         let finishedSteps = 0;
         let overflowInStream = false;
+        let retryInStream = false;
         const activeToolCalls: ToolCall[] = [];
 
         try {
@@ -2328,7 +2336,9 @@ export class Agent {
             messages: this.messages,
             tools,
             stopWhen: stepCountIs(this.maxToolRounds),
-            maxRetries: 0,
+            // Per-request retries inside the SDK; the whole-turn retry below
+            // covers errors that only surface once the stream is open.
+            maxRetries: STREAM_MAX_RETRIES,
             abortSignal: signal,
             temperature: 0.7,
             ...(runtime.modelInfo?.supportsMaxOutputTokens === false ? {} : { maxOutputTokens: this.maxTokens }),
@@ -2456,6 +2466,27 @@ export class Agent {
                   overflowInStream = true;
                   break;
                 }
+                // Nothing has reached the user and no tool has run, so replaying
+                // the turn is safe. Anything later is surfaced instead.
+                if (
+                  canRetryTurn(
+                    {
+                      aborted: signal.aborted,
+                      finishedSteps,
+                      toolCalls: activeToolCalls.length,
+                      assistantText,
+                      attempts: turnRetries,
+                    },
+                    part.error,
+                  )
+                ) {
+                  const waitMs = retryDelayMs(turnRetries, part.error);
+                  turnRetries++;
+                  yield { type: "content", content: retryNotice(turnRetries, waitMs) };
+                  await retryDelay(waitMs, signal);
+                  retryInStream = true;
+                  break;
+                }
                 const authError = isAuthenticationError(part.error);
                 const friendly = humanizeApiError(part.error);
                 notifyObserver(observer?.onError, {
@@ -2482,6 +2513,10 @@ export class Agent {
             return;
           }
 
+          if (retryInStream) {
+            continue;
+          }
+
           if (overflowInStream) {
             attemptedOverflowRecovery = true;
             yield { type: "content", content: "Context window full, compacting the conversation and retrying…\n\n" };
@@ -2503,6 +2538,24 @@ export class Agent {
               isContextLimitError(responseError)
             ) {
               attemptedOverflowRecovery = true;
+              continue;
+            }
+            if (
+              canRetryTurn(
+                {
+                  aborted: signal.aborted,
+                  finishedSteps,
+                  toolCalls: activeToolCalls.length,
+                  assistantText,
+                  attempts: turnRetries,
+                },
+                responseError,
+              )
+            ) {
+              const waitMs = retryDelayMs(turnRetries, responseError);
+              turnRetries++;
+              yield { type: "content", content: retryNotice(turnRetries, waitMs) };
+              await retryDelay(waitMs, signal);
               continue;
             }
           }
@@ -2535,8 +2588,34 @@ export class Agent {
             return;
           }
 
+          // The stream already decided to retry this failure (notice shown,
+          // backoff done, counter spent) and the SDK then rethrew the same
+          // error. Start the fresh attempt instead of retrying it twice.
+          if (retryInStream) {
+            continue;
+          }
+
           if (!attemptedOverflowRecovery && !assistantText.trim() && modelInfo && isContextLimitError(err)) {
             attemptedOverflowRecovery = true;
+            continue;
+          }
+
+          if (
+            canRetryTurn(
+              {
+                aborted: signal.aborted,
+                finishedSteps,
+                toolCalls: activeToolCalls.length,
+                assistantText,
+                attempts: turnRetries,
+              },
+              err,
+            )
+          ) {
+            const waitMs = retryDelayMs(turnRetries, err);
+            turnRetries++;
+            yield { type: "content", content: retryNotice(turnRetries, waitMs) };
+            await retryDelay(waitMs, signal);
             continue;
           }
 

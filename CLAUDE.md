@@ -8,7 +8,7 @@ Cortex CLI (`cortex-cli`): a BYOK terminal AI coding agent with multi-provider s
 | --- | --- |
 | Run from source | `bun run dev` |
 | Typecheck | `bun run typecheck` |
-| Tests | `bun run test` (vitest under Node; `bun:sqlite` aliased to `src/test/shims/bun-sqlite.ts`) |
+| Tests | `bun run test` (vitest under Node; `bun:sqlite` aliased to `src/test/shims/bun-sqlite.ts`); `bun run test:coverage` adds the coverage floor from `vitest.config.ts` |
 | Lint / format | `bun run lint`, `bun run format` (Biome) |
 | Build | `bun run build` (tsc → `dist/`), `bun run build:binary` (standalone) |
 

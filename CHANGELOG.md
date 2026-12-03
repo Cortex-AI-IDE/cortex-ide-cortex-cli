@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Transient provider failures no longer throw away a turn. Every request now gets two SDK-level retries (408/429/5xx, overloaded, dropped connections), and a turn that failed before showing any text, calling any tool, or finishing a step is replayed up to twice, using the provider's `retry-after` when it sends one. Auth, validation and context-window errors still surface immediately, and a retry can never duplicate streamed text or a tool side effect.
+- `bun run test:coverage`: the suite with v8 coverage and a floor (statements 59 / branches 49 / functions 63 / lines 60). CI runs it in place of the plain test step, so coverage cannot slide backwards unnoticed.
+
+### Changed
+- `package.json` declares `engines.bun >= 1.2.0` instead of a `node` engine this CLI has never supported.
+
+### Fixed
+- `node dist/index.js` used to die with `ERR_IMPORT_ATTRIBUTE_MISSING` / `ERR_UNKNOWN_BUILTIN_MODULE` before printing anything useful. The entry point is now a thin runtime check that explains Cortex needs Bun, prints every install path and exits 1; the CLI moved to `src/cli.ts` and is imported only once the check passes. README, `AGENTS.md` and `WINDOWS.md` no longer suggest running the built CLI with Node.
+
 ## [1.1.18] - 2026-12-03
 
 Ships everything listed under 1.1.17. That release never published: its macOS Intel build hung in `bun install` and held the release.

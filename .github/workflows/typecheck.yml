@@ -31,9 +31,11 @@ jobs:
       run: bun run typecheck
 
     # Runs before the binary build so a failing test stops the job in seconds
-    # instead of after a full compile.
-    - name: Test
-      run: bun run test
+    # instead of after a full compile. Coverage runs with the tests so the
+    # thresholds in vitest.config.ts gate the pipeline: a change that drops
+    # coverage fails here instead of eroding it by accident.
+    - name: Test with coverage
+      run: bun run test:coverage
 
     - name: Build standalone binary
       run: bun run build:binary

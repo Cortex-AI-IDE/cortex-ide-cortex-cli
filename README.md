@@ -28,7 +28,7 @@ irm https://cortex-ide.app/install.ps1 | iex
 ```
 
 ```bash
-# Any OS with Node or Bun
+# Any OS (Bun must be on PATH: https://bun.sh)
 npm install -g @cortex-ide/cli
 bun install -g @cortex-ide/cli
 ```
@@ -57,7 +57,7 @@ bun install
 bun run build
 ```
 
-Run the built CLI with `node dist/index.js`, or during development:
+Run the built CLI with `bun dist/index.js` (`node dist/index.js` prints how to install Bun instead of a module error), or during development:
 
 ```bash
 bun run src/index.ts --help
