@@ -7,6 +7,7 @@ import { closeDatabase } from "./db";
 import { SessionStore } from "./sessions";
 
 describe("SessionStore recap persistence", () => {
+  const originalDbPath = process.env.CORTEX_DB_PATH;
   let tempRoot = "";
   let tempHome = "";
   let tempCwd = "";
@@ -25,12 +26,17 @@ describe("SessionStore recap persistence", () => {
     // the database path is derived from it.
     restoreHome = pointHomeAt(tempHome);
     vi.spyOn(os, "homedir").mockReturnValue(tempHome);
+    // Its own file, not the one the setup file handed out: these tests assert on
+    // what is stored, so leftover rows from a sibling test would be a false pass.
+    process.env.CORTEX_DB_PATH = path.join(tempHome, "cortex.db");
     closeDatabase();
   });
 
   afterEach(() => {
     closeDatabase();
     vi.restoreAllMocks();
+    if (originalDbPath === undefined) delete process.env.CORTEX_DB_PATH;
+    else process.env.CORTEX_DB_PATH = originalDbPath;
     restoreHome();
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });

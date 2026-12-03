@@ -13,6 +13,9 @@ export default defineConfig({
     ],
   },
   test: {
+    // Points CORTEX_DB_PATH at a throwaway database so no test can open the
+    // developer's real ~/.cortex/cli/cortex.db. See the file for why.
+    setupFiles: ["./src/test/setup.ts"],
     // `skills/bundled/**` is vendored third-party skill content. Some skills ship
     // their own `*.test.cjs` helpers written for `node:test`, which vitest cannot
     // load; they belong to the skill, not to this suite.

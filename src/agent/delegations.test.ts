@@ -4,6 +4,28 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pointHomeAt } from "../test/fake-home";
 
+/**
+ * Hoisted on purpose. This file used `vi.doMock("child_process", ...)` inside a
+ * per-test import helper, and roughly one run in three the mock did not apply:
+ * the real `spawn` ran, `start()` still reported success because a real child
+ * does get a pid, and the assertion failed with "Number of calls: 0". A hoisted
+ * `vi.mock` is registered before any import in the file, so `delegations.ts`
+ * cannot bind the real one. The pid is per-test state on the mock.
+ */
+const spawnMock = vi.hoisted(() => {
+  const fn = vi.fn((_file: string, _args: string[], _options: Record<string, unknown>) => ({
+    pid: fn.nextPid,
+    unref: vi.fn(),
+  })) as unknown as ReturnType<typeof vi.fn> & { nextPid: number };
+  fn.nextPid = 0;
+  return fn;
+});
+
+vi.mock("child_process", async () => {
+  const actual = await vi.importActual<typeof import("child_process")>("child_process");
+  return { ...actual, spawn: spawnMock };
+});
+
 const tempDirs: string[] = [];
 let restoreHome: (() => void) | null = null;
 
@@ -23,24 +45,16 @@ function readStoredDelegationRecord(home: string): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(path.join(projectDir, files[0] as string), "utf8")) as Record<string, unknown>;
 }
 
-async function importDelegationsModule(options: { home?: string; spawnMock?: ReturnType<typeof vi.fn> } = {}) {
+async function importDelegationsModule(options: { home?: string; pid?: number } = {}) {
   vi.resetModules();
-  vi.doUnmock("child_process");
 
   if (options.home) {
     restoreHome?.();
     restoreHome = pointHomeAt(options.home);
   }
 
-  if (options.spawnMock) {
-    vi.doMock("child_process", async () => {
-      const actual = await vi.importActual<typeof import("child_process")>("child_process");
-      return {
-        ...actual,
-        spawn: options.spawnMock,
-      };
-    });
-  }
+  spawnMock.mockClear();
+  spawnMock.nextPid = options.pid ?? 0;
 
   return import("./delegations");
 }
@@ -62,18 +76,13 @@ afterEach(() => {
   }
   vi.restoreAllMocks();
   vi.resetModules();
-  vi.doUnmock("child_process");
 });
 
 describe("DelegationManager sandbox propagation", () => {
   it("persists sandbox mode in background delegation records", async () => {
     const home = makeTempDir("cortex-delegation-home-");
     const cwd = makeTempDir("cortex-delegation-cwd-");
-    const spawnMock = vi.fn(() => ({
-      pid: 2468,
-      unref: vi.fn(),
-    }));
-    const mod = await importDelegationsModule({ home, spawnMock });
+    const mod = await importDelegationsModule({ home, pid: 2468 });
     const manager = new mod.DelegationManager(() => cwd);
 
     const result = await manager.start(
@@ -109,11 +118,7 @@ describe("DelegationManager sandbox propagation", () => {
   it("persists sandbox settings in background delegation records", async () => {
     const home = makeTempDir("cortex-delegation-home-");
     const cwd = makeTempDir("cortex-delegation-cwd-");
-    const spawnMock = vi.fn(() => ({
-      pid: 3579,
-      unref: vi.fn(),
-    }));
-    const mod = await importDelegationsModule({ home, spawnMock });
+    const mod = await importDelegationsModule({ home, pid: 3579 });
     const manager = new mod.DelegationManager(() => cwd);
 
     const sandboxSettings = {
