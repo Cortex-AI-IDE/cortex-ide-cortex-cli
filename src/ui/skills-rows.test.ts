@@ -3,7 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { DiscoveredSkill } from "../utils/skills";
-import { buildSkillPreview, buildSkillRows, firstActiveIndex, formatSkillDetail, skillRowMarker } from "./skills-rows";
+import {
+  buildSkillPreview,
+  buildSkillRows,
+  firstActiveIndex,
+  formatSkillDetail,
+  previewLineEntries,
+  skillRowMarker,
+} from "./skills-rows";
 
 function skill(
   name: string,
@@ -193,5 +200,20 @@ describe("firstActiveIndex", () => {
   it("picks the earliest active row when several are on", () => {
     const rows = buildSkillRows(skills, "", ["design-taste-frontend", "zzz-last"]);
     expect(rows[firstActiveIndex(rows)].name).toBe("design-taste-frontend");
+  });
+});
+
+describe("previewLineEntries", () => {
+  it("keeps repeated lines distinct without relying on the array index", () => {
+    const entries = previewLineEntries(["# Heading", "", "}", "", "}"]);
+    expect(entries.map((e) => e.line)).toEqual(["# Heading", "", "}", "", "}"]);
+    expect(new Set(entries.map((e) => e.key)).size).toBe(5);
+  });
+
+  it("gives identical lines different keys and keeps the text intact", () => {
+    const [first, second] = previewLineEntries(["same", "same"]);
+    expect(first.key).not.toBe(second.key);
+    expect(first.line).toBe("same");
+    expect(second.line).toBe("same");
   });
 });

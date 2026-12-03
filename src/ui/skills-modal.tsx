@@ -1,6 +1,6 @@
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useEffect, useRef } from "react";
-import { type SkillPreview, type SkillRow, skillRowMarker } from "./skills-rows";
+import { previewLineEntries, type SkillPreview, type SkillRow, skillRowMarker } from "./skills-rows";
 import type { Theme } from "./theme";
 
 function centeredModalTop(height: number, panelHeight: number): number {
@@ -178,11 +178,8 @@ export function SkillsModal({
                 <box flexGrow={1} minHeight={0} paddingTop={1} flexDirection="column">
                   {preview ? (
                     <>
-                      {preview.lines.map((line, idx) => (
-                        <text
-                          key={`preview-${idx}-${line.slice(0, 8)}`}
-                          fg={line.trim().startsWith("#") ? t.text : t.textMuted}
-                        >
+                      {previewLineEntries(preview.lines).map(({ key, line }) => (
+                        <text key={key} fg={line.trim().startsWith("#") ? t.text : t.textMuted}>
                           {shorten(line, detailInner) || " "}
                         </text>
                       ))}

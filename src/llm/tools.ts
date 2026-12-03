@@ -440,7 +440,7 @@ export function createTools(
     delete tools.generate_video;
   }
 
-  if (isLspToolEnabled(cwd())) {
+  if (isLspToolEnabled()) {
     tools.lsp = tool({
       description:
         "Experimental Language Server Protocol access for semantic code intelligence. Use for go-to-definition, references, hover, symbols, implementations, and call hierarchy when a matching LSP server is available.",
