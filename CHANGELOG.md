@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The skills catalogue is now a router rather than a dump. It lists only inactive skills, describes at most 30 of them ranked against the user's request, and keeps the rest reachable as bare names. Measured on the 248 bundled skills, the block went from 106.3 KB (about 27k tokens) per request to 11.7 KB (about 3k), an 89% reduction, and to 5.2 KB when there is nothing to rank against.
 - `/skills` still lists every skill with its scope and path. The router only affects what the model is given automatically.
-- Choosing a skill or an MCP server in the "/" menu now adds a tag to the prompt (`/skill:tdd`, `/mcp:github`) instead of sending the skill on its own. Type "/" again to add more tags, then your message; Enter sends them together, for that message only. Tags with no message are not sent. Skills switched on in `/skills` (every message) are listed first in the "/" menu, marked "on", and are not sent twice when tagged.
+- Choosing a skill or an MCP server in the "/" menu now adds a tag to the prompt (`/skill:tdd`, `/mcp:github`) instead of sending the skill on its own. Type "/" again to add more tags, then your message; Enter sends them together, for that message only. Tags with no message are not sent. The "/" menu offers only skills switched on in `/skills`: a bare "/" shows just the commands, `/ski…` lists every switched-on skill, and a name search finds switched-on ones. A switched-on skill already goes with every message, so tagging it does not send it twice.
 
 ### Fixed
 - Asking for an MCP server by name ("use the github mcp server") now loads its tools. The matcher expected `mcp__<server>__<tool>`, but the CLI names them `mcp_<server>__<tool>`.

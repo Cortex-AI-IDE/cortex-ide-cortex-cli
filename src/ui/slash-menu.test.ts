@@ -104,64 +104,38 @@ describe("composeSlashMenuItems", () => {
     { id: "github", label: "GitHub", enabled: true },
     { id: "linear", label: "Linear", enabled: false },
   ];
-  const compose = (query: string, active: string[] = ["design-taste-frontend"]) =>
+  const compose = (query: string, active: string[] = ["design-taste-frontend", "tdd"]) =>
     composeSlashMenuItems({ query, skills, active, servers });
+  const skillIds = (query: string, active?: string[]) =>
+    compose(query, active)
+      .map((i) => i.id)
+      .filter((id) => id.startsWith(SKILL_MENU_ITEM_PREFIX));
 
-  it("shows the switched-on skills above the commands on a bare slash", () => {
-    const items = compose("");
-    expect(items[0]?.id).toBe(`${SKILL_MENU_ITEM_PREFIX}design-taste-frontend`);
-    expect(items[0]?.description.startsWith("on · ")).toBe(true);
-    expect(items[1]?.id).toBe(SLASH_MENU_ITEMS[0]?.id);
-    expect(items.filter((i) => i.id.startsWith(SKILL_MENU_ITEM_PREFIX))).toHaveLength(1);
+  it("shows only the commands on a bare slash, however many skills are on", () => {
+    expect(compose("").map((i) => i.id)).toEqual(SLASH_MENU_ITEMS.map((i) => i.id));
   });
 
-  it("shows only the commands on a bare slash when no skill is on", () => {
-    expect(compose("", []).map((i) => i.id)).toEqual(SLASH_MENU_ITEMS.map((i) => i.id));
-  });
-
-  it("lists switched-on skills first when searching for skills, even if their name does not match", () => {
+  it("lists every switched-on skill, and only those, when searching for skills", () => {
     const ids = compose("ski").map((i) => i.id);
     expect(ids[0]).toBe("skills");
-    const skillIds = ids.filter((id) => id.startsWith(SKILL_MENU_ITEM_PREFIX));
-    expect(skillIds[0]).toBe(`${SKILL_MENU_ITEM_PREFIX}design-taste-frontend`);
-    expect(skillIds).toContain(`${SKILL_MENU_ITEM_PREFIX}skill-creator`);
-    expect(skillIds).not.toContain(`${SKILL_MENU_ITEM_PREFIX}tdd`);
+    expect(skillIds("ski")).toEqual([`${SKILL_MENU_ITEM_PREFIX}design-taste-frontend`, `${SKILL_MENU_ITEM_PREFIX}tdd`]);
   });
 
-  it("puts a switched-on match before other matches", () => {
-    const skillIds = composeSlashMenuItems({
-      query: "a",
-      skills,
-      active: ["css-alpha-masking"],
-      servers,
-    })
-      .map((i) => i.id)
-      .filter((id) => id.startsWith(SKILL_MENU_ITEM_PREFIX));
-    // A one-letter query lists only switched-on skills.
-    expect(skillIds).toEqual([`${SKILL_MENU_ITEM_PREFIX}css-alpha-masking`]);
-    const longer = composeSlashMenuItems({ query: "ma", skills, active: ["css-alpha-masking"], servers })
-      .map((i) => i.id)
-      .filter((id) => id.startsWith(SKILL_MENU_ITEM_PREFIX));
-    expect(longer[0]).toBe(`${SKILL_MENU_ITEM_PREFIX}css-alpha-masking`);
+  it("never offers a skill that is not switched on, even when its name matches", () => {
+    expect(skillIds("skill-creator")).toEqual([]);
+    expect(skillIds("css")).toEqual([]);
+    expect(skillIds("ski", [])).toEqual([]);
   });
 
-  it("offers enabled MCP servers as tags, never disabled ones", () => {
+  it("finds a switched-on skill by its own name", () => {
+    expect(skillIds("design")).toEqual([`${SKILL_MENU_ITEM_PREFIX}design-taste-frontend`]);
+  });
+
+  it("offers enabled MCP servers as tags, never disabled ones, and never on a bare slash", () => {
     const ids = compose("mcp").map((i) => i.id);
     expect(ids[0]).toBe("mcp");
     expect(ids).toContain(`${MCP_MENU_ITEM_PREFIX}github`);
     expect(ids).not.toContain(`${MCP_MENU_ITEM_PREFIX}linear`);
     expect(compose("git").map((i) => i.id)).toContain(`${MCP_MENU_ITEM_PREFIX}github`);
-  });
-
-  it("puts a matching MCP server above matching skills", () => {
-    const ids = composeSlashMenuItems({
-      query: "git",
-      skills: [...skills, { name: "git-guardrails", description: "Block risky git" }],
-      active: [],
-      servers,
-    }).map((i) => i.id);
-    expect(ids.indexOf(`${MCP_MENU_ITEM_PREFIX}github`)).toBeLessThan(
-      ids.indexOf(`${SKILL_MENU_ITEM_PREFIX}git-guardrails`),
-    );
   });
 });
