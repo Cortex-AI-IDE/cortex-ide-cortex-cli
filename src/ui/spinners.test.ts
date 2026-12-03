@@ -73,6 +73,41 @@ describe("compact spinners", () => {
     const frame = spinnerFrame("dots", 0.5);
     expect(frame.chars.length).toBe(3);
   });
+
+  // The clock ticks every 60ms, but most spinners only have a handful of
+  // distinct frames, so most ticks would repaint identical output. Returning
+  // the same object for an unchanged frame lets React's useSyncExternalStore
+  // bail out of the re-render instead of redrawing the terminal.
+  describe("frame identity", () => {
+    it("reuses the same object while the visible frame is unchanged", () => {
+      const first = spinnerFrame("dots", 0);
+      // 0.06s later dots is still on the same of its three frames.
+      expect(spinnerFrame("dots", 0.06)).toBe(first);
+    });
+
+    it("returns a new object once the frame changes", () => {
+      const first = spinnerFrame("dots", 0);
+      // dots advances every 1/1.4s.
+      expect(spinnerFrame("dots", 0.5)).not.toBe(first);
+    });
+
+    it("keeps one cache per kind, so two spinners never share a frame", () => {
+      const dots = spinnerFrame("dots", 0);
+      const bars = spinnerFrame("bars", 0);
+      expect(dots).not.toBe(bars);
+      expect(spinnerFrame("dots", 0)).toBe(dots);
+      expect(spinnerFrame("bars", 0)).toBe(bars);
+    });
+
+    it.each(SPINNER_KINDS)("%s reuses its object across a redundant tick", (kind) => {
+      for (let i = 0; i < 60; i++) {
+        const a = spinnerFrame(kind, i * 0.06);
+        const b = spinnerFrame(kind, i * 0.06 + 0.001);
+        const same = a.chars === b.chars && a.cells.every((c, j) => c.alpha === b.cells[j].alpha);
+        expect(b === a).toBe(same);
+      }
+    });
+  });
 });
 
 describe("spinner colours", () => {

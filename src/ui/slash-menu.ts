@@ -1,42 +1,160 @@
 import { slugifySkillName } from "../utils/skill-slug";
 
+/**
+ * Sections of the "/" menu, in display order. Related commands sit together
+ * under a heading; help and exit come last, since nobody opens the menu to
+ * look for them first.
+ */
+export const SLASH_MENU_GROUPS = [
+  "Session",
+  "Code",
+  "Model & settings",
+  "Extensions",
+  "Account & remote",
+  "Cortex",
+] as const;
+export type SlashMenuGroup = (typeof SLASH_MENU_GROUPS)[number];
+
 export interface SlashMenuItem {
   id: string;
   label: string;
   description: string;
   aliases?: string[];
+  /** Built-in commands only; skill and MCP rows have none. */
+  group?: SlashMenuGroup;
 }
 
 export const SLASH_MENU_ITEMS: SlashMenuItem[] = [
-  { id: "exit", label: "exit", description: "Quit the CLI" },
-  { id: "help", label: "help", description: "Show available commands" },
-  { id: "key", label: "key", description: "Add or change an API key", aliases: ["api-key", "apikey"] },
-  { id: "provider", label: "provider", description: "Switch provider and API key", aliases: ["providers"] },
-  { id: "login", label: "login", description: "Sign in to your Cortex account (voice notes)", aliases: ["signin"] },
-  { id: "account", label: "account", description: "Show your Cortex account and plan" },
-  { id: "logout", label: "logout", description: "Sign out of your Cortex account", aliases: ["signout"] },
-  { id: "telegram", label: "telegram", description: "Telegram: pair your phone, prompts, notifications" },
-  { id: "remote-control", label: "remote-control", description: "Remote control" },
-  { id: "agents", label: "agents", description: "Manage custom sub-agents" },
-  { id: "schedule", label: "schedule", description: "View scheduled runs" },
-  { id: "mcp", label: "mcp", description: "Manage MCP servers" },
-  { id: "sandbox", label: "sandbox", description: "Select shell sandbox mode" },
-  { id: "models", label: "models", description: "Select a model", aliases: ["model", "mode"] },
-  { id: "recaps", label: "recaps", description: "Turn session recaps on/off", aliases: ["recap", "summary"] },
-  { id: "theme", label: "theme", description: "Choose a color theme", aliases: ["themes", "colors"] },
-  { id: "memory", label: "memory", description: "Show project memory (MEMORY.md)", aliases: ["mem"] },
-  { id: "project", label: "project", description: "Switch to another project", aliases: ["projects", "cd"] },
-  { id: "new", label: "new session", description: "Start a new session" },
-  { id: "clear", label: "clear", description: "Clear the current conversation" },
-  { id: "compact", label: "compact", description: "Summarize older messages to free up context" },
-  { id: "commit-push", label: "commit & push", description: "Commit and push" },
-  { id: "commit-pr", label: "commit & pr", description: "Commit and open PR" },
-  { id: "review", label: "review", description: "Review recent changes" },
-  { id: "verify", label: "verify", description: "Run local verification" },
-  { id: "skills", label: "skills", description: "Manage skills" },
-  { id: "btw", label: "btw", description: "Ask a side question without interrupting" },
-  { id: "update", label: "update", description: "Update cortex to the latest version" },
+  { group: "Session", id: "new", label: "new session", description: "Start a new session" },
+  { group: "Session", id: "clear", label: "clear", description: "Clear the current conversation" },
+  { group: "Session", id: "compact", label: "compact", description: "Summarize older messages to free up context" },
+  { group: "Session", id: "btw", label: "btw", description: "Ask a side question without interrupting" },
+  {
+    group: "Session",
+    id: "project",
+    label: "project",
+    description: "Switch to another project",
+    aliases: ["projects", "cd"],
+  },
+  {
+    group: "Session",
+    id: "memory",
+    label: "memory",
+    description: "Show project memory (MEMORY.md)",
+    aliases: ["mem"],
+  },
+  {
+    group: "Session",
+    id: "recaps",
+    label: "recaps",
+    description: "Turn session recaps on/off",
+    aliases: ["recap", "summary"],
+  },
+
+  { group: "Code", id: "review", label: "review", description: "Review recent changes" },
+  { group: "Code", id: "verify", label: "verify", description: "Run local verification" },
+  { group: "Code", id: "commit-push", label: "commit & push", description: "Commit and push" },
+  { group: "Code", id: "commit-pr", label: "commit & pr", description: "Commit and open PR" },
+
+  {
+    group: "Model & settings",
+    id: "models",
+    label: "models",
+    description: "Select a model",
+    aliases: ["model", "mode"],
+  },
+  {
+    group: "Model & settings",
+    id: "provider",
+    label: "provider",
+    description: "Switch provider and API key",
+    aliases: ["providers"],
+  },
+  {
+    group: "Model & settings",
+    id: "key",
+    label: "key",
+    description: "Add or change an API key",
+    aliases: ["api-key", "apikey"],
+  },
+  {
+    group: "Model & settings",
+    id: "theme",
+    label: "theme",
+    description: "Choose a color theme",
+    aliases: ["themes", "colors"],
+  },
+  { group: "Model & settings", id: "sandbox", label: "sandbox", description: "Select shell sandbox mode" },
+
+  { group: "Extensions", id: "skills", label: "skills", description: "Manage skills" },
+  { group: "Extensions", id: "mcp", label: "mcp", description: "Manage MCP servers" },
+  { group: "Extensions", id: "agents", label: "agents", description: "Manage custom sub-agents" },
+  { group: "Extensions", id: "schedule", label: "schedule", description: "View scheduled runs" },
+
+  {
+    group: "Account & remote",
+    id: "login",
+    label: "login",
+    description: "Sign in to your Cortex account (voice notes)",
+    aliases: ["signin"],
+  },
+  { group: "Account & remote", id: "account", label: "account", description: "Show your Cortex account and plan" },
+  {
+    group: "Account & remote",
+    id: "logout",
+    label: "logout",
+    description: "Sign out of your Cortex account",
+    aliases: ["signout"],
+  },
+  {
+    group: "Account & remote",
+    id: "telegram",
+    label: "telegram",
+    description: "Telegram: pair your phone, prompts, notifications",
+  },
+  { group: "Account & remote", id: "remote-control", label: "remote-control", description: "Remote control" },
+
+  { group: "Cortex", id: "update", label: "update", description: "Update cortex to the latest version" },
+  { group: "Cortex", id: "help", label: "help", description: "Show available commands" },
+  { group: "Cortex", id: "exit", label: "exit", description: "Quit the CLI" },
 ];
+
+export type SlashMenuRow =
+  | { kind: "heading"; label: SlashMenuGroup; first: boolean }
+  | { kind: "item"; item: SlashMenuItem; index: number };
+
+/**
+ * What the menu draws: on a bare "/", a heading before each section of
+ * built-in commands; while searching, the ranked matches with no headings.
+ * `index` is the item's position in `items`, which is what selection uses.
+ */
+export function slashMenuRows(items: readonly SlashMenuItem[], query: string): SlashMenuRow[] {
+  const grouped = !query.trim().replace(/^\/+/, "");
+  const rows: SlashMenuRow[] = [];
+  let current: SlashMenuGroup | undefined;
+  items.forEach((item, index) => {
+    if (grouped && item.group && item.group !== current) {
+      rows.push({ kind: "heading", label: item.group, first: current === undefined });
+      current = item.group;
+    }
+    rows.push({ kind: "item", item, index });
+  });
+  return rows;
+}
+
+/** Terminal lines the rows take: one each, plus a blank line before every heading but the first. */
+export function slashMenuRowLines(rows: readonly SlashMenuRow[]): number {
+  return rows.reduce((lines, row) => lines + (row.kind === "heading" && !row.first ? 2 : 1), 0);
+}
+
+/** The /help text, in the same sections as the menu. */
+export function formatSlashHelp(): string {
+  return SLASH_MENU_GROUPS.map((group) =>
+    [group, ...SLASH_MENU_ITEMS.filter((i) => i.group === group).map((i) => `/${i.label} — ${i.description}`)].join(
+      "\n",
+    ),
+  ).join("\n\n");
+}
 
 const PROJECT_COMMANDS = new Set(["/project", "/projects", "/cd"]);
 

@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   composeSlashMenuItems,
   filterSlashMenuItems,
+  formatSlashHelp,
   MCP_MENU_ITEM_PREFIX,
   PALETTE_CHROME_ROWS,
   paletteContentHeight,
   parseProjectCommand,
   SKILL_MENU_ITEM_PREFIX,
+  SLASH_MENU_GROUPS,
   SLASH_MENU_ITEMS,
+  slashMenuRowLines,
+  slashMenuRows,
 } from "./slash-menu";
 
 describe("filterSlashMenuItems", () => {
@@ -137,5 +141,58 @@ describe("composeSlashMenuItems", () => {
     expect(ids).toContain(`${MCP_MENU_ITEM_PREFIX}github`);
     expect(ids).not.toContain(`${MCP_MENU_ITEM_PREFIX}linear`);
     expect(compose("git").map((i) => i.id)).toContain(`${MCP_MENU_ITEM_PREFIX}github`);
+  });
+});
+
+describe("grouped command menu", () => {
+  it("puts every built-in command in a section, in section order, with help and exit last", () => {
+    const groups = SLASH_MENU_ITEMS.map((item) => item.group);
+    expect(groups.every((g) => g !== undefined)).toBe(true);
+    // Sections are contiguous and follow SLASH_MENU_GROUPS.
+    const order = groups.filter((g, i) => g !== groups[i - 1]);
+    expect(order).toEqual([...SLASH_MENU_GROUPS]);
+    expect(SLASH_MENU_ITEMS.slice(-2).map((i) => i.id)).toEqual(["help", "exit"]);
+  });
+
+  it("keeps related commands together", () => {
+    const groupOf = (id: string) => SLASH_MENU_ITEMS.find((i) => i.id === id)?.group;
+    expect(groupOf("new")).toBe(groupOf("clear"));
+    expect(groupOf("commit-push")).toBe(groupOf("review"));
+    expect(groupOf("models")).toBe(groupOf("provider"));
+    expect(groupOf("skills")).toBe(groupOf("mcp"));
+    expect(groupOf("login")).toBe(groupOf("logout"));
+  });
+
+  it("shows a heading before each section on a bare slash", () => {
+    const rows = slashMenuRows(SLASH_MENU_ITEMS, "");
+    const headings = rows.filter((r) => r.kind === "heading").map((r) => (r.kind === "heading" ? r.label : ""));
+    expect(headings).toEqual([...SLASH_MENU_GROUPS]);
+    expect(rows[0]).toEqual({ kind: "heading", label: SLASH_MENU_GROUPS[0], first: true });
+    expect(rows.filter((r) => r.kind === "item")).toHaveLength(SLASH_MENU_ITEMS.length);
+  });
+
+  it("keeps each item's index into the selectable list", () => {
+    const rows = slashMenuRows(SLASH_MENU_ITEMS, "");
+    const items = rows.flatMap((r) => (r.kind === "item" ? [r] : []));
+    expect(items.map((r) => r.index)).toEqual(SLASH_MENU_ITEMS.map((_, i) => i));
+  });
+
+  it("is a flat ranked list while searching", () => {
+    const filtered = filterSlashMenuItems(SLASH_MENU_ITEMS, "mo");
+    const rows = slashMenuRows(filtered, "mo");
+    expect(rows.every((r) => r.kind === "item")).toBe(true);
+  });
+
+  it("counts headings and the blank line before each later section in the height", () => {
+    const rows = slashMenuRows(SLASH_MENU_ITEMS, "");
+    expect(slashMenuRowLines(rows)).toBe(SLASH_MENU_ITEMS.length + SLASH_MENU_GROUPS.length * 2 - 1);
+    expect(slashMenuRowLines(slashMenuRows(SLASH_MENU_ITEMS.slice(0, 3), "x"))).toBe(3);
+  });
+
+  it("groups the /help text the same way", () => {
+    const text = formatSlashHelp();
+    expect(text.startsWith(`${SLASH_MENU_GROUPS[0]}\n`)).toBe(true);
+    expect(text).toContain("\n\nCortex\n");
+    expect(text.trimEnd().endsWith("/exit — Quit the CLI")).toBe(true);
   });
 });

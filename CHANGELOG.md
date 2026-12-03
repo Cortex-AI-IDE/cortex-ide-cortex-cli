@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming redraws at most 30 times a second instead of once per token, past messages no longer re-render while a reply streams, finished paragraphs are parsed once, and the context counter is cached. A 1,500-chunk reply used 4.3 s of CPU plus 2.4 s catching up after it ended; it now uses 2.8 s plus 0.8 s, and a long chat costs the same as a new one.
 
 ### Changed
+- The "/" menu is grouped into sections with a heading each: Session, Code, Model & settings, Extensions, Account & remote, and Cortex (update, help and exit, now last). Searching still gives one flat list ranked by match. `/help` uses the same sections.
 - Task tracking: the agent is told to keep `todo_write` current (one item in progress, updated as steps start and finish), and after every three tool steps without an update it gets a short reminder with the progress, so the task panel no longer sits at "0/7" while the work is done.
 - While the agent works, the prompt shows the spinner in front of the mode label instead of replacing it, so the prompt no longer jumps and looks squashed.
 
