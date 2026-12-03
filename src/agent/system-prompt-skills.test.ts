@@ -1,13 +1,14 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { saveActiveSkillNames } from "../skills/state";
 import { closeDatabase } from "../storage/db";
+import { pointHomeAt } from "../test/fake-home";
 import { buildSystemPrompt } from "./agent";
 
-const originalHome = process.env.HOME;
 const originalCwd = process.cwd();
+let restoreHome: () => void = () => {};
 
 function writeSkill(root: string, name: string, body: string, description = "Test skill for prompt injection"): void {
   const dir = path.join(root, ".agents", "skills", name);
@@ -28,8 +29,10 @@ describe("system prompt skills", () => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-skills-prompt-"));
     tempHome = fs.mkdtempSync(path.join(tempRoot, "home-"));
     tempCwd = fs.mkdtempSync(path.join(tempRoot, "cwd-"));
-    process.env.HOME = tempHome;
-    vi.spyOn(os, "homedir").mockReturnValue(tempHome);
+    // Both names, because os.homedir() reads USERPROFILE on Windows and HOME
+    // everywhere else: saving the active-skill state under one and loading it
+    // from the other is how this test failed on the Windows runner.
+    restoreHome = pointHomeAt(tempHome);
     closeDatabase();
     process.chdir(tempCwd);
   });
@@ -37,9 +40,8 @@ describe("system prompt skills", () => {
   afterEach(() => {
     process.chdir(originalCwd);
     closeDatabase();
-    vi.restoreAllMocks();
-    process.env.HOME = originalHome;
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    restoreHome();
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   it("describes the skills a request plausibly matches", () => {

@@ -1,10 +1,15 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { loadCustomInstructions } from "./instructions";
+
+const tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
 }
 
 function writeFile(filePath: string, content: string): void {
@@ -12,44 +17,21 @@ function writeFile(filePath: string, content: string): void {
   fs.writeFileSync(filePath, content);
 }
 
-async function importLoadCustomInstructions(mockedHome?: string) {
-  vi.resetModules();
-  vi.doUnmock("os");
-
-  if (mockedHome) {
-    process.env.HOME = mockedHome;
-    vi.doMock("os", async () => {
-      const actual = await vi.importActual<typeof import("os")>("os");
-      return {
-        ...actual,
-        homedir: () => mockedHome,
-      };
-    });
-  }
-
-  const mod = await import("./instructions");
-  return mod.loadCustomInstructions;
-}
-
-const originalHome = process.env.HOME;
-
 describe("loadCustomInstructions", () => {
   afterEach(() => {
-    process.env.HOME = originalHome;
-    vi.restoreAllMocks();
-    vi.resetModules();
-    vi.doUnmock("os");
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
   });
 
-  it("returns null when no instruction files exist", async () => {
+  it("returns null when no instruction files exist", () => {
     const home = makeTempDir("cortex-home-");
     const cwd = makeTempDir("cortex-cwd-");
-    const loadCustomInstructions = await importLoadCustomInstructions(home);
 
-    expect(loadCustomInstructions(cwd)).toBeNull();
+    expect(loadCustomInstructions(cwd, home)).toBeNull();
   });
 
-  it("loads global plus repo-chain AGENTS files in order", async () => {
+  it("loads global plus repo-chain AGENTS files in order", () => {
     const home = makeTempDir("cortex-home-");
     const repoRoot = makeTempDir("cortex-repo-");
     const cwd = path.join(repoRoot, "pkg", "feature");
@@ -60,14 +42,13 @@ describe("loadCustomInstructions", () => {
     writeFile(path.join(repoRoot, "AGENTS.md"), "root instructions");
     writeFile(path.join(repoRoot, "pkg", "AGENTS.md"), "pkg instructions");
     writeFile(path.join(repoRoot, "pkg", "feature", "AGENTS.md"), "feature instructions");
-    const loadCustomInstructions = await importLoadCustomInstructions(home);
 
-    expect(loadCustomInstructions(cwd)).toBe(
+    expect(loadCustomInstructions(cwd, home)).toBe(
       ["global instructions", "root instructions", "pkg instructions", "feature instructions"].join("\n\n"),
     );
   });
 
-  it("prefers AGENTS.override.md over AGENTS.md in the same directory", async () => {
+  it("prefers AGENTS.override.md over AGENTS.md in the same directory", () => {
     const home = makeTempDir("cortex-home-");
     const repoRoot = makeTempDir("cortex-repo-");
     const cwd = path.join(repoRoot, "nested");
@@ -77,8 +58,7 @@ describe("loadCustomInstructions", () => {
     writeFile(path.join(repoRoot, "AGENTS.md"), "root instructions");
     writeFile(path.join(repoRoot, "nested", "AGENTS.md"), "nested base instructions");
     writeFile(path.join(repoRoot, "nested", "AGENTS.override.md"), "nested override instructions");
-    const loadCustomInstructions = await importLoadCustomInstructions(home);
 
-    expect(loadCustomInstructions(cwd)).toBe(["root instructions", "nested override instructions"].join("\n\n"));
+    expect(loadCustomInstructions(cwd, home)).toBe(["root instructions", "nested override instructions"].join("\n\n"));
   });
 });

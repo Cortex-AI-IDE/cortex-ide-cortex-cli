@@ -33,10 +33,10 @@ function directoryChain(fromRoot: string, toCwd: string): string[] {
   return chain;
 }
 
-function loadAgentsSegments(canonicalCwd: string): string[] {
+function loadAgentsSegments(canonicalCwd: string, homeDir: string): string[] {
   const segments: string[] = [];
 
-  const globalAgents = readNonEmptyFile(path.join(os.homedir(), ".cortex/cli", "AGENTS.md"));
+  const globalAgents = readNonEmptyFile(path.join(homeDir, ".cortex/cli", "AGENTS.md"));
   if (globalAgents) segments.push(globalAgents);
 
   const root = findGitRoot(canonicalCwd) ?? canonicalCwd;
@@ -54,7 +54,12 @@ function loadAgentsSegments(canonicalCwd: string): string[] {
   return segments;
 }
 
-export function loadCustomInstructions(cwd: string): string | null {
+/**
+ * `homeDir` is a parameter for the same reason `bundledSkillsDir` takes one:
+ * it makes the global `AGENTS.md` an input the test controls instead of a
+ * property of the machine running it.
+ */
+export function loadCustomInstructions(cwd: string, homeDir: string = os.homedir()): string | null {
   let canonical: string;
   try {
     canonical = fs.realpathSync.native(cwd);
@@ -62,7 +67,7 @@ export function loadCustomInstructions(cwd: string): string | null {
     canonical = path.resolve(cwd);
   }
 
-  const parts: string[] = [...loadAgentsSegments(canonical)];
+  const parts: string[] = [...loadAgentsSegments(canonical, homeDir)];
 
   if (parts.length === 0) return null;
 
