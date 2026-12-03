@@ -6,6 +6,10 @@ import { executeGlob } from "./glob";
 
 let tmp: string | null = null;
 
+function toPosix(value: string): string {
+  return value.split(path.sep).join("/");
+}
+
 afterEach(() => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   tmp = null;
@@ -26,7 +30,9 @@ describe("executeGlob", () => {
     const cwd = makeTree();
     const result = await executeGlob({ pattern: "**/*.ts" }, cwd);
     expect(result.success).toBe(true);
-    const lines = (result.output ?? "").split("\n");
+    // The tool prints paths as the OS spells them (`src\index.ts` on Windows), and
+    // it should: the user copies those into a shell. Compare in one spelling.
+    const lines = (result.output ?? "").split("\n").map(toPosix);
     expect(lines).toContain("src/index.ts");
     expect(lines).toContain("src/index.test.ts");
     expect(lines).toContain("src/nested/deep.ts");

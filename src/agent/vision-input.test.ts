@@ -3,7 +3,7 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { savePastedImage } from "../utils/pasted-image";
-import { buildVisionUserMessages } from "./vision-input";
+import { buildVisionUserMessages, extractImageSourcesFromPrompt } from "./vision-input";
 
 describe("buildVisionUserMessages", () => {
   let tempDir: string;
@@ -88,5 +88,28 @@ describe("buildVisionUserMessages", () => {
       type: "text",
       text: `${escapedPath}\nExplain this image`,
     });
+  });
+});
+
+describe("extractImageSourcesFromPrompt", () => {
+  it("recognizes a Windows drive-letter path, which POSIX-only matching used to drop", () => {
+    expect(extractImageSourcesFromPrompt("look at C:\\Users\\me\\shots\\screen.png please")).toEqual([
+      "C:\\Users\\me\\shots\\screen.png",
+    ]);
+  });
+
+  it("recognizes a UNC path", () => {
+    expect(extractImageSourcesFromPrompt("open \\\\server\\share\\a.jpg")).toEqual(["\\\\server\\share\\a.jpg"]);
+  });
+
+  it("still recognizes POSIX, file and http sources", () => {
+    expect(extractImageSourcesFromPrompt("/tmp/a.png")).toEqual(["/tmp/a.png"]);
+    expect(extractImageSourcesFromPrompt("file:///tmp/a.gif")).toEqual(["file:///tmp/a.gif"]);
+    expect(extractImageSourcesFromPrompt("https://example.com/a.webp")).toEqual(["https://example.com/a.webp"]);
+  });
+
+  it("does not treat a bare drive letter or a non-image file as an image", () => {
+    expect(extractImageSourcesFromPrompt("C: is a drive")).toEqual([]);
+    expect(extractImageSourcesFromPrompt("C:\\notes\\readme.txt")).toEqual([]);
   });
 });

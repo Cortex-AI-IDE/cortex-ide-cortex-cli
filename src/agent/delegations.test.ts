@@ -2,9 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pointHomeAt } from "../test/fake-home";
 
 const tempDirs: string[] = [];
-const originalHome = process.env.HOME;
+let restoreHome: (() => void) | null = null;
 
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -27,7 +28,8 @@ async function importDelegationsModule(options: { home?: string; spawnMock?: Ret
   vi.doUnmock("child_process");
 
   if (options.home) {
-    process.env.HOME = options.home;
+    restoreHome?.();
+    restoreHome = pointHomeAt(options.home);
   }
 
   if (options.spawnMock) {
@@ -44,10 +46,14 @@ async function importDelegationsModule(options: { home?: string; spawnMock?: Ret
 }
 
 afterEach(() => {
+  restoreHome?.();
+  restoreHome = null;
   for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Windows sometimes still has a handle on the directory for a moment, which
+    // makes a plain rmSync throw EBUSY. maxRetries is a Windows-only option and
+    // is ignored elsewhere, so this costs nothing on the other platforms.
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
-  process.env.HOME = originalHome;
   vi.restoreAllMocks();
   vi.resetModules();
   vi.doUnmock("child_process");

@@ -1,6 +1,6 @@
 import type { ModelMessage } from "ai";
 import { existsSync, readFileSync } from "fs";
-import { extname, isAbsolute, resolve } from "path";
+import { extname, isAbsolute, resolve, win32 } from "path";
 
 export async function buildVisionUserMessages(
   prompt: string,
@@ -33,8 +33,18 @@ export async function buildVisionUserMessages(
   return [{ role: "user", content }];
 }
 
-function extractImageSourcesFromPrompt(prompt: string): string[] {
-  const matches = prompt.match(/((?:file:\/\/|https?:\/\/|\/)[^\n]*?\.(?:png|jpe?g|gif|webp|bmp))/gi) ?? [];
+/**
+ * Image sources mentioned in a prompt.
+ *
+ * Windows paths need their own alternative here: `C:\shots\a.png` starts with a
+ * drive letter, so a regex that only knows `file://`, `http(s)://` and a leading
+ * `/` never matched it and an attached image was silently ignored. UNC paths
+ * (`\\server\share\a.png`) have the same problem. Exported because it is the pure
+ * half of this module and the only part a POSIX test host can check directly.
+ */
+export function extractImageSourcesFromPrompt(prompt: string): string[] {
+  const matches =
+    prompt.match(/(?:file:\/\/|https?:\/\/|[A-Za-z]:[\\/]|\\\\|\/)[^\n]*?\.(?:png|jpe?g|gif|webp|bmp)/gi) ?? [];
   const seen = new Set<string>();
   const sources: string[] = [];
 
@@ -102,7 +112,9 @@ function decodeFileUrl(value: string): string {
 }
 
 function resolveLocalImagePath(source: string, cwd: string): string {
-  return isAbsolute(source) ? source : resolve(cwd, source);
+  // `win32.isAbsolute` as well as the host check: a Windows path handed to a
+  // POSIX build (WSL, a copied command) must not be glued onto the cwd.
+  return isAbsolute(source) || win32.isAbsolute(source) ? source : resolve(cwd, source);
 }
 
 function guessImageMediaType(pathLike: string): string {

@@ -35,7 +35,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.doUnmock("os");
   vi.resetModules();
-  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe("auth-store (shared with Cortex Desktop)", () => {
@@ -45,7 +45,11 @@ describe("auth-store (shared with Cortex Desktop)", () => {
     store.saveSession(SESSION);
     const file = path.join(home, ".cortex", "auth.json");
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(SESSION);
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX mode bits, and fs reports a synthetic value there, so
+    // the "private to the user" half of this test only means anything on POSIX.
+    if (process.platform !== "win32") {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    }
     expect(store.loadSession()).toEqual(SESSION);
     store.clearSession();
     expect(store.loadSession()).toBeNull();
