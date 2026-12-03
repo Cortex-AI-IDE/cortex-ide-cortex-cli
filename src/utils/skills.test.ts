@@ -200,16 +200,54 @@ describe("prompt formatting", () => {
     scope: "bundled" as const,
   });
 
-  it("adds no active marker when nothing is active", () => {
+  it("emits a described catalogue when the library is small", () => {
     const text = formatSkillsForPrompt([make("a")]) ?? "";
     expect(text).toContain("<name>a</name>");
-    expect(text).not.toContain("<active>");
+    expect(text).toContain("<description>desc</description>");
+    expect(text).toContain("`skill`");
   });
 
-  it("marks active skills in the catalog", () => {
+  it("never repeats the absolute path, the tool returns the folder instead", () => {
+    const text = formatSkillsForPrompt([make("a")]) ?? "";
+    expect(text).not.toContain("/x/a/SKILL.md");
+  });
+
+  it("excludes active skills, whose bodies are already inlined", () => {
     const text = formatSkillsForPrompt([make("a"), make("b")], ["a"]) ?? "";
-    expect(text).toContain("<active>true</active>");
-    expect(text.match(/<active>true<\/active>/g)).toHaveLength(1);
+    expect(text).toContain("<name>b</name>");
+    expect(text).not.toContain("<name>a</name>");
+  });
+
+  it("returns null when every skill is active, so nothing is left to route", () => {
+    expect(formatSkillsForPrompt([make("a")], ["a"])).toBeNull();
+  });
+
+  it("keeps every description while the inactive set is at the limit", () => {
+    const many = Array.from({ length: 40 }, (_, i) => make(`s${i}`));
+    const text = formatSkillsForPrompt(many, [], "anything") ?? "";
+    expect(text.match(/<description>/g)).toHaveLength(40);
+    expect(text).not.toContain("Also installed");
+  });
+
+  it("switches to top-30 descriptions plus bare names past the limit", () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      ...make(`tailwind-helper-${i}`),
+      description: "tailwind css layout helper",
+    }));
+    const text = formatSkillsForPrompt(many, [], "tailwind layout helper") ?? "";
+    expect(text.match(/<description>/g)).toHaveLength(30);
+    expect(text).toContain("Also installed");
+    expect(text).toContain("tailwind-helper-59");
+  });
+
+  it("keeps the block cheap: under 1.5k tokens is the goal, names only is far below", () => {
+    const many = Array.from({ length: 248 }, (_, i) => ({
+      ...make(`skill-${i}`),
+      description: "a reasonably long description that would cost real tokens every turn if repeated for all of them",
+    }));
+    const text = formatSkillsForPrompt(many, [], "") ?? "";
+    expect(text).not.toContain("<description>");
+    expect(text.length).toBeLessThan(4_000);
   });
 
   it("emits no active block when nothing is active", () => {

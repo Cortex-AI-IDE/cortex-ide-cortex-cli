@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { filterSlashMenuItems, parseProjectCommand, SLASH_MENU_ITEMS } from "./slash-menu";
+import {
+  filterSlashMenuItems,
+  PALETTE_CHROME_ROWS,
+  paletteContentHeight,
+  parseProjectCommand,
+  SLASH_MENU_ITEMS,
+} from "./slash-menu";
 
 describe("filterSlashMenuItems", () => {
   it("finds the models command when searching with the full slash command", () => {
@@ -68,5 +74,17 @@ describe("parseProjectCommand", () => {
     expect(parseProjectCommand("/models")).toBeNull();
     expect(parseProjectCommand("/projectile")).toBeNull();
     expect(parseProjectCommand("hello")).toBeNull();
+  });
+});
+
+describe("paletteContentHeight", () => {
+  it("adds the 6 rows of chrome around the list, so the last item is not clipped", () => {
+    // 1 top padding, 1 header, 3 for the search line, 1 bottom padding.
+    expect(PALETTE_CHROME_ROWS).toBe(6);
+    expect(paletteContentHeight(10)).toBe(16);
+  });
+
+  it("keeps room for one row when the list is empty", () => {
+    expect(paletteContentHeight(0)).toBe(7);
   });
 });

@@ -94,6 +94,18 @@ function tokenizeSearchText(value: string): string[] {
   return [normalized, ...tokens];
 }
 
+/**
+ * Rows the "/" palette and the model picker draw around their list: 1 top
+ * padding, 1 header, 3 for the search line (text plus its padding), 1 bottom
+ * padding. It was counted as 5, so the last row was clipped by the border.
+ */
+export const PALETTE_CHROME_ROWS = 6;
+
+/** Height a palette needs to show `itemCount` rows (at least one) without clipping. */
+export function paletteContentHeight(itemCount: number): number {
+  return Math.max(itemCount, 1) + PALETTE_CHROME_ROWS;
+}
+
 /** Skill rows in the slash menu carry this id prefix so selection can tell them apart. */
 export const SKILL_MENU_ITEM_PREFIX = "skill:";
 
@@ -105,9 +117,18 @@ export interface SkillLike {
   description: string;
 }
 
-function shorten(text: string, max: number): string {
+/**
+ * Collapse to a single line and cut to `max` columns, ending with an ellipsis.
+ *
+ * Menu rows must never wrap: one item is one terminal line, so every string is
+ * fitted before it reaches the renderer instead of relying on layout.
+ */
+export function fitText(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
+  if (max <= 0) return "";
+  if (flat.length <= max) return flat;
+  if (max === 1) return "\u2026";
+  return `${flat.slice(0, max - 1)}\u2026`;
 }
 
 /** Turn discovered skills into slash-menu rows, matched by display name or slug. */
@@ -130,7 +151,7 @@ export function buildSkillMenuItems(
   return matched.slice(0, limit).map((skill) => ({
     id: `${SKILL_MENU_ITEM_PREFIX}${slugifySkillName(skill.name)}`,
     label: `skill ${skill.name}`,
-    description: shorten(skill.description, 90),
+    description: fitText(skill.description, 90),
   }));
 }
 

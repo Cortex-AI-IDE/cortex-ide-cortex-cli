@@ -46,6 +46,7 @@ import type {
 } from "../types/index";
 import { MODES } from "../types/index";
 import { processAtMentions } from "../utils/at-mentions.js";
+import { openInEditor } from "../utils/editor";
 import { FileIndex } from "../utils/file-index.js";
 import { copyTextToHostClipboard, readTextFromHostClipboard } from "../utils/host-clipboard";
 import { openMediaFile } from "../utils/open-media";
@@ -81,7 +82,7 @@ import {
   saveRecapsEnabled,
   saveUserSettings,
 } from "../utils/settings";
-import { buildSkillInjectionPrompt, discoverSkills, formatSkillsForChat, resolveSkill } from "../utils/skills";
+import { buildSkillInjectionPrompt, discoverSkills, resolveSkill } from "../utils/skills";
 import { formatSubagentName } from "../utils/subagent-display";
 import { checkForUpdate, type UpdateNotice } from "../utils/update-check";
 import { buildVerifyPrompt } from "../verify/entrypoint";
@@ -120,9 +121,14 @@ import {
 } from "./plan";
 import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } from "./project-picker";
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
+import { SkillsModal } from "./skills-modal";
+import { openSkillsPicker, toggleSkillsPickerRow } from "./skills-picker";
+import { buildSkillPreview, buildSkillRows, formatSkillDetail } from "./skills-rows";
 import {
   buildSkillMenuItems,
   filterSlashMenuItems,
+  fitText,
+  paletteContentHeight,
   parseProjectCommand,
   parseSkillCommand,
   parseSkillsCommand,
@@ -529,6 +535,25 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [mode, setModeState] = useState<AgentMode>(agent.getMode());
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [modelPickerIndex, setModelPickerIndex] = useState(0);
+  const [showSkillsModal, setShowSkillsModal] = useState(false);
+  const [skillsModalIndex, setSkillsModalIndex] = useState(0);
+  const [skillsSearchQuery, setSkillsSearchQuery] = useState("");
+  const [skillsNotice, setSkillsNotice] = useState<string | null>(null);
+  /** The footer message outlives one keystroke; this clears it. */
+  const skillsNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Mirrors skills-state.json so toggling a row redraws without a disk read per keystroke. */
+  const [activeSkills, setActiveSkills] = useState<string[]>(() => loadActiveSkillNames());
+  /** Rebuilt only when the search or the active set changes; discoverSkills walks the disk. */
+  const skillsRows = useMemo(
+    () => buildSkillRows(discoverSkills(agent.getCwd()), skillsSearchQuery, activeSkills),
+    [agent, skillsSearchQuery, activeSkills],
+  );
+  /** The highlighted row's body, read on demand and capped, so a 400-line skill stays cheap. */
+  const skillsPreview = useMemo(() => {
+    const row = skillsRows[skillsModalIndex];
+    if (!row) return null;
+    return buildSkillPreview(row.skillMdPath, 12);
+  }, [skillsRows, skillsModalIndex]);
   const [modelSearchQuery, setModelSearchQuery] = useState("");
   /** Bumped when the server catalog changes, so the model picker re-reads it. */
   const [catalogVersion, setCatalogVersion] = useState(0);
@@ -2513,10 +2538,15 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         const skills = discoverSkills(agent.getCwd());
         const known = skills.map((skill) => skill.name);
         if (!skillsCommand.query) {
-          setMessages((prev) => [
-            ...prev,
-            buildAssistantEntry(formatSkillsForChat(skills, agent.getCwd(), loadActiveSkillNames(undefined, known))),
-          ]);
+          // A picker, not a wall of text. Listing 248 skills used to print about
+          // 850 lines into the transcript, and every later turn paid for them again.
+          const loaded = loadActiveSkillNames(undefined, known);
+          const opened = openSkillsPicker(skills, loaded);
+          setSkillsSearchQuery(opened.query);
+          setSkillsModalIndex(opened.index);
+          setSkillsNotice(null);
+          setActiveSkills(opened.active);
+          setShowSkillsModal(true);
           return true;
         }
         const skill = resolveSkill(skills, skillsCommand.query);
@@ -2528,13 +2558,11 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           return true;
         }
         const result = toggleSkill(skill.name, undefined, known);
+        setActiveSkills(result.active);
+        const row = buildSkillRows(skills, "", result.active).find((entry) => entry.name === skill.name);
         setMessages((prev) => [
           ...prev,
-          buildAssistantEntry(
-            result.nowActive
-              ? `${skill.name} is active. Its instructions now ride in every system prompt; turn it off with /skills ${skill.name}.`
-              : `${skill.name} is off.`,
-          ),
+          buildAssistantEntry(row ? formatSkillDetail(row) : `${skill.name} is ${result.nowActive ? "on" : "off"}.`),
         ]);
         return true;
       }
@@ -2785,19 +2813,18 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           break;
         }
         case "skills": {
+          // Open the picker. This path is the one the "/" palette actually
+          // dispatches, so printing the listing here would keep the 850-line
+          // dump alive even though the typed-text path already opens the modal.
           const skills = discoverSkills(agent.getCwd());
-          const active = loadActiveSkillNames(
-            undefined,
-            skills.map((skill) => skill.name),
-          );
-          setMessages((p) => [
-            ...p,
-            {
-              type: "assistant",
-              content: formatSkillsForChat(skills, agent.getCwd(), active),
-              timestamp: new Date(),
-            },
-          ]);
+          const known = skills.map((skill) => skill.name);
+          const loaded = loadActiveSkillNames(undefined, known);
+          const opened = openSkillsPicker(skills, loaded);
+          setSkillsSearchQuery(opened.query);
+          setSkillsModalIndex(opened.index);
+          setSkillsNotice(null);
+          setActiveSkills(opened.active);
+          setShowSkillsModal(true);
           break;
         }
         case "mcp":
@@ -3441,6 +3468,70 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
         return;
       }
+      if (showSkillsModal) {
+        const currentRow = skillsRows[skillsModalIndex];
+        const flash = (message: string) => {
+          setSkillsNotice(message);
+          if (skillsNoticeTimer.current) clearTimeout(skillsNoticeTimer.current);
+          skillsNoticeTimer.current = setTimeout(() => setSkillsNotice(null), 2200);
+        };
+        // Some terminals deliver space as "space", others as a one-character sequence.
+        const isSpaceKey = key.name === "space" || (key.sequence === " " && !key.ctrl && !key.meta);
+        if (isEscapeKey(key)) {
+          // One meaning for esc: clear the search if there is one, otherwise close.
+          if (skillsSearchQuery) {
+            setSkillsSearchQuery("");
+            setSkillsModalIndex(0);
+            return;
+          }
+          setShowSkillsModal(false);
+          setSkillsNotice(null);
+          return;
+        }
+        if (key.name === "up") {
+          setSkillsModalIndex((i) => Math.max(0, i - 1));
+          return;
+        }
+        if (key.name === "down") {
+          setSkillsModalIndex((i) => Math.min(Math.max(0, skillsRows.length - 1), i + 1));
+          return;
+        }
+        if (isSpaceKey) {
+          if (currentRow) {
+            const { next, notice } = toggleSkillsPickerRow(activeSkills, currentRow.name);
+            setActiveSkills(next);
+            flash(notice);
+          }
+          return;
+        }
+        // Control-modified, so plain "o" and "y" still reach the search box.
+        if (key.ctrl && key.name === "o") {
+          if (!currentRow) return;
+          void openInEditor(currentRow.skillMdPath).then((result) => {
+            if (!result.opened) {
+              flash(result.reason === "no-editor" ? "No $EDITOR or $VISUAL set" : "Could not start the editor");
+            }
+          });
+          return;
+        }
+        if (key.ctrl && key.name === "y") {
+          if (!currentRow) return;
+          copyTextToHostClipboard(currentRow.skillMdPath);
+          flash("Path copied");
+          return;
+        }
+        if (key.name === "backspace") {
+          setSkillsSearchQuery((q) => q.slice(0, -1));
+          setSkillsModalIndex(0);
+          return;
+        }
+        if (key.sequence && key.sequence.length === 1 && !key.ctrl && !key.meta) {
+          setSkillsSearchQuery((q) => q + key.sequence);
+          setSkillsModalIndex(0);
+          return;
+        }
+        return;
+      }
       if (showModelPicker) {
         if (isEscapeKey(key)) {
           setShowModelPicker(false);
@@ -3809,6 +3900,11 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       sandboxSettingsFocusIndex,
       sandboxMode,
       showModelPicker,
+      showSkillsModal,
+      activeSkills,
+      skillsModalIndex,
+      skillsRows,
+      skillsSearchQuery,
       showPlanPanel,
       showProjectPicker,
       projectPickerIndex,
@@ -4038,6 +4134,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                 inputRef={inputRef}
                 isProcessing={isProcessing}
                 showModelPicker={showModelPicker}
+                showSkillsModal={showSkillsModal}
                 showSandboxPicker={showSandboxPicker}
                 showSlashMenu={showSlashMenu}
                 showPlanQuestions={showPlanPanel}
@@ -4090,6 +4187,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                 inputRef={inputRef}
                 isProcessing={isProcessing}
                 showModelPicker={showModelPicker}
+                showSkillsModal={showSkillsModal}
                 showSandboxPicker={showSandboxPicker}
                 showSlashMenu={showSlashMenu}
                 showPlanQuestions={showPlanPanel}
@@ -4216,6 +4314,19 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           instructionRef={subagentInstructionRef}
           onSubmit={submitSubagentEditor}
           showRemoveHint={!!editingSubagent}
+        />
+      )}
+      {showSkillsModal && (
+        <SkillsModal
+          t={t}
+          width={width}
+          height={height}
+          rows={skillsRows}
+          selectedIndex={skillsModalIndex}
+          searchQuery={skillsSearchQuery}
+          activeCount={activeSkills.length}
+          preview={skillsPreview}
+          notice={skillsNotice}
         />
       )}
       {showModelPicker && (
@@ -4383,6 +4494,7 @@ function PromptBox({
   inputRef,
   isProcessing,
   showModelPicker,
+  showSkillsModal,
   showSandboxPicker,
   showSlashMenu,
   showPlanQuestions,
@@ -4404,6 +4516,7 @@ function PromptBox({
   inputRef: React.RefObject<TextareaRenderable | null>;
   isProcessing: boolean;
   showModelPicker: boolean;
+  showSkillsModal: boolean;
   showSandboxPicker: boolean;
   showSlashMenu: boolean;
   showPlanQuestions: boolean;
@@ -4476,6 +4589,7 @@ function PromptBox({
               ref={inputRef}
               focused={
                 !showModelPicker &&
+                !showSkillsModal &&
                 !showSandboxPicker &&
                 !showSlashMenu &&
                 !showPlanQuestions &&
@@ -5495,12 +5609,18 @@ function SlashMenuModal({
     if (item) listRef.current?.scrollChildIntoView(`slash-${item.id}`);
   }, [selectedIndex, filteredItems]);
 
-  const itemCount = Math.max(filteredItems.length, 1);
-  const contentHeight = itemCount + 5;
+  const contentHeight = paletteContentHeight(filteredItems.length);
   const maxH = Math.floor(height * 0.6);
   const panelHeight = Math.min(contentHeight, maxH);
   const top = bottomAlignedModalTop(height, panelHeight);
   const overlayBg = "#000000cc" as string;
+  // One command is one terminal line. Split the inner width into a fixed label
+  // column plus the remainder for the description, and cut both here, so a long
+  // skill name can never wrap and print over the row underneath it.
+  const panelWidth = Math.min(78, width - 8);
+  const innerWidth = Math.max(16, panelWidth - 4);
+  const labelWidth = Math.min(34, Math.max(9, Math.floor(innerWidth * 0.48)));
+  const descWidth = Math.max(0, innerWidth - labelWidth - 1);
   return (
     <box
       position="absolute"
@@ -5513,7 +5633,7 @@ function SlashMenuModal({
       backgroundColor={overlayBg}
     >
       <box
-        width={Math.min(50, width - 6)}
+        width={panelWidth}
         height={panelHeight}
         backgroundColor={t.backgroundPanel}
         paddingTop={1}
@@ -5530,23 +5650,32 @@ function SlashMenuModal({
           <text fg={t.text}>{searchQuery || <span style={{ fg: t.textMuted }}>{"Search..."}</span>}</text>
         </box>
         <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
-          {filteredItems.map((item, idx) => (
-            <box
-              key={item.id}
-              id={`slash-${item.id}`}
-              backgroundColor={idx === selectedIndex ? t.selectedBg : undefined}
-              paddingLeft={2}
-              paddingRight={2}
-            >
-              <box flexDirection="row" justifyContent="space-between">
-                <text fg={idx === selectedIndex ? t.selected : t.text}>
-                  {"/"}
-                  {item.label}
-                </text>
-                <text fg={t.textMuted}>{item.description}</text>
+          {filteredItems.map((item, idx) => {
+            const isSelected = idx === selectedIndex;
+            // Fit both columns before rendering. An untruncated label used to
+            // wrap onto a second line and the description onto four, so rows
+            // overlapped and the list read as garbage.
+            const label = fitText(`/${item.label}`, labelWidth);
+            const description = descWidth > 0 ? fitText(item.description, descWidth) : "";
+            return (
+              <box
+                key={item.id}
+                id={`slash-${item.id}`}
+                backgroundColor={isSelected ? t.selectedBg : undefined}
+                paddingLeft={2}
+                paddingRight={2}
+                flexShrink={0}
+                flexDirection="row"
+              >
+                <box width={labelWidth} flexShrink={0}>
+                  <text fg={isSelected ? t.selected : t.text}>{label}</text>
+                </box>
+                <box width={descWidth + 1} flexShrink={0} paddingLeft={1}>
+                  <text fg={t.textMuted}>{description}</text>
+                </box>
               </box>
-            </box>
-          ))}
+            );
+          })}
           {filteredItems.length === 0 && (
             <box paddingLeft={2}>
               <text fg={t.textMuted}>{"No commands match your search"}</text>
@@ -5886,10 +6015,9 @@ function ModelPickerModal({
   }, [selectedIndex, entries]);
 
   const groupCount = new Set(entries.map((e) => `${e.provider}:${e.group}`)).size;
-  const itemCount = Math.max(entries.length + groupCount, 1);
   const selected = entries[selectedIndex];
   const selectedSupportsReasoning = !!selected && getSupportedReasoningEfforts(selected.model.id).length > 0;
-  const contentHeight = itemCount + 6;
+  const contentHeight = paletteContentHeight(entries.length + groupCount);
   const maxH = Math.floor(height * 0.7);
   const panelHeight = Math.min(contentHeight, maxH);
   const top = bottomAlignedModalTop(height, panelHeight);

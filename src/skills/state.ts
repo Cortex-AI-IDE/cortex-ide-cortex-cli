@@ -86,3 +86,14 @@ export function toggleSkill(
   saveActiveSkillNames(next, homeDir);
   return { active: next, nowActive: !isActive };
 }
+
+/**
+ * Flip one name in an already-loaded set.
+ *
+ * Use this anywhere the caller already holds the active list. `toggleSkill` re-reads
+ * from disk and prunes against the names it is given, which silently deletes every
+ * hidden-but-active skill when that list is a filtered view.
+ */
+export function flipActiveName(active: readonly string[], name: string): string[] {
+  return active.includes(name) ? active.filter((entry) => entry !== name) : [...active, name];
+}

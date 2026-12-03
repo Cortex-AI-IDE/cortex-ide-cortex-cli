@@ -1,10 +1,12 @@
 import { generateText, type ToolSet, tool } from "ai";
+import * as os from "os";
 import { z } from "zod";
 import { checkAccess } from "../account/subscription";
 import { executePostToolFailureHooks, executePostToolHooks, executePreToolHooks } from "../hooks/index";
 import { isLspToolEnabled, queryLsp } from "../lsp/runtime";
 import { LSP_TOOL_OPERATIONS } from "../lsp/types";
 import type { ProviderId } from "../providers/registry";
+import { loadActiveSkillNames } from "../skills/state";
 import { type AskUserHandler, executeAskUser, MAX_OPTIONS, MAX_QUESTIONS } from "../tools/ask-user";
 import type { BashTool } from "../tools/bash";
 import {
@@ -26,10 +28,12 @@ import { editFile, readFile, writeFile } from "../tools/file";
 import { executeGlob } from "../tools/glob";
 import { executeGrep } from "../tools/grep";
 import type { ScheduleDaemonStatus, ScheduleManager, StoredSchedule } from "../tools/schedule";
+import { executeSkill } from "../tools/skill";
 import { executeTodoWrite } from "../tools/todos";
 import { webFetch, webSearch } from "../tools/web";
 import type { AgentMode, TaskRequest, ToolResult } from "../types/index";
 import { type CustomSubagentConfig, getProviderId, loadValidSubAgents } from "../utils/settings";
+import { discoverSkills } from "../utils/skills";
 import type { LlmProvider } from "./client";
 import {
   type GenerateImageToolInput,
@@ -253,6 +257,27 @@ export function createTools(
       }),
       execute: async ({ todos }) => {
         return executeTodoWrite(todos, cwd());
+      },
+    }),
+
+    skill: tool({
+      description: [
+        "Load one engineering skill, a proven working method, into this conversation.",
+        "The system prompt lists skills with one-line descriptions; when the current task matches a skill's purpose (debugging a reported bug, planning a multi-step change, reviewing code, designing frontend, writing tests...), call skill with its name BEFORE diving in, then follow the returned instructions for the rest of the task.",
+        "It also returns the skill's folder, where its references/, templates/ and scripts/ live.",
+        "Call with no name (or an unknown name) to get the list of available skills.",
+      ].join(" "),
+      inputSchema: z.object({
+        name: z.string().optional().describe("Skill name exactly as listed, e.g. 'debugging-and-error-recovery'"),
+      }),
+      execute: async ({ name }) => {
+        const cwdPath = cwd();
+        const discovered = discoverSkills(cwdPath);
+        const active = loadActiveSkillNames(
+          os.homedir(),
+          discovered.map((entry) => entry.name),
+        );
+        return executeSkill({ name }, cwdPath, active);
       },
     }),
 

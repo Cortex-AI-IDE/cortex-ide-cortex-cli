@@ -3,6 +3,7 @@ import * as os from "os";
 import * as path from "path";
 import { ensureBundledSkills } from "../skills/materialize";
 import { findGitRoot } from "./git-root";
+import { rankForPrompt } from "./skill-rank";
 import { slugifySkillName } from "./skill-slug";
 
 export { slugifySkillName };
@@ -184,25 +185,88 @@ export function discoverSkills(projectRoot: string, options: DiscoverSkillsOptio
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const SKILLS_INSTRUCTIONS = `AGENT SKILLS (optional):
-The following <available_skills> list specialized workflows. Use them when they might help the user's request — not only on exact keyword matches.
-If a skill's description fits the task or could improve consistency, read that skill's instructions first using read_file with the path from <location>, then follow the SKILL.md body.
-Paths inside a skill (scripts/, references/, assets/) are relative to the skill directory (the folder containing SKILL.md); prefer absolute paths in tool calls.`;
+const SKILLS_INSTRUCTIONS = `## Skills available on demand
+Proven working methods you can load with the \`skill\` tool. When the current task matches one, call \`skill\` with its name FIRST and follow the returned instructions, do not wing a task a skill covers.
+The tool also returns the skill's folder, where its references/, templates/ and scripts/ live, so read those when a step calls for detail.`;
 
 /**
- * OpenCode-style XML catalog plus activation instructions for read_file.
- * Returns null if no skills. Active skills get one extra `<active>` line and are
- * otherwise identical, so a session with nothing active produces the same
- * catalog it produced before the active set existed.
+ * Above this many inactive skills the router stops describing all of them.
+ * 248 skills x ~160 chars is ~8k tokens on every single request, which is what
+ * this whole block exists to avoid.
  */
-export function formatSkillsForPrompt(skills: DiscoveredSkill[], activeNames: readonly string[] = []): string | null {
+export const SKILL_DESCRIPTION_LIMIT = 40;
+
+/** How many descriptions to pay for once past the limit. */
+export const SKILL_ROUTER_TOP_K = 30;
+
+const MAX_DESCRIPTION_CHARS = 160;
+
+function oneLineDescription(skill: DiscoveredSkill): string {
+  const flat = (skill.description ?? "").replace(/\s+/g, " ").trim();
+  if (flat.length <= MAX_DESCRIPTION_CHARS) return flat;
+  return `${flat.slice(0, MAX_DESCRIPTION_CHARS - 3)}...`;
+}
+
+function renderDescribed(skills: readonly DiscoveredSkill[]): string {
+  const parts = skills.map(
+    (s) =>
+      `  <skill>\n    <name>${escapeXml(s.name)}</name>\n    <description>${escapeXml(oneLineDescription(s))}</description>\n  </skill>`,
+  );
+  return `<available_skills>\n${parts.join("\n")}\n</available_skills>`;
+}
+
+/**
+ * The skill router: a compact, selective catalogue rather than a dump.
+ *
+ * Shape copied from Cortex Desktop (`get_skill_router_block`, agent_bridge.py):
+ *
+ * - Switched-on skills are excluded. Their full bodies are already in the
+ *   system prompt under "Active Skills", so listing them again is a waste.
+ * - Up to 40 inactive skills: every one gets a name and a one-line description.
+ * - Past 40: the request is ranked against the library, the top 30 keep their
+ *   descriptions, and everything else stays reachable as a bare name. A bare
+ *   list of 248 names is not a router, the model cannot tell `brandkit` from
+ *   `gpt-taste` without opening each, so it skips the block entirely.
+ * - With no query to rank against, it degrades to names only, which is still
+ *   far cheaper than the old full catalogue and never hides a skill.
+ *
+ * Returns null when every skill is already active, because then there is
+ * nothing to load and no block is worth spending tokens on.
+ */
+export function formatSkillsForPrompt(
+  skills: DiscoveredSkill[],
+  activeNames: readonly string[] = [],
+  query = "",
+): string | null {
   if (skills.length === 0) return null;
+
   const active = new Set(activeNames);
-  const parts = skills.map((s) => {
-    const activeLine = active.has(s.name) ? "\n    <active>true</active>" : "";
-    return `  <skill>\n    <name>${escapeXml(s.name)}</name>\n    <description>${escapeXml(s.description)}</description>\n    <location>${escapeXml(s.skillMdPath)}</location>${activeLine}\n  </skill>`;
-  });
-  return `${SKILLS_INSTRUCTIONS}\n\n<available_skills>\n${parts.join("\n")}\n</available_skills>`;
+  const inactive = skills.filter((s) => !active.has(s.name));
+  if (inactive.length === 0) return null;
+
+  let described: DiscoveredSkill[];
+  let namesOnly: string[];
+
+  if (inactive.length <= SKILL_DESCRIPTION_LIMIT) {
+    described = inactive;
+    namesOnly = [];
+  } else {
+    const ranked = query ? rankForPrompt(inactive, query, SKILL_ROUTER_TOP_K) : [];
+    const rankedNames = new Set(ranked.map((s) => s.name));
+    described = ranked;
+    namesOnly = inactive.filter((s) => !rankedNames.has(s.name)).map((s) => s.name);
+  }
+
+  const sections = [SKILLS_INSTRUCTIONS];
+  if (described.length > 0) {
+    sections.push(renderDescribed(described));
+  }
+  if (namesOnly.length > 0) {
+    sections.push(
+      `Also installed (names only, call \`skill\` with one to read what it does):\n${namesOnly.join(", ")}`,
+    );
+  }
+  return sections.join("\n\n");
 }
 
 /** Plain-text listing for /skills slash command in the TUI. */

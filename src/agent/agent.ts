@@ -1,6 +1,7 @@
 import { APICallError } from "@ai-sdk/provider";
 import { convertToBase64 } from "@ai-sdk/provider-utils";
-import { type ModelMessage, stepCountIs, streamText, type ToolSet } from "ai";
+import { type ModelMessage, stepCountIs, streamText, type ToolSet, tool } from "ai";
+import { z } from "zod";
 import { executeEventHooks } from "../hooks/index";
 import type {
   NotificationHookInput,
@@ -39,6 +40,7 @@ import { DEFAULT_MODEL, getModelInfo, normalizeModelId } from "../llm/models";
 import { toolSetToBatchTools } from "../llm/tool-schemas";
 import { createTools } from "../llm/tools";
 import { shutdownWorkspaceLspManager } from "../lsp/runtime";
+import { formatMcpPromptSection, planMcpTools, searchMcpTools } from "../mcp/defer";
 import { buildMcpToolSet } from "../mcp/runtime";
 import { readProjectMemory, updateConversationSummary, upsertMemoryEntry } from "../memory/project-memory";
 import { modelSupportsVision } from "../providers/catalog";
@@ -367,6 +369,34 @@ function modePrompt(mode: AgentMode): string {
     .replace(", computer for host desktop screenshot/input workflows", "");
 }
 
+/**
+ * Text of the most recent user message.
+ *
+ * The skill router ranks against this, so the catalogue spends its description
+ * budget on the skills that plausibly match what was actually asked. Returns ""
+ * when there is no user text, which makes the router fall back to names.
+ */
+function lastUserText(messages: readonly ModelMessage[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message || message.role !== "user") continue;
+    if (typeof message.content === "string") {
+      if (message.content.trim()) return message.content;
+      continue;
+    }
+    if (!Array.isArray(message.content)) continue;
+    const text = message.content
+      .map((part) => {
+        const candidate = part as { type?: string; text?: string };
+        return candidate.type === "text" && typeof candidate.text === "string" ? candidate.text : "";
+      })
+      .filter(Boolean)
+      .join(" ");
+    if (text.trim()) return text;
+  }
+  return "";
+}
+
 export function buildSystemPrompt(
   cwd: string,
   mode: AgentMode,
@@ -375,6 +405,13 @@ export function buildSystemPrompt(
   subagents?: CustomSubagentConfig[],
   sandboxSettings?: SandboxSettings,
   previousRecap?: string | null,
+  /**
+   * What the user asked this turn. Only used to rank the skill router: with
+   * 248 skills installed, describing all of them costs ~8k tokens per request,
+   * so the prompt ranks against the request and keeps descriptions for the 30
+   * most plausible. Empty means no ranking, and the router falls back to names.
+   */
+  query = "",
 ): string {
   const custom = loadCustomInstructions(cwd);
   const customSection = custom
@@ -386,7 +423,7 @@ export function buildSystemPrompt(
     undefined,
     discoveredSkills.map((skill) => skill.name),
   );
-  const skillsText = formatSkillsForPrompt(discoveredSkills, activeSkillNames);
+  const skillsText = formatSkillsForPrompt(discoveredSkills, activeSkillNames, query);
   const skillsSection = skillsText ? `\n\n${skillsText}\n` : "";
   const activeSkillsText = formatActiveSkillsPromptBlock(
     discoveredSkills.filter((skill) => activeSkillNames.includes(skill.name)),
@@ -545,7 +582,7 @@ function buildSubagentPrompt(
     "",
     `Delegated task: ${request.description}`,
     "",
-    buildSystemPrompt(cwd, mode, sandboxMode, undefined, subagents, sandboxSettings),
+    buildSystemPrompt(cwd, mode, sandboxMode, undefined, subagents, sandboxSettings, undefined, request.description),
   ].join("\n");
 }
 
@@ -619,6 +656,15 @@ export class Agent {
   private modelId: string;
   private maxTokens: number;
   private planContext: string | null = null;
+  /**
+   * MCP tools the model has loaded by searching, in deferred mode. Kept on the
+   * instance so a name survives across turns: that is what lets the search
+   * result become a real, callable tool on the next message.
+   */
+  private loadedMcpTools = new Set<string>();
+  /** Names and deferral state from the last MCP build, for the prompt section. */
+  private mcpNames: string[] = [];
+  private mcpDeferred = false;
   private subagentStatusListeners = new Set<(status: SubagentStatus | null) => void>();
   private sendTelegramFile: ((filePath: string) => Promise<ToolResult>) | null = null;
   private askUser: AskUserHandler | null = null;
@@ -865,6 +911,7 @@ export class Agent {
       undefined,
       this.bash.getSandboxSettings(),
       this.previousRecap,
+      lastUserText(this.messages),
     );
     const usedTokens = Math.min(contextWindow, estimateConversationTokens(system, this.messages, inFlightText));
     const remainingTokens = Math.max(0, contextWindow - usedTokens);
@@ -1508,7 +1555,7 @@ export class Agent {
 
     try {
       if (childMode === "agent" && childRuntime.modelInfo?.supportsClientTools !== false) {
-        const mcpBundle = await buildMcpToolSet(loadMcpServers());
+        const mcpBundle = await this.buildMcpTools(childRuntime.modelInfo?.contextWindow);
         closeMcp = mcpBundle.close;
         childTools = { ...childBaseTools, ...mcpBundle.tools };
         if (mcpBundle.errors.length > 0) {
@@ -1742,7 +1789,7 @@ export class Agent {
 
   /** The system prompt a chat turn sends (also what compaction measures against). */
   private buildTurnSystemPrompt(): string {
-    return applyModelConstraints(
+    const base = applyModelConstraints(
       buildSystemPrompt(
         this.bash.getCwd(),
         this.mode,
@@ -1751,9 +1798,89 @@ export class Agent {
         loadValidSubAgents(),
         this.bash.getSandboxSettings(),
         this.previousRecap,
+        lastUserText(this.messages),
       ),
       this.modelId,
     );
+    // Names and deferral state come from the last MCP build. On the very first
+    // message there is none yet, so the section is absent and the prompt is
+    // exactly what it was before this feature.
+    const mcpSection = formatMcpPromptSection(this.mcpNames, this.mcpDeferred);
+    return mcpSection ? `${base}\n\n${mcpSection}` : base;
+  }
+
+  /**
+   * MCP tools for this step, with deferral above the context budget.
+   *
+   * Below budget every tool is sent with its parameters, as before. Above it
+   * only the tools the model has already loaded are sent, plus a search tool:
+   * sending a browser server's 25 full schemas every step is what pushed turns
+   * past the window. `loadedMcpTools` is on the instance, so a search result
+   * becomes callable on the next message.
+   */
+  private async buildMcpTools(contextWindow?: number): Promise<{
+    tools: ToolSet;
+    errors: string[];
+    close: () => Promise<void>;
+    deferred: boolean;
+    names: string[];
+  }> {
+    const bundle = await buildMcpToolSet(loadMcpServers());
+    const plan = planMcpTools({
+      tools: bundle.tools,
+      contextWindow,
+      loaded: this.loadedMcpTools,
+      query: lastUserText(this.messages),
+    });
+
+    this.mcpNames = plan.names;
+    this.mcpDeferred = plan.deferred;
+
+    if (!plan.deferred) {
+      return {
+        tools: plan.tools,
+        errors: bundle.errors,
+        close: bundle.close,
+        deferred: false,
+        names: plan.names,
+      };
+    }
+
+    const searchTool = tool({
+      description: [
+        `Load the definition of a connected MCP tool. ${plan.names.length} tools are available but their parameters are not loaded, to keep each request small.`,
+        "Pass `select:mcp_<server>__<tool>` for an exact tool, comma-separated for several, or keywords such as `screenshot element`.",
+        "The matching tools become callable from your next message; call this before using any MCP tool you have not loaded.",
+      ].join(" "),
+      inputSchema: z.object({
+        query: z.string().describe("select:mcp__server__tool, a comma-separated list, or keywords"),
+      }),
+      execute: async ({ query }) => {
+        const hits = searchMcpTools(bundle.tools, query);
+        if (hits.length === 0) {
+          return {
+            success: false,
+            error: `No MCP tool matched "${query}". Try keywords or select:mcp__<server>__<tool>.`,
+          };
+        }
+        for (const hit of hits) this.loadedMcpTools.add(hit.name);
+        return {
+          success: true,
+          output: [
+            `Loaded ${hits.length} MCP tool(s). They are callable from your next message:`,
+            ...hits.map((hit) => `- ${hit.name}: ${hit.description}`),
+          ].join("\n"),
+        };
+      },
+    });
+
+    return {
+      tools: { ...plan.tools, mcp_tool_search: searchTool },
+      errors: bundle.errors,
+      close: bundle.close,
+      deferred: true,
+      names: plan.names,
+    };
   }
 
   /**
@@ -1882,7 +2009,7 @@ export class Agent {
         });
         let tools: ToolSet = runtime.modelInfo?.supportsClientTools === false ? {} : baseTools;
         if (this.mode === "agent" && runtime.modelInfo?.supportsClientTools !== false) {
-          const mcpBundle = await buildMcpToolSet(loadMcpServers());
+          const mcpBundle = await this.buildMcpTools(runtime.modelInfo?.contextWindow);
           closeMcp = mcpBundle.close;
           tools = { ...baseTools, ...mcpBundle.tools };
           if (mcpBundle.errors.length > 0) {
@@ -2183,7 +2310,7 @@ export class Agent {
           });
           let tools: ToolSet = runtime.modelInfo?.supportsClientTools === false ? {} : baseTools;
           if (this.mode === "agent" && runtime.modelInfo?.supportsClientTools !== false) {
-            const mcpBundle = await buildMcpToolSet(loadMcpServers());
+            const mcpBundle = await this.buildMcpTools(runtime.modelInfo?.contextWindow);
             closeMcp = mcpBundle.close;
             tools = { ...baseTools, ...mcpBundle.tools };
             if (mcpBundle.errors.length > 0) {

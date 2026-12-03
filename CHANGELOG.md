@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- The `skill` tool. The system prompt no longer carries every skill's description and path; when a task matches a listed skill, the model calls `skill` with its name and gets the body, the folder, and the paths of its reference files. A skill the user already switched on is not resent, because its body is already inlined under `Active Skills`.
+- MCP deferral. When the connected servers' tool definitions exceed `max(4000, 10% of the context window)` tokens, the request carries only the tools already loaded plus an `mcp_tool_search` tool, and the prompt lists every tool by name per server. Anything the user names in their message is loaded up front, so a named tool never costs a lookup turn.
+
+### Changed
+- The skills catalogue is now a router rather than a dump. It lists only inactive skills, describes at most 30 of them ranked against the user's request, and keeps the rest reachable as bare names. Measured on the 248 bundled skills, the block went from 106.3 KB (about 27k tokens) per request to 11.7 KB (about 3k), an 89% reduction, and to 5.2 KB when there is nothing to rank against.
+- `/skills` still lists every skill with its scope and path. The router only affects what the model is given automatically.
+
+### Fixed
+- In the `/skills` picker, pressing Space while searching no longer switches off the active skills the search hides.
+- The `/skills` picker opens on the first switched-on skill instead of row 0, so an active skill no longer looks missing.
+- The last row of the "/" palette and the model picker is no longer clipped by the border.
+
 ## [1.1.12] - 2026-12-02
 
 ### Added
