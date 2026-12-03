@@ -66,12 +66,20 @@ if ($Binary) {
   # Older Windows PowerShell defaults to TLS 1.0, which GitHub refuses.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+  # Both files come from one tagged release. "latest/download" can still point
+  # at the previous release right after a publish, so the exe and checksums.txt
+  # came from different versions and the check failed.
   if ($Version) {
     $Version = $Version.TrimStart("v")
-    $base = "https://github.com/$Repo/releases/download/$TagPrefix$Version"
   } else {
-    $base = "https://github.com/$Repo/releases/latest/download"
+    try {
+      $latest = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest"
+      $Version = ([string]$latest.tag_name).Substring($TagPrefix.Length)
+    } catch {
+      $Version = $null
+    }
   }
+  $base = if ($Version) { "https://github.com/$Repo/releases/download/$TagPrefix$Version" } else { "https://github.com/$Repo/releases/latest/download" }
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("cortex-install-" + [Guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -82,14 +90,9 @@ if ($Binary) {
     # Counted download first (it needs the version number); GitHub directly
     # if cortex-ide.app is unreachable. checksums.txt always comes from GitHub.
     $counted = $false
-    if ($DownloadBase -and $DownloadBase -ne "off" -and $Repo -eq $DEFAULT_REPO) {
+    if ($Version -and $DownloadBase -and $DownloadBase -ne "off" -and $Repo -eq $DEFAULT_REPO) {
       try {
-        $v = $Version
-        if (-not $v) {
-          $latest = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest"
-          $v = ([string]$latest.tag_name).Substring($TagPrefix.Length)
-        }
-        Invoke-WebRequest -UseBasicParsing -Headers $CountedHeaders -Uri "$DownloadBase/$AssetName`?v=$v&via=install" -OutFile $exe
+        Invoke-WebRequest -UseBasicParsing -Headers $CountedHeaders -Uri "$DownloadBase/$AssetName`?v=$Version&via=install" -OutFile $exe
         $counted = $true
       } catch {
         $counted = $false

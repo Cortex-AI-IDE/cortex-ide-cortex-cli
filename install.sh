@@ -393,7 +393,9 @@ resolve_release_version() {
   if [[ -z "$active_version" ]]; then
     die "Failed to resolve the latest Cortex CLI release version."
   fi
-  RELEASE_BASE_URL="https://github.com/${REPO}/releases/latest/download"
+  # Pin to the tag: right after a publish "latest/download" can still serve the
+  # previous release, which made the binary and checksums.txt disagree.
+  RELEASE_BASE_URL="https://github.com/${REPO}/releases/download/${TAG_PREFIX}${active_version}"
   warn_if_prerelease "$active_version"
 }
 

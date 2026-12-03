@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.16] - 2026-12-03
+
+### Fixed
+- `install.ps1` and `install.sh` could stop with "Checksum mismatch" right after a release was published. They took the binary's version from the GitHub API but `checksums.txt` from `releases/latest/download`, which can still serve the previous release for a while, so the two came from different versions. Both files now come from the one tagged release (`releases/download/cortex@<version>/`).
+
 ## [1.1.15] - 2026-12-03
 
 ### Fixed
