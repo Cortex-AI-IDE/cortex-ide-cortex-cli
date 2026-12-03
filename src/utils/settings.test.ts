@@ -2,13 +2,21 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pointHomeAt } from "../test/fake-home";
 
-const originalHome = process.env.HOME;
+let restoreHome: (() => void) | null = null;
 
+/**
+ * `settings.ts` snapshots `os.homedir()` into USER_DIR when it is imported, so
+ * the temp home has to be in place before the import. The os mock alone is not
+ * enough on Windows, where os.homedir() reads USERPROFILE: pointHomeAt sets
+ * every name the platforms consult.
+ */
 async function importLoadResumeLatest(mockedHome: string) {
+  restoreHome?.();
+  restoreHome = pointHomeAt(mockedHome);
   vi.resetModules();
   vi.doUnmock("os");
-  process.env.HOME = mockedHome;
   vi.doMock("os", async () => {
     const actual = await vi.importActual<typeof import("os")>("os");
     return {
@@ -28,7 +36,8 @@ function writeUserSettings(home: string, data: unknown): void {
 }
 
 afterEach(() => {
-  process.env.HOME = originalHome;
+  restoreHome?.();
+  restoreHome = null;
   vi.restoreAllMocks();
   vi.resetModules();
   vi.doUnmock("os");
@@ -73,9 +82,10 @@ describe("loadResumeLatest", () => {
 
 describe("provider resolution", () => {
   async function importSettings(mockedHome: string) {
+    restoreHome?.();
+    restoreHome = pointHomeAt(mockedHome);
     vi.resetModules();
     vi.doUnmock("os");
-    process.env.HOME = mockedHome;
     vi.doMock("os", async () => {
       const actual = await vi.importActual<typeof import("os")>("os");
       return { ...actual, homedir: () => mockedHome };

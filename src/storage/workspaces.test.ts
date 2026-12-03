@@ -8,12 +8,15 @@ import { listWorkspaces } from "./workspaces";
 const originalDbPath = process.env.CORTEX_DB_PATH;
 
 describe("listWorkspaces", () => {
-  const tempRoot = path.join(os.tmpdir(), "cortex-workspace-tests");
+  let tempRoot = "";
   let tempDbDir = "";
   let liveDir = "";
 
   beforeEach(() => {
-    fs.mkdirSync(tempRoot, { recursive: true });
+    // A fixed parent under os.tmpdir() was shared by every run, and afterEach
+    // removed it: two concurrent suites deleted each other's directories and one
+    // failed with "ENOENT: mkdir /tmp/cortex-workspace-tests". Unique per test.
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-workspace-tests-"));
     tempDbDir = fs.mkdtempSync(path.join(tempRoot, "db-"));
     liveDir = fs.mkdtempSync(path.join(tempRoot, "live-"));
     process.env.CORTEX_DB_PATH = path.join(tempDbDir, "cortex.db");
@@ -24,9 +27,7 @@ describe("listWorkspaces", () => {
     closeDatabase();
     if (originalDbPath === undefined) delete process.env.CORTEX_DB_PATH;
     else process.env.CORTEX_DB_PATH = originalDbPath;
-    fs.rmSync(tempDbDir, { recursive: true, force: true });
-    fs.rmSync(liveDir, { recursive: true, force: true });
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   function insertWorkspace(name: string, canonicalPath: string, lastSeenAt: string) {

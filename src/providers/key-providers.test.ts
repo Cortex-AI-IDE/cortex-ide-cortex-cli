@@ -2,6 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pointHomeAt } from "../test/fake-home";
 
 const CATALOG = {
   version: "v1",
@@ -41,8 +42,16 @@ function home(files: Record<string, unknown>): string {
   return dir;
 }
 
+let restoreHome: (() => void) | null = null;
+
+/**
+ * The provider catalogs are read from `os.homedir()` when the module loads.
+ * Setting HOME alone is a POSIX assumption: on Windows os.homedir() reads
+ * USERPROFILE, so the temp home was ignored and the real one was read.
+ */
 async function importWithHome(dir: string) {
-  vi.stubEnv("HOME", dir);
+  restoreHome?.();
+  restoreHome = pointHomeAt(dir);
   vi.resetModules();
   vi.doMock("os", async () => {
     const actual = await vi.importActual<typeof import("os")>("os");
@@ -52,10 +61,14 @@ async function importWithHome(dir: string) {
 }
 
 afterEach(() => {
+  restoreHome?.();
+  restoreHome = null;
   vi.unstubAllEnvs();
   vi.doUnmock("os");
   vi.resetModules();
-  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
 
 describe("getKeyProviders", () => {

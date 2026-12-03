@@ -49,10 +49,16 @@ afterEach(() => {
   restoreHome?.();
   restoreHome = null;
   for (const dir of tempDirs.splice(0)) {
-    // Windows sometimes still has a handle on the directory for a moment, which
-    // makes a plain rmSync throw EBUSY. maxRetries is a Windows-only option and
-    // is ignored elsewhere, so this costs nothing on the other platforms.
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    try {
+      // Windows keeps a directory handle for a moment after its last use and
+      // rmdir then reports EBUSY; maxRetries is a Windows-only option, so this
+      // costs nothing elsewhere. If it still fails, a leaked temp directory must
+      // not turn an assertion that already passed into a red test - the runner
+      // cleans its own temp directory up.
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // Left to the runner's cleanup.
+    }
   }
   vi.restoreAllMocks();
   vi.resetModules();
