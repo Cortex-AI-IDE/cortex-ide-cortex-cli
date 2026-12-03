@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.18] - 2026-12-03
+
+Ships everything listed under 1.1.17. That release never published: its macOS Intel build hung in `bun install` and held the release.
+
+### Fixed
+- Release builds: a stuck dependency install is cut off after 4 minutes and retried once with a clean package cache, and every release job now stops after 20 minutes instead of GitHub's 6-hour default.
+
 ## [1.1.17] - 2026-12-03
 
 ### Added
