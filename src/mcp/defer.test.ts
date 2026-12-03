@@ -101,6 +101,15 @@ describe("planMcpTools", () => {
     expect(plan.names).toHaveLength(100);
   });
 
+  it("adds newly loaded tools at the end, so the tools already sent keep their order", () => {
+    const tools = manyTools(100);
+    const loaded = new Set(["mcp__server__tool_50"]);
+    planMcpTools({ tools, contextWindow: 128_000, loaded });
+    loaded.add("mcp__server__tool_3");
+    const plan = planMcpTools({ tools, contextWindow: 128_000, loaded });
+    expect(Object.keys(plan.tools)).toEqual(["mcp__server__tool_50", "mcp__server__tool_3"]);
+  });
+
   it("sends nothing but the search tool when over budget and nothing is loaded", () => {
     const plan = planMcpTools({ tools: manyTools(100), contextWindow: 128_000, loaded: new Set() });
     expect(plan.deferred).toBe(true);

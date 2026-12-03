@@ -114,9 +114,11 @@ export function planMcpTools(options: {
     return { tools, deferred: false, names };
   }
 
+  // In load order, not catalogue order: a newly loaded tool goes last, so the
+  // tools already sent keep their place and the provider's prompt cache holds.
   const selected: ToolSet = {};
-  for (const name of names) {
-    if (loaded.has(name)) selected[name] = tools[name];
+  for (const name of loaded) {
+    if (name in tools) selected[name] = tools[name];
   }
   return { tools: selected, deferred: true, names };
 }

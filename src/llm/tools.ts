@@ -1,3 +1,4 @@
+import { isAbsolute, resolve as resolvePath } from "node:path";
 import { generateText, type ToolSet, tool } from "ai";
 import * as os from "os";
 import { z } from "zod";
@@ -27,9 +28,11 @@ import {
 import { editFile, readFile, writeFile } from "../tools/file";
 import { executeGlob } from "../tools/glob";
 import { executeGrep } from "../tools/grep";
+import type { ReadTracker } from "../tools/read-tracker";
 import type { ScheduleDaemonStatus, ScheduleManager, StoredSchedule } from "../tools/schedule";
 import { executeSkill } from "../tools/skill";
 import { executeTodoWrite } from "../tools/todos";
+import { capToolOutputs } from "../tools/tool-output";
 import { webFetch, webSearch } from "../tools/web";
 import type { AgentMode, TaskRequest, ToolResult } from "../types/index";
 import { type CustomSubagentConfig, getProviderId, loadValidSubAgents } from "../utils/settings";
@@ -59,6 +62,8 @@ interface CreateToolsOptions {
   sessionId?: string;
   providerId?: ProviderId;
   askUser?: AskUserHandler;
+  /** Turns a repeat read of an unchanged file into a short note; owned by the agent. */
+  readTracker?: ReadTracker;
 }
 
 /**
@@ -201,14 +206,20 @@ export function createTools(
 
     read_file: tool({
       description:
-        "Read the contents of a file. Returns numbered lines with a header showing the range and total line count. Use start_line/end_line to read specific sections of large files iteratively.",
+        "Read the contents of a file. Returns numbered lines with a header showing the range and total line count. One call returns at most 2000 lines or 50 KB; when there is more, the result ends with the start_line to continue from. Use start_line/end_line to read specific sections, and grep to find content in large files.",
       inputSchema: z.object({
         path: z.string().describe("File path (relative to cwd or absolute)"),
         start_line: z.number().optional().describe("First line to read (1-indexed, default: 1)"),
         end_line: z.number().optional().describe("Last line to read (inclusive, default: end of file)"),
       }),
       execute: async ({ path, start_line, end_line }) => {
-        return readFile(path, cwd(), start_line, end_line);
+        const tracker = options.readTracker;
+        const full = isAbsolute(path) ? path : resolvePath(cwd(), path);
+        const note = tracker?.unchangedNote(full, start_line, end_line);
+        if (note) return { success: true, output: note };
+        const result = readFile(path, cwd(), start_line, end_line);
+        if (result.success) tracker?.record(full, start_line, end_line);
+        return result;
       },
     }),
 
@@ -1008,7 +1019,8 @@ export function createTools(
     for (const name of Object.keys(tools)) if (name.startsWith("computer_")) delete tools[name];
   }
 
-  return tools;
+  // Every result is capped before the model sees it; read_file pages itself.
+  return capToolOutputs(tools, { skip: ["read_file"] });
 }
 
 function formatScheduleList(schedules: StoredSchedule[], daemonStatus: ScheduleDaemonStatus): string {

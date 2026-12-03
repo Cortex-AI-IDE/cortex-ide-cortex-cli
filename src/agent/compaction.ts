@@ -319,6 +319,81 @@ function shortenToolResultMessage(message: ModelMessage): { message: ModelMessag
   return { message: { ...message, content } as ModelMessage, saved };
 }
 
+/** What an old tool result is replaced with; the call itself stays in the history. */
+export const CLEARED_TOOL_RESULT = "[Old tool result content cleared. Run the tool again if you need it.]";
+
+/** Tools whose output can be fetched again, so an old copy is safe to clear. */
+const CLEARABLE_TOOLS = new Set([
+  "read_file",
+  "bash",
+  "grep",
+  "glob",
+  "web_fetch",
+  "search_web",
+  "search_x",
+  "process_logs",
+  "mcp_tool_search",
+]);
+
+function isClearable(toolName: unknown): boolean {
+  return typeof toolName === "string" && (CLEARABLE_TOOLS.has(toolName) || toolName.startsWith("mcp_"));
+}
+
+function isCleared(output: unknown): boolean {
+  return isRecord(output) && isRecord(output.value) && output.value.output === CLEARED_TOOL_RESULT;
+}
+
+/**
+ * Replace old, re-fetchable tool results with a short note (Cortex Desktop's
+ * micro-compaction). Walking back from the newest, results are kept whole until
+ * `keepTokens` of tool output; older ones are cleared. Nothing changes until
+ * clearing would free at least `minClearTokens`, because every clear changes
+ * the start of the history and costs one prompt-cache miss. Returns null when
+ * nothing changed.
+ */
+export function clearOldToolResults(
+  messages: ModelMessage[],
+  options: { keepTokens?: number; minClearTokens?: number } = {},
+): ModelMessage[] | null {
+  const keepTokens = options.keepTokens ?? 40_000;
+  const minClearTokens = options.minClearTokens ?? 20_000;
+  let kept = 0;
+  let freed = 0;
+  const clear = new Set<string>();
+
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== "tool" || !Array.isArray(message.content)) continue;
+    const parts = message.content as unknown[];
+    for (let j = parts.length - 1; j >= 0; j--) {
+      const part = parts[j];
+      if (!isRecord(part) || part.type !== "tool-result" || !isClearable(part.toolName) || isCleared(part.output)) {
+        continue;
+      }
+      const tokens = estimateToolOutputTokens(part.output);
+      // The newest result always stays, however large: it is what the model is working on.
+      if (kept === 0 || kept + tokens <= keepTokens) {
+        kept += tokens;
+      } else {
+        clear.add(String(part.toolCallId));
+        freed += tokens;
+      }
+    }
+  }
+  if (freed < minClearTokens) return null;
+
+  return messages.map((message) => {
+    if (message.role !== "tool" || !Array.isArray(message.content)) return message;
+    let changed = false;
+    const content = (message.content as unknown[]).map((part) => {
+      if (!isRecord(part) || part.type !== "tool-result" || !clear.has(String(part.toolCallId))) return part;
+      changed = true;
+      return { ...part, output: { type: "json", value: { success: true, output: CLEARED_TOOL_RESULT } } };
+    });
+    return changed ? ({ ...message, content } as ModelMessage) : message;
+  });
+}
+
 /**
  * Shortens older tool results, oldest first, until the estimate fits under
  * `targetTokens`. Runs between the tool steps of one turn, where full

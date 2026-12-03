@@ -1,5 +1,6 @@
 import { RGBA, SyntaxStyle } from "@opentui/core";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
+import { splitStreamBlocks } from "./stream-blocks";
 import type { Theme } from "./theme";
 
 function buildSyntaxStyle(t: Theme): SyntaxStyle {
@@ -54,5 +55,24 @@ export function Markdown({ content, t }: { content: string; t: Theme }) {
       tableOptions={tables}
       flexShrink={0}
     />
+  );
+}
+
+const MemoMarkdown = memo(Markdown);
+
+/**
+ * The reply while it streams: finished blocks render once each (memoised) and
+ * only the paragraph being written is re-parsed per frame (splitStreamBlocks).
+ */
+export function StreamingMarkdown({ content, t }: { content: string; t: Theme }) {
+  const { blocks, tail } = useMemo(() => splitStreamBlocks(content), [content]);
+  return (
+    <box flexDirection="column" gap={1} flexShrink={0}>
+      {blocks.map((block, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: blocks only append, so an index names the same block every frame
+        <MemoMarkdown key={i} content={block} t={t} />
+      ))}
+      {tail ? <Markdown content={tail} t={t} /> : null}
+    </box>
   );
 }
