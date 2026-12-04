@@ -444,7 +444,9 @@ describe("pendingWindowsUpdate", () => {
     fs.writeFileSync(path.join(leftover, "cortex-windows-x64.exe"), "new binary");
     fs.writeFileSync(path.join(leftover, "apply-update.ps1"), "# swap");
 
-    const found = im.findPendingWindowsUpdate(tempRoot, binaryPath);
+    // Pass the asset name explicitly so the test does not depend on the host
+    // platform's default target (which is cortex-linux-x64 on CI's Linux runners).
+    const found = im.findPendingWindowsUpdate(tempRoot, binaryPath, "cortex-windows-x64.exe");
     expect(found?.downloadedPath).toBe(path.join(leftover, "cortex-windows-x64.exe"));
     expect(found?.tempDir).toBe(leftover);
   });
@@ -462,7 +464,7 @@ describe("pendingWindowsUpdate", () => {
     fs.mkdirSync(partial, { recursive: true });
     fs.writeFileSync(path.join(partial, "cortex-windows-x64.exe"), "tiny");
 
-    expect(im.findPendingWindowsUpdate(tempRoot, binaryPath)).toBeNull();
+    expect(im.findPendingWindowsUpdate(tempRoot, binaryPath, "cortex-windows-x64.exe")).toBeNull();
   });
 });
 
