@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.20] - 2026-12-04
+
+### Fixed
+- Child processes no longer outlive the CLI on Windows. `child.kill()` only ends the shell there, so `node.exe` grandchildren started by bash, hooks, LSP servers and MCP stdio servers survived every session and accumulated in the background. Those children are now registered and their whole tree is stopped on exit, using `taskkill /T /F` on Windows and a plain signal to the child elsewhere. The synchronous tree helpers are now real synchronous implementations so they still work while the process is exiting.
+- The skill tests no longer walk out of their temporary directory. `listProjectSkillRoots` walks upward until it finds a `.git`, and with no marker in the temp root it reached the filesystem root and loaded the developer's own `~/.agents/skills` as project scope, overriding the bundled-skill fixtures. Both suites now create a `.git` marker in their temp root, and the skills tests pass an explicit `userSkillsDir`.
+
+### Performance
+- `loadUserSettings` is cached by path, modification time and size, and the entry is invalidated when settings are saved. The render path called it on every frame, so the settings file was read from disk continuously during a session.
+- The git file listing for `@` completion uses async `execFile` instead of blocking `execSync`, so a slow or large repository no longer stalls the event loop while the prompt is open.
+- The typeahead skips its re-scan when the prompt text has not changed, and its poll interval is 150 ms instead of 100 ms. The notification poller uses a cheap directory probe to skip a full read-and-parse pass when there are no delegations.
+
 ## [1.1.19] - 2026-12-03
 
 ### Performance
