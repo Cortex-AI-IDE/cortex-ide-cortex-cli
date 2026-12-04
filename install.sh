@@ -390,6 +390,15 @@ resolve_release_version() {
   tag=$(curl -fsSL "${RELEASES_API}/latest" \
     | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
     | head -n 1)
+  # The unauthenticated API allows 60 requests an hour per IP; once that is
+  # spent it answers 403 and the tag comes back empty. /releases/latest
+  # redirects to the tag and carries no such limit, so it is the fallback.
+  if [[ -z "$tag" ]]; then
+    tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+      "https://github.com/${REPO}/releases/latest" 2>/dev/null \
+      | sed -n 's#.*/releases/tag/##p')
+    [[ -n "$tag" ]] && note "GitHub API rate limit reached; resolved the version from the release redirect."
+  fi
   active_version="${tag#"$TAG_PREFIX"}"
   if [[ -z "$active_version" ]]; then
     die "Failed to resolve the latest Cortex CLI release version."

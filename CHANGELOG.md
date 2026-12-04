@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.1.24] - 2026-12-05
+
+### Fixed
+- The installers no longer fail when GitHub's unauthenticated API is rate-limited (HTTP 403). `install.sh` (Linux, macOS) and `install.ps1` (Windows) now resolve the release tag from the `releases/latest` redirect, which has no such limit, the same fallback `cortex update` already uses. Previously `install.sh` aborted with `curl: (22) ... error: 403`, and `install.ps1` dropped to `releases/latest/download`, which can still point at the previous release right after a publish and mix the exe and `checksums.txt` from two versions.
+
 ## [1.1.23] - 2026-12-04
 
 ### Fixed

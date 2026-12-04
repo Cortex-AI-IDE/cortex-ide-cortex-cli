@@ -103,6 +103,30 @@ function Save-Download([string]$Uri, [string]$OutFile, [hashtable]$Headers = @{}
   }
 }
 
+# The latest release tag, read from GitHub's HTML redirect instead of the API.
+#
+# The unauthenticated API allows 60 requests an hour per IP; once that is spent
+# it answers 403 and the tag is unavailable, so the install fell back to
+# "releases/latest/download" - which can still point at the previous release
+# right after a publish, mixing the exe and checksums.txt from two versions.
+# /releases/latest redirects to the tag and carries no such limit, so it pins
+# the install to one release the way install.sh and `cortex update` do.
+function Resolve-LatestTag {
+  try {
+    $request = [Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+    $request.AllowAutoRedirect = $false
+    $request.UserAgent = "cortex-install"
+    $response = $request.GetResponse()
+    try {
+      $location = $response.Headers["Location"]
+    } finally {
+      $response.Close()
+    }
+    if ($location -and ($location -match "/releases/tag/([^/?#]+)")) { return $Matches[1] }
+  } catch { }
+  return $null
+}
+
 $arch = $env:PROCESSOR_ARCHITECTURE
 if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
 if ($arch -notin @("AMD64", "ARM64")) { Fail "Unsupported architecture: $arch (Cortex CLI needs 64-bit Windows)." }
@@ -129,6 +153,14 @@ if ($Binary) {
       $Version = ([string]$latest.tag_name).Substring($TagPrefix.Length)
     } catch {
       $Version = $null
+    }
+    # Rate-limited or unreachable API: the redirect still names the tag.
+    if (-not $Version) {
+      $tag = Resolve-LatestTag
+      if ($tag) {
+        $Version = if ($tag.StartsWith($TagPrefix)) { $tag.Substring($TagPrefix.Length) } else { $tag.TrimStart("v") }
+        Write-Host "GitHub API rate limit reached; resolved the version from the release redirect." -ForegroundColor DarkGray
+      }
     }
   }
   $base = if ($Version) { "https://github.com/$Repo/releases/download/$TagPrefix$Version" } else { "https://github.com/$Repo/releases/latest/download" }
