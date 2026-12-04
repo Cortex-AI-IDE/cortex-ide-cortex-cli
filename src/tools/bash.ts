@@ -6,6 +6,7 @@ import path from "path";
 import { executeEventHooks } from "../hooks/index";
 import type { CwdChangedHookInput } from "../hooks/types";
 import type { ToolResult } from "../types/index";
+import { trackChild, untrackChild } from "../utils/child-registry";
 import { killTree } from "../utils/process-control";
 import type { SandboxMode, SandboxSettings } from "../utils/settings";
 import { getShell } from "./shell";
@@ -117,6 +118,7 @@ export class BashTool {
             env: { ...process.env, FORCE_COLOR: "0" },
           },
           (err, stdout, stderr) => {
+            untrackChild(child);
             if (aborted || abortSignal?.aborted) {
               finish({ success: false, error: "[Cancelled]" });
               return;
@@ -154,6 +156,7 @@ export class BashTool {
         };
 
         abortSignal?.addEventListener("abort", onAbort, { once: true });
+        trackChild(child);
       });
     } catch (err: unknown) {
       if (err && typeof err === "object" && "stdout" in err) {
@@ -212,15 +215,21 @@ export class BashTool {
       };
 
       child.on("exit", (code) => {
+        untrackChild(child);
         entry.alive = false;
         entry.exitCode = code;
         logStream.end();
       });
 
       child.on("error", () => {
+        untrackChild(child);
         entry.alive = false;
         logStream.end();
       });
+
+      // A background dev server is the classic Windows orphan: the shell dies
+      // with the CLI and the node.exe under it keeps the port and the CPU.
+      trackChild(child);
 
       this.bgProcesses.set(id, entry);
 

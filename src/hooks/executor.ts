@@ -1,5 +1,7 @@
 import { spawn } from "child_process";
 import { getShell, type ShellSpec } from "../tools/shell.js";
+import { trackChild, untrackChild } from "../utils/child-registry.js";
+import { killTree } from "../utils/process-control.js";
 import type { AggregatedHookResult, CommandHook, HookInput, HookOutput, HookResult } from "./types.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -61,6 +63,9 @@ export function execCommandHook(
       windowsHide: true,
       env: { ...process.env, CORTEX_HOOK_EVENT: input.hook_event_name },
     });
+    // A hook is a shell command, so it can start its own children. On Windows
+    // killing the shell left those behind on every timeout and abort.
+    trackChild(child);
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();
@@ -81,6 +86,7 @@ export function execCommandHook(
     });
 
     child.on("close", (code) => {
+      untrackChild(child);
       const exitCode = code ?? null;
       const output = parseHookOutput(stdout);
 
@@ -129,17 +135,11 @@ export function execCommandHook(
     }
 
     const timeoutTimer = setTimeout(() => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already exited */
-      }
+      // killTree walks the whole tree on Windows, where child.kill only ends
+      // the shell and leaves the hook's own children running.
+      killTree(child, "SIGTERM");
       killTimer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* already exited */
-        }
+        killTree(child, "SIGKILL");
       }, 3_000);
       finish({
         outcome: "non_blocking_error",
@@ -150,11 +150,7 @@ export function execCommandHook(
     }, timeoutMs);
 
     const onAbort = () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already exited */
-      }
+      killTree(child, "SIGTERM");
       finish({ outcome: "cancelled", exitCode: null, command: hook.command });
     };
     signal?.addEventListener("abort", onAbort, { once: true });

@@ -7,6 +7,8 @@ import {
   StreamMessageWriter,
 } from "vscode-jsonrpc/node";
 import type { Diagnostic } from "vscode-languageserver-types";
+import { trackChild, untrackChild } from "../utils/child-registry";
+import { killTree } from "../utils/process-control";
 import type { LspDiagnostic, LspLaunchSpec } from "./types";
 
 export interface LspClientOptions {
@@ -127,11 +129,10 @@ export async function createLspClientSession(options: LspClientOptions): Promise
     await connection.sendNotification("initialized", {});
   } catch (error) {
     connection.dispose();
-    try {
-      childProcess.kill("SIGTERM");
-    } catch {
-      // Already exited.
-    }
+    // The language server is a shell wrapper (npx.cmd on Windows), so killing
+    // the shell alone leaves the real server running.
+    killTree(childProcess, "SIGTERM");
+    untrackChild(childProcess);
     throw error;
   }
 
@@ -247,11 +248,11 @@ export async function createLspClientSession(options: LspClientOptions): Promise
         // Best-effort during shutdown.
       }
       connection.dispose();
-      try {
-        childProcess.kill("SIGTERM");
-      } catch {
-        // Process may have already exited.
-      }
+      // Same reason as the initialize failure path: the process may be a shell
+      // wrapper, so the whole tree has to go or the server keeps the port and
+      // the CPU.
+      killTree(childProcess, "SIGTERM");
+      untrackChild(childProcess);
     },
   };
 }
@@ -288,6 +289,7 @@ async function spawnProcess(launch: LspLaunchSpec, cwd: string): Promise<ChildPr
     child.once("error", onError);
   });
 
+  trackChild(child);
   return child;
 }
 

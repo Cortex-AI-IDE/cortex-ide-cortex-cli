@@ -50,7 +50,18 @@ interface StartDelegationOptions {
 }
 
 export class DelegationManager {
+  /** Resolved delegations dir, so the 2s notification poll is not a mkdir each time. */
+  private cachedDir: { cwd: string; dir: string } | null = null;
+
   constructor(private readonly getCwd: () => string) {}
+
+  private async delegationsDir(): Promise<string> {
+    const cwd = this.getCwd();
+    if (this.cachedDir?.cwd === cwd) return this.cachedDir.dir;
+    const dir = await ensureDelegationsDir(cwd);
+    this.cachedDir = { cwd, dir };
+    return dir;
+  }
 
   async start(request: TaskRequest, options: StartDelegationOptions): Promise<ToolResult> {
     if (process.env.CORTEX_BACKGROUND_CHILD === "1") {
@@ -137,7 +148,7 @@ export class DelegationManager {
   }
 
   async list(): Promise<DelegationRun[]> {
-    const dir = await ensureDelegationsDir(this.getCwd());
+    const dir = await this.delegationsDir();
     const files = await readDelegationFiles(dir);
     const items = await Promise.all(files.map(async (file) => readRecord(path.join(dir, file))));
 
@@ -168,7 +179,7 @@ export class DelegationManager {
   }
 
   async consumeNotifications(): Promise<DelegationNotification[]> {
-    const dir = await ensureDelegationsDir(this.getCwd());
+    const dir = await this.delegationsDir();
     const files = await readDelegationFiles(dir);
     const notifications: DelegationNotification[] = [];
 
@@ -188,8 +199,28 @@ export class DelegationManager {
     return notifications.sort((a, b) => a.id.localeCompare(b.id));
   }
 
+  /**
+   * Cheap "is there anything to look at" check for the UI poller.
+   *
+   * `consumeNotifications()` reads and parses every delegation JSON, which is
+   * the right cost when there is work to notice and pure waste when there is
+   * not. Most sessions never start a delegation, so the poller uses this to
+   * back off instead of paying that read every couple of seconds for the whole
+   * session. It deliberately does not create the directory: a probe that
+   * creates what it looks for would always answer yes.
+   */
+  async hasDelegationDir(): Promise<boolean> {
+    try {
+      const dir = path.join(os.homedir(), ".cortex", "cli", "delegations", getProjectId(this.getCwd()));
+      const files = await fs.readdir(dir);
+      return files.some((file) => file.endsWith(".json"));
+    } catch {
+      return false;
+    }
+  }
+
   private async getById(id: string): Promise<StoredDelegation | null> {
-    const dir = await ensureDelegationsDir(this.getCwd());
+    const dir = await this.delegationsDir();
     return readRecord(path.join(dir, `${id}.json`));
   }
 }

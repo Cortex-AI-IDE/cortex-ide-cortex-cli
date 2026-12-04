@@ -5,6 +5,14 @@ import type { FileIndex } from "../../utils/file-index.js";
 const AT_TOKEN_RE = /(^|\s)@([\w\-./\\~][\w\-./\\~:]*|"[^"]*"?)$/u;
 const BARE_PATH_RE = /(^|\s)(\.{0,2}\/[\w\-./\\~]*|[\w-]+\/[\w\-./\\~]*)$/u;
 
+/**
+ * Polling interval for the prompt's text. The textarea is not a controlled
+ * React input, so the only way to notice a typed `@` is to look at it. 100ms
+ * made this fire ten times a second for the whole session, each tick doing a
+ * full `plainText` read; 150ms is still imperceptible and cuts that by a third.
+ */
+const POLL_INTERVAL_MS = 150;
+
 export interface TypeaheadState {
   suggestions: string[];
   selectedIndex: number;
@@ -58,6 +66,8 @@ export function useTypeahead(
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastTextRef = useRef("");
   const lastCursorRef = useRef<number | null>(null);
+  /** Last query that produced the current suggestions, so an unchanged one is skipped. */
+  const lastQueryRef = useRef<string | null>(null);
   const onAcceptRef = useRef(onAccept);
   onAcceptRef.current = onAccept;
 
@@ -115,6 +125,7 @@ export function useTypeahead(
 
       const token = extractToken(text, cursor);
       if (!token || token.token.length === 0) {
+        lastQueryRef.current = null;
         if (suggestions.length > 0) dismiss();
         return;
       }
@@ -122,15 +133,21 @@ export function useTypeahead(
       tokenRef.current = token;
       const searchQuery = token.token.replace(/^@/, "").replace(/^"/, "").replace(/"$/, "");
 
+      // Moving the cursor inside the same `@` token must not re-run the search:
+      // the results are identical, and the match walks the whole file list.
+      if (searchQuery === lastQueryRef.current) return;
+      lastQueryRef.current = searchQuery;
+
       fileIndex.match(searchQuery, 8).then((results) => {
         setSuggestions(results);
         setSelectedIndex(0);
       });
     };
 
-    pollRef.current = setInterval(poll, 100);
+    pollRef.current = setInterval(poll, POLL_INTERVAL_MS);
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
+      lastQueryRef.current = null;
     };
   }, [fileIndex, inputRef, dismiss, suggestions.length]);
 

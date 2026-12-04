@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 
 /**
  * Stopping a process the way each platform actually stops it.
@@ -57,6 +57,62 @@ export function killTree(
   } catch {
     try {
       child.kill(signal);
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+/**
+ * Synchronous variant for `process.on("exit")`, where nothing async can run.
+ * `spawnSync` blocks for the lifetime of taskkill, which is milliseconds, and
+ * that is acceptable at exit. Never throws.
+ */
+export function killTreeSync(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+  const command = killTreeCommand(platform, child.pid);
+
+  if (!command) {
+    try {
+      child.kill();
+    } catch {
+      /* already gone */
+    }
+    return;
+  }
+
+  try {
+    spawnSync(command.file, command.args, { stdio: "ignore", windowsHide: true, timeout: 5_000 });
+  } catch {
+    try {
+      child.kill();
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+/**
+ * Kill a process tree by pid, synchronously. Used for children whose handle we
+ * do not own, such as an MCP stdio server spawned by the SDK transport.
+ */
+export function killPidTreeSync(pid: number | undefined, platform: NodeJS.Platform = process.platform): void {
+  if (!pid) return;
+  const command = killTreeCommand(platform, pid);
+
+  if (!command) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      /* already gone */
+    }
+    return;
+  }
+
+  try {
+    spawnSync(command.file, command.args, { stdio: "ignore", windowsHide: true, timeout: 5_000 });
+  } catch {
+    try {
+      process.kill(pid);
     } catch {
       /* already gone */
     }

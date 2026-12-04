@@ -1,4 +1,4 @@
-import { execSync } from "child_process";
+import { execFile } from "child_process";
 import { readdirSync } from "fs";
 import { basename, join, resolve, sep } from "path";
 import { findGitRoot } from "./git-root.js";
@@ -147,26 +147,45 @@ export function walkFiles(
   return out;
 }
 
-/** `git ls-files` respects ignore rules for free, so it is still preferred. */
-function listGitFiles(gitRoot: string): string[] {
-  const raw = execSync("git ls-files --cached --others --exclude-standard", {
-    cwd: gitRoot,
-    encoding: "utf-8",
-    maxBuffer: 10 * 1024 * 1024,
-    timeout: 5000,
+/**
+ * `git ls-files` respects ignore rules for free, so it is still preferred.
+ *
+ * Async on purpose: this ran as `execSync` on the render path, so every 30s
+ * refresh (and the first keystroke after it) blocked the UI for as long as git
+ * took. On Windows, where process creation is far more expensive, that was a
+ * visible stall in the prompt. The walk fallback below stays synchronous
+ * because it is pure filesystem reads with no process to wait on.
+ */
+function listGitFiles(gitRoot: string): Promise<string[]> {
+  return new Promise<string[]>((resolvePromise, rejectPromise) => {
+    execFile(
+      "git",
+      ["ls-files", "--cached", "--others", "--exclude-standard"],
+      { cwd: gitRoot, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024, timeout: 5000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          // git missing or the repo is in a bad state: reject so the caller
+          // falls through to the walk instead of reporting "no files".
+          rejectPromise(err);
+          return;
+        }
+        resolvePromise(
+          stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0 && !isBinaryPath(line)),
+        );
+      },
+    );
   });
-  return raw
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !isBinaryPath(line));
 }
 
-function collectFiles(cwd: string): string[] {
+async function collectFiles(cwd: string): Promise<string[]> {
   const gitRoot = findGitRoot(cwd);
 
   if (gitRoot) {
     try {
-      return listGitFiles(gitRoot);
+      return await listGitFiles(gitRoot);
     } catch {
       // git is missing or the repo is in a bad state: fall through to the walk
       // instead of returning "no files", which looked identical to "no matches".
@@ -214,7 +233,7 @@ export class FileIndex {
   }
 
   async refresh(): Promise<void> {
-    this.files = collectFiles(this.cwd);
+    this.files = await collectFiles(this.cwd);
     this.lastRefresh = Date.now();
   }
 

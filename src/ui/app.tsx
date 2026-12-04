@@ -2494,27 +2494,52 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   );
   useEffect(() => {
     let active = true;
-    const id = setInterval(() => {
+    // Two speeds: a slow tick that only checks whether any delegation exists,
+    // and the full read-and-parse pass only when one does. Most sessions never
+    // delegate, so this stops a filesystem walk every 2s for the whole session.
+    const FAST_MS = 2000;
+    const IDLE_MS = 15000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const tick = () => {
+      if (!active) return;
       agent
-        .consumeBackgroundNotifications()
-        .then((notifications) => {
-          if (!active || notifications.length === 0) return;
-          setMessages((prev) => [
-            ...prev,
-            ...notifications.map((message) => ({
-              type: "assistant" as const,
-              content: message,
-              timestamp: new Date(),
-            })),
-          ]);
-          setTimeout(scrollToBottom, 10);
+        .hasBackgroundDelegations()
+        .then((has) => {
+          if (!active) return;
+          if (!has) {
+            timer = setTimeout(tick, IDLE_MS);
+            return;
+          }
+          return agent
+            .consumeBackgroundNotifications()
+            .then((notifications) => {
+              if (!active || notifications.length === 0) return;
+              setMessages((prev) => [
+                ...prev,
+                ...notifications.map((message) => ({
+                  type: "assistant" as const,
+                  content: message,
+                  timestamp: new Date(),
+                })),
+              ]);
+              setTimeout(scrollToBottom, 10);
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (active) timer = setTimeout(tick, FAST_MS);
+            });
         })
-        .catch(() => {});
-    }, 2000);
+        .catch(() => {
+          if (active) timer = setTimeout(tick, IDLE_MS);
+        });
+    };
+
+    timer = setTimeout(tick, FAST_MS);
 
     return () => {
       active = false;
-      clearInterval(id);
+      if (timer) clearTimeout(timer);
     };
   }, [agent, scrollToBottom]);
 

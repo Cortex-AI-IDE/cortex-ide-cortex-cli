@@ -1283,6 +1283,14 @@ export class Agent {
     }
   }
 
+  /**
+   * Cheap probe for the UI poller: false means no delegation has ever run in
+   * this project, so the poller can skip the full read-and-parse pass.
+   */
+  async hasBackgroundDelegations(): Promise<boolean> {
+    return this.delegations.hasDelegationDir();
+  }
+
   async consumeBackgroundNotifications(): Promise<string[]> {
     try {
       const notifications = await this.delegations.consumeNotifications();

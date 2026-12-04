@@ -238,13 +238,47 @@ function readJson<T>(filePath: string): T | null {
   }
 }
 
+/**
+ * Cached user settings.
+ *
+ * `loadUserSettings()` is called dozens of times per turn (provider, key, model,
+ * theme, telegram, mcp, hooks...), and each call did a synchronous `stat` plus
+ * `readFileSync` of the same JSON file. On Windows a sync stat of a file under
+ * the user profile is noticeably slower than on Linux, and this ran on the
+ * render path, so it showed up as input lag. The cache is keyed on the file's
+ * mtime and size, so an edit made by another process (or by hand) is still
+ * picked up on the next read.
+ */
+let settingsCache: { mtimeMs: number; size: number; value: UserSettings } | null = null;
+
+function readUserSettingsFile(): UserSettings {
+  try {
+    const stats = fs.statSync(USER_SETTINGS_PATH);
+    const cached = settingsCache;
+    if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+      return cached.value;
+    }
+    const value = JSON.parse(fs.readFileSync(USER_SETTINGS_PATH, "utf-8")) as UserSettings;
+    settingsCache = { mtimeMs: stats.mtimeMs, size: stats.size, value };
+    return value;
+  } catch {
+    // Missing or unreadable: behave like the old readJson did and report no
+    // settings.
+    settingsCache = null;
+    return {};
+  }
+}
+
 function writeJson(filePath: string, data: unknown): void {
   ensureDir(path.dirname(filePath));
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  // Windows mtime granularity can make a same-tick rewrite look unchanged, so
+  // drop the cache whenever the settings file itself is written.
+  if (filePath === USER_SETTINGS_PATH) settingsCache = null;
 }
 
 export function loadUserSettings(): UserSettings {
-  return readJson<UserSettings>(USER_SETTINGS_PATH) || {};
+  return readUserSettingsFile();
 }
 
 export function saveUserSettings(partial: Partial<UserSettings>): void {
