@@ -86,38 +86,90 @@ export function browserCandidates(target: string, ctx: PlatformContext): Launche
   return [{ file: "xdg-open", args: [target] }];
 }
 
-/** Ways to put text on the clipboard; text is fed to the command's stdin. */
-export function clipboardWriteCandidates(ctx: PlatformContext): Launcher[] {
+/** How the text reaches the tool: on its stdin, or through a UTF-8 temp file. */
+export type ClipboardTransport = "stdin" | "file";
+
+/**
+ * A clipboard writer. `args` takes the temp file path for the "file"
+ * transport, because the path only exists once the caller has written it.
+ */
+export interface ClipboardWriter {
+  file: string;
+  transport: ClipboardTransport;
+  args: (tempPath?: string) => string[];
+}
+
+function powershellLauncher(script: string): Launcher {
+  return {
+    file: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+  };
+}
+
+/**
+ * PowerShell copying a UTF-8 file to the clipboard.
+ *
+ * `clip.exe` was the only Windows writer, and it is wrong twice over: it
+ * decodes its stdin in the OEM code page, so "é 中文 മലയാളം" arrived as
+ * mojibake, and it fails outright whenever another process holds the
+ * clipboard open (clipboard managers, RDP, some security agents), which is
+ * what made the TUI report "no clipboard tool found" on machines where
+ * copying had worked before. Set-Clipboard reads real UTF-8 and retries
+ * internally, so it goes first and clip.exe stays as the fallback.
+ */
+function powershellClipboardWriter(): ClipboardWriter {
+  return {
+    file: "powershell.exe",
+    transport: "file",
+    args: (tempPath) => {
+      const safe = (tempPath ?? "").replace(/'/g, "''");
+      const script = `Set-Clipboard -Value (Get-Content -Raw -Encoding UTF8 '${safe}')`;
+      return powershellLauncher(script).args;
+    },
+  };
+}
+
+function stdinWriter(file: string, args: string[] = []): ClipboardWriter {
+  return { file, transport: "stdin", args: () => args };
+}
+
+/** Ways to put text on the clipboard, best first. */
+export function clipboardWriteCandidates(ctx: PlatformContext): ClipboardWriter[] {
   if (isWsl(ctx)) {
     return [
-      { file: "clip.exe", args: [] },
-      { file: "wl-copy", args: [] },
-      { file: "xclip", args: ["-selection", "clipboard"] },
-      { file: "xsel", args: ["--clipboard", "--input"] },
+      powershellClipboardWriter(),
+      stdinWriter("clip.exe"),
+      stdinWriter("wl-copy"),
+      stdinWriter("xclip", ["-selection", "clipboard"]),
+      stdinWriter("xsel", ["--clipboard", "--input"]),
     ];
   }
   if (ctx.platform === "win32") {
-    return [{ file: "clip", args: [] }];
+    return [powershellClipboardWriter(), stdinWriter("clip.exe"), stdinWriter("clip")];
   }
   if (ctx.platform === "darwin") {
-    return [{ file: "pbcopy", args: [] }];
+    return [stdinWriter("pbcopy")];
   }
   if (ctx.env.WAYLAND_DISPLAY) {
     return [
-      { file: "wl-copy", args: [] },
-      { file: "xclip", args: ["-selection", "clipboard"] },
-      { file: "xsel", args: ["--clipboard", "--input"] },
+      stdinWriter("wl-copy"),
+      stdinWriter("xclip", ["-selection", "clipboard"]),
+      stdinWriter("xsel", ["--clipboard", "--input"]),
     ];
   }
-  return [
-    { file: "xclip", args: ["-selection", "clipboard"] },
-    { file: "xsel", args: ["--clipboard", "--input"] },
-  ];
+  return [stdinWriter("xclip", ["-selection", "clipboard"]), stdinWriter("xsel", ["--clipboard", "--input"])];
 }
 
-/** Ways to read text back from the clipboard, best first. */
+/**
+ * Ways to read text back from the clipboard, best first.
+ *
+ * PowerShell's stdout defaults to the OEM code page, so `Get-Clipboard` handed
+ * back "é 中文" as "�??" and pasting into a prompt inserted replacement
+ * characters. The command now sets OutputEncoding to UTF-8 first, which is
+ * what the caller decodes as.
+ */
 export function clipboardReadCandidates(ctx: PlatformContext): Launcher[] {
-  const powershell = { file: "powershell.exe", args: ["-NoProfile", "-Command", "Get-Clipboard"] };
+  const powershell = powershellLauncher("[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard");
 
   if (isWsl(ctx)) {
     return [

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.22] - 2026-12-04
+
+### Fixed
+- Copying on Windows no longer destroys non-ASCII text. The writer was `clip.exe`, which decodes its input in the OEM code page, so `café 中文` landed on the clipboard as `caf├á├áΣ╡í╡ûç`. Windows and WSL now hand the text to PowerShell `Set-Clipboard` through a private UTF-8 temp file, with `clip.exe` kept only as a fallback.
+- Pasting on Windows no longer inserts replacement characters. `Get-Clipboard` was read without setting the console output encoding, so the same text came back as `\ufffd\ufffd??`. The read command now forces `[Console]::OutputEncoding` to UTF-8 first.
+- Copying no longer fails outright when another application holds the clipboard open. PowerShell gets an 8 second timeout instead of the 2 second one used for native tools, and the temp file is always deleted.
+
 ## [1.1.21] - 2026-12-04
 
 ### Fixed

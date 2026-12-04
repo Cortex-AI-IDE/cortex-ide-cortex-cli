@@ -100,17 +100,49 @@ describe("browserCandidates", () => {
 });
 
 describe("clipboardWriteCandidates", () => {
-  it("writes through clip.exe first under WSL", () => {
-    const files = clipboardWriteCandidates(ctx("linux", { WSL_DISTRO_NAME: "Ubuntu" }, WSL_VERSION)).map((c) => c.file);
+  /** The PowerShell script a writer hands over, or undefined for a native tool. */
+  function scriptOf(writer: { args: (p?: string) => string[] }, tempPath = "/tmp/x.txt"): string | undefined {
+    const args = writer.args(tempPath);
+    const i = args.indexOf("-EncodedCommand");
+    if (i < 0) return undefined;
+    return Buffer.from(args[i + 1] ?? "", "base64").toString("utf16le");
+  }
 
-    expect(files[0]).toBe("clip.exe");
-    expect(files).toContain("wl-copy");
-    expect(files).toContain("xclip");
+  it("writes through PowerShell Set-Clipboard first under WSL", () => {
+    const writers = clipboardWriteCandidates(ctx("linux", { WSL_DISTRO_NAME: "Ubuntu" }, WSL_VERSION));
+
+    expect(writers[0].file).toBe("powershell.exe");
+    expect(scriptOf(writers[0])).toContain("Set-Clipboard");
+    expect(writers.map((w) => w.file)).toContain("wl-copy");
+    expect(writers.map((w) => w.file)).toContain("xclip");
   });
 
-  it("uses clip on native Windows and pbcopy on macOS", () => {
-    expect(clipboardWriteCandidates(ctx("win32")).map((c) => c.file)).toEqual(["clip"]);
-    expect(clipboardWriteCandidates(ctx("darwin")).map((c) => c.file)).toEqual(["pbcopy"]);
+  it("prefers Set-Clipboard over clip.exe on native Windows", () => {
+    const writers = clipboardWriteCandidates(ctx("win32"));
+
+    expect(writers[0].file).toBe("powershell.exe");
+    expect(scriptOf(writers[0])).toContain("Set-Clipboard");
+    expect(writers.map((w) => w.file)).toContain("clip.exe");
+  });
+
+  it("reads the text as UTF-8, so accents and CJK survive", () => {
+    const script = scriptOf(clipboardWriteCandidates(ctx("win32"))[0]) ?? "";
+
+    expect(script).toContain("-Encoding UTF8");
+    expect(script).toContain("Get-Content");
+  });
+
+  it("quotes a temp path containing a single quote without breaking the script", () => {
+    const script = scriptOf(clipboardWriteCandidates(ctx("win32"))[0], "C:\\Temp\\it's.txt") ?? "";
+
+    expect(script).toContain("'C:\\Temp\\it''s.txt'");
+  });
+
+  it("uses pbcopy on macOS", () => {
+    const writers = clipboardWriteCandidates(ctx("darwin"));
+
+    expect(writers.map((w) => w.file)).toEqual(["pbcopy"]);
+    expect(writers[0].transport).toBe("stdin");
   });
 
   it("prefers wl-copy on a Wayland Linux session", () => {
@@ -123,7 +155,16 @@ describe("clipboardReadCandidates", () => {
     const first = clipboardReadCandidates(ctx("linux", { WSL_DISTRO_NAME: "Ubuntu" }, WSL_VERSION))[0];
 
     expect(first.file).toBe("powershell.exe");
-    expect(first.args).toContain("Get-Clipboard");
+    expect(first.args).toContain("-EncodedCommand");
+  });
+
+  it("sets UTF-8 output encoding before Get-Clipboard", () => {
+    const first = clipboardReadCandidates(ctx("win32"))[0];
+    const i = first.args.indexOf("-EncodedCommand");
+    const script = Buffer.from(first.args[i + 1] ?? "", "base64").toString("utf16le");
+
+    expect(script).toContain("[Console]::OutputEncoding=[Text.Encoding]::UTF8");
+    expect(script).toContain("Get-Clipboard");
   });
 
   it("keeps pbpaste on macOS", () => {
