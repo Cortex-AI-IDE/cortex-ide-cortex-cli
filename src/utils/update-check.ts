@@ -5,6 +5,7 @@ import semverGt from "semver/functions/gt.js";
 import semverValid from "semver/functions/valid.js";
 import {
   CORTEX_GITHUB_REPO,
+  type DownloadProgress,
   fetchLatestReleaseVersion,
   getCortexUserDir,
   getScriptInstallContext,
@@ -133,6 +134,7 @@ export interface SelfUpdateResult {
 export async function runSelfUpdate(
   currentVersion: string,
   channel: InstallChannel = detectInstallChannel(),
+  onProgress?: (progress: DownloadProgress) => void,
 ): Promise<SelfUpdateResult> {
   if (channel === "source") {
     const install =
@@ -150,7 +152,7 @@ export async function runSelfUpdate(
       message: `This cortex was installed with ${channel}. Update it with:\n  ${updateCommandFor(channel)}`,
     };
   }
-  const result = await runScriptManagedUpdate(currentVersion);
+  const result = await runScriptManagedUpdate(currentVersion, { onProgress });
   const updated = result.success && result.output.startsWith("Updated");
   return { success: result.success, message: updated ? `${result.output} Restart cortex to use it.` : result.output };
 }

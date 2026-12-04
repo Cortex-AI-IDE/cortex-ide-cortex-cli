@@ -51,6 +51,8 @@ export function downloadHeaders(env: NodeJS.ProcessEnv = process.env): Record<st
 export const SCRIPT_INSTALL_METHOD = "script";
 
 const FETCH_TIMEOUT_MS = 5_000;
+/** A binary download may legitimately pause; only give up when bytes stop arriving. */
+const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 const INSTALL_SCHEMA_VERSION = 1;
 const PATH_MARKER = "# cortex";
 const CONFIG_FILENAMES = ["user-settings.json", "AGENTS.md"];
@@ -204,7 +206,10 @@ export function getScriptInstallContext(homeDir = os.homedir()): ScriptInstallCo
 
 export async function fetchLatestReleaseVersion(): Promise<string | null> {
   const release = await fetchReleaseJson(`${CORTEX_RELEASES_API}/latest`);
-  return release ? normalizeReleaseVersion(release.tag_name) : null;
+  if (release) return normalizeReleaseVersion(release.tag_name);
+  // Rate-limited or unreachable API: the redirect still names the tag.
+  const tag = await fetchLatestTagViaRedirect();
+  return tag ? normalizeReleaseVersion(tag) : null;
 }
 
 export function parseChecksumsFile(contents: string): Map<string, string> {
@@ -219,7 +224,15 @@ export function parseChecksumsFile(contents: string): Map<string, string> {
   return result;
 }
 
-export async function runScriptManagedUpdate(currentVersion: string): Promise<ScriptUpdateRunResult> {
+export interface UpdateRunOptions {
+  /** Called as the binary arrives, so a slow download still shows signs of life. */
+  onProgress?: (progress: DownloadProgress) => void;
+}
+
+export async function runScriptManagedUpdate(
+  currentVersion: string,
+  options: UpdateRunOptions = {},
+): Promise<ScriptUpdateRunResult> {
   if (!CORTEX_GITHUB_REPO) {
     return {
       success: false,
@@ -244,6 +257,10 @@ export async function runScriptManagedUpdate(currentVersion: string): Promise<Sc
   }
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-update-"));
+  // Windows hands the file to a detached script that cannot run until this
+  // process exits, so the temp dir must survive until then. Every other path,
+  // including every failure, cleans up here.
+  let handedToWindowsScript = false;
   try {
     const downloadedPath = path.join(tempDir, release.asset.name);
     // Counted download first, GitHub directly if cortex-ide.app fails. The
@@ -251,9 +268,9 @@ export async function runScriptManagedUpdate(currentVersion: string): Promise<Sc
     const counted = countedDownloadUrl(release.asset.name, release.version);
     try {
       if (!counted) throw new Error("not counted");
-      await downloadBinary(counted, downloadedPath);
+      await downloadBinary(counted, downloadedPath, { onProgress: options.onProgress });
     } catch {
-      await downloadBinary(release.asset.browser_download_url, downloadedPath);
+      await downloadBinary(release.asset.browser_download_url, downloadedPath, { onProgress: options.onProgress });
     }
 
     const checksumsText = await downloadText(release.checksums.browser_download_url);
@@ -267,6 +284,7 @@ export async function runScriptManagedUpdate(currentVersion: string): Promise<Sc
     fs.mkdirSync(path.dirname(context.binaryPath), { recursive: true, mode: 0o700 });
 
     if (process.platform === "win32") {
+      handedToWindowsScript = true;
       return applyWindowsUpdate(tempDir, downloadedPath, context, release);
     }
 
@@ -285,7 +303,7 @@ export async function runScriptManagedUpdate(currentVersion: string): Promise<Sc
   } catch (error) {
     return { success: false, output: error instanceof Error ? error.message : String(error) };
   } finally {
-    if (process.platform !== "win32") fs.rmSync(tempDir, { recursive: true, force: true });
+    if (!handedToWindowsScript) fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -364,7 +382,8 @@ function getReleaseTargetForPlatformKey(key: string): ReleaseTarget | null {
 
 async function resolveReleaseDownload(target: ReleaseTarget): Promise<ReleaseDownload | null> {
   const release = await fetchReleaseJson(`${CORTEX_RELEASES_API}/latest`);
-  if (!release) return null;
+  if (!release) return resolveReleaseViaRedirect(target);
+
   const version = normalizeReleaseVersion(release.tag_name);
   if (!version) return null;
 
@@ -373,6 +392,44 @@ async function resolveReleaseDownload(target: ReleaseTarget): Promise<ReleaseDow
   if (!asset || !checksums) return null;
 
   return { version, asset, checksums };
+}
+
+/**
+ * The latest release tag, read from GitHub's HTML redirect instead of the API.
+ *
+ * The unauthenticated API allows 60 requests an hour per IP; once that is spent
+ * it answers 403, and an update then failed with "No matching release found"
+ * even though the release existed. `/releases/latest` redirects to the tag and
+ * carries no such limit, so it is the fallback.
+ */
+async function fetchLatestTagViaRedirect(): Promise<string | null> {
+  if (!CORTEX_GITHUB_REPO) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const res = await fetch(`https://github.com/${CORTEX_GITHUB_REPO}/releases/latest`, {
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const location = res.headers.get("location");
+    if (!location) return null;
+    const match = /\/releases\/tag\/([^/?#]+)/.exec(location);
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The same answer as the API path, built from the tag when the API is unavailable. */
+async function resolveReleaseViaRedirect(target: ReleaseTarget): Promise<ReleaseDownload | null> {
+  const tag = await fetchLatestTagViaRedirect();
+  if (!tag) return null;
+  const version = normalizeReleaseVersion(tag);
+  if (!version) return null;
+  const base = `https://github.com/${CORTEX_GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}`;
+  const asset = (name: string) => ({ name, browser_download_url: `${base}/${name}` });
+  return { version, asset: asset(target.assetName), checksums: asset("checksums.txt") };
 }
 
 async function fetchReleaseJson(url: string): Promise<GitHubRelease | null> {
@@ -395,16 +452,124 @@ function normalizeReleaseVersion(tagName: string): string | null {
   return semverValid(version);
 }
 
-async function downloadBinary(url: string, dest: string): Promise<void> {
-  const res = await fetch(url, { headers: downloadHeaders() });
-  if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
-  fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+export interface DownloadProgress {
+  received: number;
+  total: number | null;
 }
 
-async function downloadText(url: string): Promise<string> {
-  const res = await fetch(url, { headers: { Accept: "text/plain" } });
+export interface DownloadOptions {
+  /** Called after each chunk lands on disk, so a slow download is visibly alive. */
+  onProgress?: (progress: DownloadProgress) => void;
+  /** Abort when no bytes arrive for this long. A stalled connection must not hang forever. */
+  idleTimeoutMs?: number;
+}
+
+/**
+ * Download `url` to `dest`, streaming to disk as the bytes arrive.
+ *
+ * The old version buffered the whole body in memory and wrote it once at the
+ * end, so a 127 MB Windows binary left the terminal on "Checking for a newer
+ * Cortex CLI..." for minutes with an empty temp dir and no sign of life. This
+ * writes each chunk as it comes, reports progress, and gives up if the
+ * connection stalls instead of waiting indefinitely.
+ */
+export async function downloadBinary(url: string, dest: string, options: DownloadOptions = {}): Promise<void> {
+  const idleTimeoutMs = options.idleTimeoutMs ?? DOWNLOAD_IDLE_TIMEOUT_MS;
+  const res = await fetch(url, { headers: downloadHeaders() });
   if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
-  return await res.text();
+
+  const total = Number(res.headers.get("content-length")) || null;
+  const out = fs.createWriteStream(dest);
+  let received = 0;
+  try {
+    if (!res.body) {
+      const buffer = Buffer.from(await res.arrayBuffer());
+      received = buffer.byteLength;
+      out.write(buffer);
+      options.onProgress?.({ received, total });
+    } else {
+      const reader = res.body.getReader();
+      for (;;) {
+        const chunk = await readWithIdleTimeout(reader, idleTimeoutMs);
+        if (!chunk) break;
+        received += chunk.byteLength;
+        if (!out.write(Buffer.from(chunk))) await drain(out);
+        options.onProgress?.({ received, total });
+      }
+    }
+    out.end();
+    await finished(out);
+  } catch (error) {
+    out.destroy();
+    fs.rmSync(dest, { force: true });
+    throw error;
+  }
+}
+
+/** One `read()`, rejected if the body goes quiet for `idleTimeoutMs`. */
+async function readWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+): Promise<Uint8Array | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Download stalled: no data for ${Math.round(idleTimeoutMs / 1000)}s.`)),
+      idleTimeoutMs,
+    );
+  });
+  try {
+    const { done, value } = await Promise.race([reader.read(), stalled]);
+    return done ? null : value;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function drain(stream: fs.WriteStream): Promise<void> {
+  return new Promise((resolve) => stream.once("drain", resolve));
+}
+
+function finished(stream: fs.WriteStream): Promise<void> {
+  return new Promise((resolve, reject) => {
+    stream.once("finish", resolve);
+    stream.once("error", reject);
+  });
+}
+
+export async function downloadText(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Download timed out after ${Math.round(timeoutMs / 1000)}s for ${url}`)),
+      timeoutMs,
+    );
+  });
+  try {
+    const res = await Promise.race([fetch(url, { headers: { Accept: "text/plain" } }), timedOut]);
+    if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
+    return await res.text();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * The PowerShell that swaps the running binary on Windows.
+ *
+ * `cortex update` cannot overwrite its own exe while it is running, so it hands
+ * the file to a detached script that waits for the process to exit. That script
+ * also deletes the temp dir: the parent returns before it finishes, so it could
+ * never clean up itself and every Windows update leaked ~127 MB.
+ */
+export function buildWindowsApplyScript(downloadedPath: string, binaryPath: string, tempDir: string): string {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "Start-Sleep -Seconds 2",
+    `Move-Item -LiteralPath '${esc(downloadedPath)}' -Destination '${esc(binaryPath)}' -Force`,
+    "Start-Sleep -Seconds 1",
+    `Remove-Item -LiteralPath '${esc(tempDir)}' -Recurse -Force -ErrorAction SilentlyContinue`,
+  ].join("\n");
 }
 
 function sha256File(filePath: string): string {
@@ -472,11 +637,7 @@ function applyWindowsUpdate(
   context: ScriptInstallContext,
   release: ReleaseDownload,
 ): ScriptUpdateRunResult {
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    "Start-Sleep -Seconds 2",
-    `Move-Item -LiteralPath '${esc(downloadedPath)}' -Destination '${esc(context.binaryPath)}' -Force`,
-  ].join("\n");
+  const script = buildWindowsApplyScript(downloadedPath, context.binaryPath, tempDir);
 
   const scriptPath = path.join(tempDir, "apply-update.ps1");
   fs.writeFileSync(scriptPath, script);

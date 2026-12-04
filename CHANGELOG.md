@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.21] - 2026-12-04
+
+### Fixed
+- `cortex update` no longer looks frozen while it downloads. The binary was read into memory in full and written only at the end, so a 127 MB download showed nothing but `Checking for a newer Cortex CLI...` for minutes and left the temp directory empty. The download now streams to disk as it arrives and repaints one line with the percentage and megabytes received.
+- `cortex update` no longer waits forever on a stalled connection. `downloadText` had no timeout, and the binary download had none either; both now abort, the binary after 60 seconds without a byte.
+- Windows updates no longer leak a temp directory holding the full download. Cleanup was skipped on `win32` because the detached PowerShell script was expected to do it and never did; the apply script now removes its own directory after the move, and every failure path cleans up.
+- `cortex update` no longer reports `No matching release found for this platform` when GitHub's unauthenticated API limit is exhausted. The release tag is now read from the `releases/latest` redirect, which has no such limit, and the asset URLs are built from it.
+
 ## [1.1.20] - 2026-12-04
 
 ### Fixed

@@ -213,6 +213,135 @@ describe("downloadHeaders", () => {
   });
 });
 
+describe("rate-limited GitHub API", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to the /releases/latest redirect when the API answers 403", async () => {
+    const im = await import("./install-manager");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/releases/latest") && url.includes("api.github.com")) {
+          return new Response(JSON.stringify({ message: "API rate limit exceeded" }), { status: 403 });
+        }
+        if (url.endsWith("/releases/latest") && init?.redirect === "manual") {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: "https://github.com/Cortex-AI-IDE/cortex-ide-cortex-cli/releases/tag/cortex@1.1.20",
+            },
+          });
+        }
+        return new Response("", { status: 404 });
+      }),
+    );
+
+    expect(await im.fetchLatestReleaseVersion()).toBe("1.1.20");
+  });
+
+  it("still returns null when neither the API nor the redirect answers", async () => {
+    const im = await import("./install-manager");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 403 })),
+    );
+    expect(await im.fetchLatestReleaseVersion()).toBeNull();
+  });
+});
+
+describe("downloadBinary", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("streams the body to disk, reporting progress before the download finishes", async () => {
+    const im = await import("./install-manager");
+    const dest = path.join(createTempDir("cortex-dl-"), "binary");
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of ["aaaa", "bbbb", "cccc"]) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 200 })),
+    );
+
+    const seen: number[] = [];
+    await im.downloadBinary("https://example.test/binary", dest, {
+      onProgress: (p) => seen.push(p.received),
+    });
+
+    // More than one tick proves the bytes reached disk while the body was
+    // still arriving; a single buffered write would report one tick at the end.
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen).toEqual([...seen].sort((a, b) => a - b));
+    expect(seen[seen.length - 1]).toBe(12);
+    expect(fs.readFileSync(dest, "utf8")).toBe("aaaabbbbcccc");
+  });
+
+  it("fails with a timeout instead of hanging when the stream stalls", async () => {
+    const im = await import("./install-manager");
+    const dest = path.join(createTempDir("cortex-stall-"), "binary");
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("abc"));
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(stalled, { status: 200 })),
+    );
+
+    await expect(im.downloadBinary("https://example.test/binary", dest, { idleTimeoutMs: 60 })).rejects.toThrow(
+      /stalled/i,
+    );
+  });
+
+  it("rejects a non-ok response without writing the destination", async () => {
+    const im = await import("./install-manager");
+    const dest = path.join(createTempDir("cortex-404-"), "binary");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 404 })),
+    );
+
+    await expect(im.downloadBinary("https://example.test/binary", dest)).rejects.toThrow(/404/);
+    expect(fs.existsSync(dest)).toBe(false);
+  });
+});
+
+describe("downloadText", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("times out instead of waiting forever on a server that never answers", async () => {
+    const im = await import("./install-manager");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+
+    await expect(im.downloadText("https://example.test/checksums.txt", 60)).rejects.toThrow(/timed out/i);
+  });
+});
+
+describe("buildWindowsApplyScript", () => {
+  it("replaces the binary, then deletes the temp dir it was downloaded into", async () => {
+    const im = await import("./install-manager");
+    const script = im.buildWindowsApplyScript("C:\\tmp\\d\\cortex.exe", "C:\\bin\\cortex.exe", "C:\\tmp\\d");
+
+    expect(script).toContain("Move-Item");
+    expect(script).toContain("Remove-Item -LiteralPath 'C:\\tmp\\d' -Recurse -Force");
+    // Cleanup must come after the move, or the binary is deleted before it is installed.
+    expect(script.indexOf("Remove-Item")).toBeGreaterThan(script.indexOf("Move-Item"));
+  });
+});
+
 describe("runScriptManagedUpdate", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

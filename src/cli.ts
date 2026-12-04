@@ -29,6 +29,7 @@ import { runTelegramHeadlessBridge } from "./telegram/headless-bridge";
 import { startScheduleDaemon } from "./tools/schedule";
 import { installWidthPadding, makeWidthPadder, openTuiClusterWidth, probeWidthRules } from "./ui/text-width";
 import { processAtMentions } from "./utils/at-mentions.js";
+import type { DownloadProgress } from "./utils/install-manager";
 import { runScriptManagedUninstall } from "./utils/install-manager";
 import {
   getApiKey,
@@ -582,9 +583,33 @@ program.command("update").description("Update cortex to the latest release").act
 
 async function runUpdateAndExit(): Promise<never> {
   console.log("Checking for a newer Cortex CLI...");
-  const result = await runSelfUpdate(packageJson.version);
+  const result = await runSelfUpdate(packageJson.version, undefined, makeProgressReporter());
   console.log(result.message);
   process.exit(result.success ? 0 : 1);
+}
+
+/**
+ * One rewritten terminal line while the binary downloads.
+ *
+ * A 127 MB download at a slow connection used to sit on "Checking..." for
+ * minutes with no output at all, which is indistinguishable from a hang.
+ * Rewriting a single line keeps the terminal clean; non-TTY output (CI, a
+ * pipe) gets nothing, since carriage returns would just be noise there.
+ */
+function makeProgressReporter(): ((progress: DownloadProgress) => void) | undefined {
+  if (!process.stdout.isTTY) return undefined;
+  let lastShown = -1;
+  return ({ received, total }) => {
+    const mb = received / (1024 * 1024);
+    const percent = total ? Math.floor((received / total) * 100) : null;
+    // Repaint at most once per whole percent, or every 2 MB when the size is unknown.
+    const step = percent ?? Math.floor(mb / 2);
+    if (step === lastShown) return;
+    lastShown = step;
+    const size = total ? `${mb.toFixed(1)} / ${(total / (1024 * 1024)).toFixed(1)} MB` : `${mb.toFixed(1)} MB`;
+    const label = percent === null ? size : `${percent}% (${size})`;
+    process.stdout.write(`\rDownloading cortex ${label}...`);
+  };
 }
 
 /** Ask on the terminal; `hidden` keeps the answer off the screen (passwords). */
