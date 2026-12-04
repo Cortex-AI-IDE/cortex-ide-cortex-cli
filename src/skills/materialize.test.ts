@@ -10,6 +10,9 @@ const tempDirs: string[] = [];
 
 function makeHome(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-bundled-"));
+  // Acts as the git root so `listProjectSkillRoots` stops here instead of
+  // walking up to the real home directory and loading its skills as project ones.
+  fs.mkdirSync(path.join(dir, ".git"));
   tempDirs.push(dir);
   return dir;
 }

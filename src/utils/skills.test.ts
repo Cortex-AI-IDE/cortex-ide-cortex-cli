@@ -16,8 +16,15 @@ import {
 
 const tempDirs: string[] = [];
 
+/**
+ * Creates an isolated project root. The `.git` marker is what stops
+ * `listProjectSkillRoots` walking upwards: without it the walk escapes the temp
+ * directory and picks up skills from the real home directory, which then
+ * override the fixtures these tests install.
+ */
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  fs.mkdirSync(path.join(dir, ".git"));
   tempDirs.push(dir);
   return dir;
 }
@@ -52,27 +59,31 @@ afterEach(() => {
 describe("discoverSkills", () => {
   it("discovers project skills from parent directories up to the git root", () => {
     const repoRoot = makeTempDir("cortex-skills-root-");
-    fs.mkdirSync(path.join(repoRoot, ".git"));
     const nested = path.join(repoRoot, "tmp", "app");
     fs.mkdirSync(nested, { recursive: true });
 
     writeSkill(repoRoot, "agent-browser", "Host browser smoke testing");
 
-    const skills = discoverSkills(nested, { bundledDir: null });
+    const skills = discoverSkills(nested, {
+      bundledDir: null,
+      userSkillsDir: path.join(repoRoot, "none"),
+    });
     expect(skills.map((skill) => skill.name)).toContain("agent-browser");
     expect(skills.find((skill) => skill.name === "agent-browser")?.scope).toBe("project");
   });
 
   it("lets nearer project skills override parent project skills", () => {
     const repoRoot = makeTempDir("cortex-skills-override-");
-    fs.mkdirSync(path.join(repoRoot, ".git"));
     const nested = path.join(repoRoot, "tmp", "app");
     fs.mkdirSync(nested, { recursive: true });
 
     writeSkill(repoRoot, "agent-browser", "Root browser skill");
     writeSkill(path.join(repoRoot, "tmp"), "agent-browser", "Nested browser skill");
 
-    const skills = discoverSkills(nested, { bundledDir: null });
+    const skills = discoverSkills(nested, {
+      bundledDir: null,
+      userSkillsDir: path.join(repoRoot, "none"),
+    });
     expect(skills.find((skill) => skill.name === "agent-browser")?.description).toBe("Nested browser skill");
   });
 
