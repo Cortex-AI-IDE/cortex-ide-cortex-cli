@@ -9,6 +9,7 @@ import {
   fetchLatestReleaseVersion,
   getCortexUserDir,
   getScriptInstallContext,
+  resolveInstalledVersion,
   runScriptManagedUpdate,
 } from "./install-manager";
 
@@ -152,7 +153,14 @@ export async function runSelfUpdate(
       message: `This cortex was installed with ${channel}. Update it with:\n  ${updateCommandFor(channel)}`,
     };
   }
-  const result = await runScriptManagedUpdate(currentVersion, { onProgress });
+  // Ask the installed binary what it really is. install.json can claim a
+  // version whose swap never happened (the Windows apply script used to fail
+  // silently), and comparing against that re-downloaded the same release on
+  // every attempt.
+  const result = await runScriptManagedUpdate(currentVersion, {
+    onProgress,
+    resolveVersion: () => resolveInstalledVersion(),
+  });
   const updated = result.success && result.output.startsWith("Updated");
   return { success: result.success, message: updated ? `${result.output} Restart cortex to use it.` : result.output };
 }

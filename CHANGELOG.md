@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.23] - 2026-12-04
+
+### Fixed
+- `cortex update` on Windows now actually installs the new binary. The apply script did `Move-Item -Force` straight onto the running `cortex.exe`, and Windows refuses to overwrite the image of a running process, so the move always failed with "Access is denied". `$ErrorActionPreference = 'Stop'` ended the script there, `stdio: "ignore"` hid the error, and the parent had already reported success. It now renames the old exe aside (which Windows does allow), moves the new one in, and deletes the old file afterwards, retrying the rename for up to 10 seconds while the old process lets go.
+- `cortex update` no longer claims a version it never installed. `install.json` was written by the parent before the detached script ran, so a failed swap left it saying `1.1.22` while `cortex --version` still said `1.1.21`, and every later update compared against the phantom version and re-downloaded the same release. The new version is now staged as `install.json.next` and only moved into place by the script after the swap succeeds.
+- `cortex update` now compares against the version the binary actually reports. `resolveInstalledVersion` runs `cortex --version` and prefers that answer over `install.json`, so a machine already in the broken state recovers instead of looping on the download.
+- A failed Windows update no longer throws away a 127 MB download. The temp directory is kept on failure, and the next run reuses the verified file instead of fetching it again.
+- Windows update failures are now diagnosable. Every step is appended to `apply-update.log` next to the binary, and the success message points at that log instead of promising a restart that would not help.
+
 ## [1.1.22] - 2026-12-04
 
 ### Fixed

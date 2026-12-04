@@ -54,6 +54,7 @@ const FETCH_TIMEOUT_MS = 5_000;
 /** A binary download may legitimately pause; only give up when bytes stop arriving. */
 const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 const INSTALL_SCHEMA_VERSION = 1;
+const PENDING_METADATA_NAME = "install.json.next";
 const PATH_MARKER = "# cortex";
 const CONFIG_FILENAMES = ["user-settings.json", "AGENTS.md"];
 const DATA_ENTRIES = ["daemon.pid", "delegations", "cortex.db", "models", "schedules"];
@@ -188,6 +189,88 @@ export function saveScriptInstallMetadata(metadata: ScriptInstallMetadata, homeD
   fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
 }
 
+/**
+ * The version actually installed, preferring what the binary reports.
+ *
+ * install.json records the version the updater *intended* to install, and on
+ * Windows the swap happens in a detached script after the parent has already
+ * written it. When that script failed, install.json claimed 1.1.22 while the
+ * exe was still 1.1.21, so every later update compared against a version that
+ * was never installed and kept re-downloading. Ask the binary first; fall back
+ * to the metadata only when it cannot be run.
+ */
+export function resolveInstalledVersion(
+  homeDir = os.homedir(),
+  probe: (binaryPath: string) => string | null = readBinaryVersion,
+): string | null {
+  const metadata = loadScriptInstallMetadata(homeDir);
+  if (!metadata) return null;
+  const reported = probe(metadata.binaryPath);
+  return reported ?? metadata.version;
+}
+
+/** `cortex --version` from the installed binary, or null if it will not run. */
+function readBinaryVersion(binaryPath: string): string | null {
+  try {
+    if (!fs.existsSync(binaryPath)) return null;
+    const res = spawnSync(binaryPath, ["--version"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+    if (res.status !== 0 || !res.stdout) return null;
+    const match = res.stdout.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/);
+    return match ? semverValid(match[0]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An update that a previous run downloaded and verified but could not install. */
+export interface PendingWindowsUpdate {
+  downloadedPath: string;
+  tempDir: string;
+}
+
+/**
+ * Find a complete download left in %TEMP% by an update that failed to swap.
+ *
+ * A successful download writes `apply-update.ps1` only after the checksum
+ * passed, so its presence marks a file that is complete and safe to reuse.
+ * Without this, every retry re-downloaded 127 MB over a slow connection.
+ */
+export function findPendingWindowsUpdate(
+  tempRoot = os.tmpdir(),
+  binaryPath?: string,
+  expectedAssetName = getReleaseTargetForPlatform()?.assetName,
+): PendingWindowsUpdate | null {
+  if (!expectedAssetName) return null;
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(tempRoot);
+  } catch {
+    return null;
+  }
+  let best: PendingWindowsUpdate | null = null;
+  let bestTime = -1;
+  for (const name of entries) {
+    if (!name.startsWith("cortex-update-")) continue;
+    const dir = path.join(tempRoot, name);
+    const asset = path.join(dir, expectedAssetName);
+    const marker = path.join(dir, "apply-update.ps1");
+    try {
+      if (!fs.existsSync(marker) || !fs.existsSync(asset)) continue;
+      // A leftover that predates the current binary is older than what is
+      // installed, so installing it would be a downgrade.
+      if (binaryPath && fs.statSync(asset).mtimeMs < fs.statSync(binaryPath).mtimeMs) continue;
+      const mtime = fs.statSync(asset).mtimeMs;
+      if (mtime > bestTime) {
+        bestTime = mtime;
+        best = { downloadedPath: asset, tempDir: dir };
+      }
+    } catch {
+      // Unreadable entry: ignore it and keep looking.
+    }
+  }
+  return best;
+}
+
 export function getScriptInstallContext(homeDir = os.homedir()): ScriptInstallContext | null {
   const target = getReleaseTargetForPlatform();
   if (!target) return null;
@@ -227,6 +310,13 @@ export function parseChecksumsFile(contents: string): Map<string, string> {
 export interface UpdateRunOptions {
   /** Called as the binary arrives, so a slow download still shows signs of life. */
   onProgress?: (progress: DownloadProgress) => void;
+  /**
+   * The version actually installed, when the caller can determine it more
+   * reliably than `currentVersion`. `install.json` can claim a version whose
+   * swap never happened, and comparing against it re-downloads the same
+   * release forever.
+   */
+  resolveVersion?: () => string | null;
 }
 
 export async function runScriptManagedUpdate(
@@ -242,9 +332,12 @@ export async function runScriptManagedUpdate(
   const context = getScriptInstallContext();
   if (!context) return notScriptManaged("update");
 
-  const normalizedCurrent = semverValid(currentVersion);
+  // Prefer the version the installed binary reports over the one the caller
+  // passed in, which may come from metadata written before a failed swap.
+  const effectiveVersion = semverValid(options.resolveVersion?.() ?? "") ?? currentVersion;
+  const normalizedCurrent = semverValid(effectiveVersion);
   if (!normalizedCurrent) {
-    return { success: false, output: `Cannot update: current version "${currentVersion}" is invalid.` };
+    return { success: false, output: `Cannot update: current version "${effectiveVersion}" is invalid.` };
   }
 
   const release = await resolveReleaseDownload(context.target);
@@ -263,14 +356,26 @@ export async function runScriptManagedUpdate(
   let handedToWindowsScript = false;
   try {
     const downloadedPath = path.join(tempDir, release.asset.name);
-    // Counted download first, GitHub directly if cortex-ide.app fails. The
-    // checksum below comes from GitHub either way.
-    const counted = countedDownloadUrl(release.asset.name, release.version);
-    try {
-      if (!counted) throw new Error("not counted");
-      await downloadBinary(counted, downloadedPath, { onProgress: options.onProgress });
-    } catch {
-      await downloadBinary(release.asset.browser_download_url, downloadedPath, { onProgress: options.onProgress });
+    // A previous attempt may already have the exact file: a failed Windows swap
+    // leaves a verified download behind, and re-fetching 127 MB over a slow
+    // link is the difference between an update and an apparent hang.
+    const reusable =
+      process.platform === "win32"
+        ? findPendingWindowsUpdate(os.tmpdir(), context.binaryPath, release.asset.name)
+        : null;
+    if (reusable) {
+      fs.copyFileSync(reusable.downloadedPath, downloadedPath);
+      options.onProgress?.({ received: fs.statSync(downloadedPath).size, total: null });
+    } else {
+      // Counted download first, GitHub directly if cortex-ide.app fails. The
+      // checksum below comes from GitHub either way.
+      const counted = countedDownloadUrl(release.asset.name, release.version);
+      try {
+        if (!counted) throw new Error("not counted");
+        await downloadBinary(counted, downloadedPath, { onProgress: options.onProgress });
+      } catch {
+        await downloadBinary(release.asset.browser_download_url, downloadedPath, { onProgress: options.onProgress });
+      }
     }
 
     const checksumsText = await downloadText(release.checksums.browser_download_url);
@@ -558,17 +663,62 @@ export async function downloadText(url: string, timeoutMs = FETCH_TIMEOUT_MS): P
  * The PowerShell that swaps the running binary on Windows.
  *
  * `cortex update` cannot overwrite its own exe while it is running, so it hands
- * the file to a detached script that waits for the process to exit. That script
- * also deletes the temp dir: the parent returns before it finishes, so it could
- * never clean up itself and every Windows update leaked ~127 MB.
+ * the file to a detached script that waits for the process to exit.
+ *
+ * Windows locks the *image* of a running process: deleting or overwriting it
+ * fails with "Access is denied", but renaming it succeeds. The old script did
+ * `Move-Item -Force` straight onto the running exe, which always failed; with
+ * `$ErrorActionPreference = 'Stop'` and `stdio: "ignore"` the failure was
+ * invisible, the parent had already written install.json and printed success,
+ * and the download was left in %TEMP% forever. So: rename the old exe aside,
+ * move the new one in, and only then delete the old file and the temp dir.
+ *
+ * Every step is logged to apply-update.log next to the binary, and the temp dir
+ * survives a failure so the download can be retried instead of re-fetched.
  */
-export function buildWindowsApplyScript(downloadedPath: string, binaryPath: string, tempDir: string): string {
+export function buildWindowsApplyScript(
+  downloadedPath: string,
+  binaryPath: string,
+  tempDir: string,
+  metadataPath?: string,
+): string {
+  const log = path.join(path.dirname(binaryPath), "apply-update.log");
+  const pendingMetadata = path.join(tempDir, PENDING_METADATA_NAME);
   return [
     "$ErrorActionPreference = 'Stop'",
+    `$log = '${esc(log)}'`,
+    `$new = '${esc(downloadedPath)}'`,
+    `$target = '${esc(binaryPath)}'`,
+    `$aside = '${esc(`${binaryPath}.old`)}'`,
+    `$temp = '${esc(tempDir)}'`,
+    `$meta = '${esc(metadataPath ?? "")}'`,
+    `$metaNext = '${esc(pendingMetadata)}'`,
+    'function Note($m) { try { "$(Get-Date -Format o) $m" | Out-File -FilePath $log -Append -Encoding utf8 } catch {} }',
+    // The parent exits right after spawning us; give it a moment to let go.
     "Start-Sleep -Seconds 2",
-    `Move-Item -LiteralPath '${esc(downloadedPath)}' -Destination '${esc(binaryPath)}' -Force`,
-    "Start-Sleep -Seconds 1",
-    `Remove-Item -LiteralPath '${esc(tempDir)}' -Recurse -Force -ErrorAction SilentlyContinue`,
+    "try {",
+    '  Note "applying $new to $target"',
+    // Retry: the old process can hold the image for a moment after exit.
+    "  $renamed = $false",
+    "  for ($i = 0; $i -lt 20; $i++) {",
+    "    try { if (Test-Path -LiteralPath $aside) { Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue }; Rename-Item -LiteralPath $target -NewName (Split-Path -Leaf $aside) -ErrorAction Stop; $renamed = $true; break }",
+    "    catch { Start-Sleep -Milliseconds 500 }",
+    "  }",
+    '  if (-not $renamed) { throw "could not rename $target aside" }',
+    "  Note 'renamed old binary aside'",
+    "  Move-Item -LiteralPath $new -Destination $target -Force",
+    "  Note 'moved new binary into place'",
+    // install.json is only written now: recording the new version before the
+    // swap is what left it claiming 1.1.22 while the exe was still 1.1.21.
+    "  if ($meta -and (Test-Path -LiteralPath $metaNext)) { Move-Item -LiteralPath $metaNext -Destination $meta -Force; Note 'recorded installed version' }",
+    "  Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue",
+    "  Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue",
+    "  Note 'update complete'",
+    "} catch {",
+    // Keep the download: a later run can retry without fetching 127 MB again.
+    '  Note "FAILED: $($_.Exception.Message)"',
+    "  exit 1",
+    "}",
   ].join("\n");
 }
 
@@ -637,12 +787,20 @@ function applyWindowsUpdate(
   context: ScriptInstallContext,
   release: ReleaseDownload,
 ): ScriptUpdateRunResult {
-  const script = buildWindowsApplyScript(downloadedPath, context.binaryPath, tempDir);
+  const metadataPath = getInstallMetadataPath();
+  const script = buildWindowsApplyScript(downloadedPath, context.binaryPath, tempDir, metadataPath);
 
   const scriptPath = path.join(tempDir, "apply-update.ps1");
   fs.writeFileSync(scriptPath, script);
 
-  saveScriptInstallMetadata({ ...context.metadata, version: release.version, installedAt: new Date().toISOString() });
+  // The version is recorded by the script, after the swap succeeds. Writing it
+  // here is what made a failed update look installed: install.json said 1.1.22
+  // while the exe was still 1.1.21, so every later run compared against a
+  // version that was never on disk and re-downloaded the same release.
+  fs.writeFileSync(
+    path.join(tempDir, PENDING_METADATA_NAME),
+    `${JSON.stringify({ ...context.metadata, version: release.version, installedAt: new Date().toISOString() }, null, 2)}\n`,
+  );
 
   const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
     detached: true,
@@ -651,7 +809,10 @@ function applyWindowsUpdate(
   });
   child.unref();
 
-  return { success: true, output: `Updated to cortex ${release.version}. Restart the CLI to use the new version.` };
+  return {
+    success: true,
+    output: `Downloaded cortex ${release.version} and handed it to the Windows updater. If the version still shows the old one, read ${path.join(path.dirname(context.binaryPath), "apply-update.log")}.`,
+  };
 }
 
 function esc(s: string): string {

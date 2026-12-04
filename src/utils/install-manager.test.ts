@@ -336,9 +336,133 @@ describe("buildWindowsApplyScript", () => {
     const script = im.buildWindowsApplyScript("C:\\tmp\\d\\cortex.exe", "C:\\bin\\cortex.exe", "C:\\tmp\\d");
 
     expect(script).toContain("Move-Item");
-    expect(script).toContain("Remove-Item -LiteralPath 'C:\\tmp\\d' -Recurse -Force");
+    expect(script).toContain("$temp = 'C:\\tmp\\d'");
+    expect(script).toContain("Remove-Item -LiteralPath $temp -Recurse -Force");
     // Cleanup must come after the move, or the binary is deleted before it is installed.
-    expect(script.indexOf("Remove-Item")).toBeGreaterThan(script.indexOf("Move-Item"));
+    expect(script.indexOf("Remove-Item -LiteralPath $temp")).toBeGreaterThan(
+      script.indexOf("Move-Item -LiteralPath $new"),
+    );
+  });
+
+  it("renames the running exe instead of overwriting it, because Windows locks a running image", async () => {
+    const im = await import("./install-manager");
+    const script = im.buildWindowsApplyScript("C:\\tmp\\d\\cortex.exe", "C:\\bin\\cortex.exe", "C:\\tmp\\d");
+
+    // Windows refuses to delete or overwrite the image of a running process but
+    // does allow renaming it, so the swap must go through Move-Item to a side path.
+    expect(script).toContain("cortex.exe.old");
+    expect(script).not.toMatch(/Move-Item[^\n]*-Destination 'C:\\bin\\cortex\.exe'/);
+  });
+
+  it("logs what it did so a failed swap can be diagnosed instead of vanishing", async () => {
+    const im = await import("./install-manager");
+    const script = im.buildWindowsApplyScript("C:\\tmp\\d\\cortex.exe", "C:\\bin\\cortex.exe", "C:\\tmp\\d");
+
+    expect(script).toContain("apply-update.log");
+  });
+
+  it("does not delete the temp dir when the swap failed, so the download is not lost", async () => {
+    const im = await import("./install-manager");
+    const script = im.buildWindowsApplyScript("C:\\tmp\\d\\cortex.exe", "C:\\bin\\cortex.exe", "C:\\tmp\\d");
+
+    // The temp-dir removal must live in the success path, after the catch, so a
+    // failed swap keeps the download for the next attempt.
+    expect(script).toContain("Remove-Item -LiteralPath $temp -Recurse -Force");
+    expect(script.indexOf("catch")).toBeLessThan(script.indexOf("Remove-Item -LiteralPath $temp"));
+  });
+});
+
+describe("resolveInstalledVersion", () => {
+  it("trusts the binary over install.json, which can claim a version that never landed", async () => {
+    const im = await import("./install-manager");
+    const homeDir = createTempDir("cortex-version-");
+    const installDir = im.getScriptInstallDir(homeDir);
+    fs.mkdirSync(installDir, { recursive: true });
+    const binaryPath = path.join(installDir, "cortex.exe");
+    fs.writeFileSync(binaryPath, "x");
+    im.saveScriptInstallMetadata(
+      {
+        schemaVersion: 1,
+        installMethod: "script" as const,
+        version: "1.1.22",
+        repo: "Cortex-AI-IDE/cortex-ide-cortex-cli",
+        binaryPath,
+        installDir,
+        assetName: "cortex-windows-x64.exe",
+        target: "windows-x64",
+        installedAt: "2026-12-04T15:10:17.665Z",
+      },
+      homeDir,
+    );
+
+    // The binary reports 1.1.21 while the metadata says 1.1.22: the real install.
+    const reported = im.resolveInstalledVersion(homeDir, () => "1.1.21");
+    expect(reported).toBe("1.1.21");
+  });
+
+  it("falls back to install.json when the binary cannot be run", async () => {
+    const im = await import("./install-manager");
+    const homeDir = createTempDir("cortex-version-");
+    const installDir = im.getScriptInstallDir(homeDir);
+    fs.mkdirSync(installDir, { recursive: true });
+    const binaryPath = path.join(installDir, "cortex.exe");
+    fs.writeFileSync(binaryPath, "x");
+    im.saveScriptInstallMetadata(
+      {
+        schemaVersion: 1,
+        installMethod: "script" as const,
+        version: "1.1.22",
+        repo: "Cortex-AI-IDE/cortex-ide-cortex-cli",
+        binaryPath,
+        installDir,
+        assetName: "cortex-windows-x64.exe",
+        target: "windows-x64",
+        installedAt: "2026-12-04T15:10:17.665Z",
+      },
+      homeDir,
+    );
+
+    expect(im.resolveInstalledVersion(homeDir, () => null)).toBe("1.1.22");
+  });
+});
+
+describe("pendingWindowsUpdate", () => {
+  it("finds a downloaded update that a previous run left behind and applies it", async () => {
+    const im = await import("./install-manager");
+    const homeDir = createTempDir("cortex-pending-");
+    const tempRoot = createTempDir("cortex-temp-");
+    const installDir = im.getScriptInstallDir(homeDir);
+    fs.mkdirSync(installDir, { recursive: true });
+    const binaryPath = path.join(installDir, "cortex.exe");
+    fs.writeFileSync(binaryPath, "old");
+
+    // A previous `cortex update` that downloaded fully but could not swap the exe.
+    // The apply script is written only after the checksum passed, so it marks a
+    // download that is complete and safe to reuse.
+    const leftover = path.join(tempRoot, "cortex-update-abc123");
+    fs.mkdirSync(leftover, { recursive: true });
+    fs.writeFileSync(path.join(leftover, "cortex-windows-x64.exe"), "new binary");
+    fs.writeFileSync(path.join(leftover, "apply-update.ps1"), "# swap");
+
+    const found = im.findPendingWindowsUpdate(tempRoot, binaryPath);
+    expect(found?.downloadedPath).toBe(path.join(leftover, "cortex-windows-x64.exe"));
+    expect(found?.tempDir).toBe(leftover);
+  });
+
+  it("ignores a leftover that has not finished downloading", async () => {
+    const im = await import("./install-manager");
+    const homeDir = createTempDir("cortex-pending-");
+    const tempRoot = createTempDir("cortex-temp-");
+    const installDir = im.getScriptInstallDir(homeDir);
+    fs.mkdirSync(installDir, { recursive: true });
+    const binaryPath = path.join(installDir, "cortex.exe");
+    fs.writeFileSync(binaryPath, "old");
+
+    const partial = path.join(tempRoot, "cortex-update-partial");
+    fs.mkdirSync(partial, { recursive: true });
+    fs.writeFileSync(path.join(partial, "cortex-windows-x64.exe"), "tiny");
+
+    expect(im.findPendingWindowsUpdate(tempRoot, binaryPath)).toBeNull();
   });
 });
 
@@ -348,6 +472,73 @@ describe("runScriptManagedUpdate", () => {
     vi.unstubAllEnvs();
     vi.doUnmock("os");
     vi.resetModules();
+  });
+
+  // No platform skip: the early "already latest" return happens before any
+  // platform-specific download or swap code runs.
+  it("does not re-download when the binary already reports the latest version", async () => {
+    // The failure this guards: a Windows swap failed and left install.json
+    // saying 1.1.22 while the exe was 1.1.21. Comparing against the caller's
+    // version re-downloaded 127 MB on every attempt. The resolved version is
+    // what the binary reports, so the update is a no-op instead.
+    const homeDir = createTempDir("cortex-update-");
+    vi.resetModules();
+    vi.doMock("os", async () => {
+      const actual = await vi.importActual<typeof import("os")>("os");
+      return { ...actual, default: { ...actual, homedir: () => homeDir }, homedir: () => homeDir };
+    });
+    vi.stubEnv("CORTEX_RELEASES_REPO", "");
+    vi.stubEnv("CORTEX_DOWNLOAD_BASE", undefined);
+    const im = await import("./install-manager");
+    const target = im.getReleaseTargetForPlatform()!;
+    const installDir = im.getScriptInstallDir(homeDir);
+    const binaryPath = path.join(installDir, target.binaryName);
+    fs.mkdirSync(installDir, { recursive: true });
+    fs.writeFileSync(binaryPath, "old");
+    im.saveScriptInstallMetadata(
+      {
+        schemaVersion: 1,
+        installMethod: "script" as const,
+        version: "1.1.22",
+        repo: "Cortex-AI-IDE/cortex-ide-cortex-cli",
+        binaryPath,
+        installDir,
+        assetName: target.assetName,
+        target: target.key,
+        installedAt: "2026-12-04T15:10:17.665Z",
+      },
+      homeDir,
+    );
+
+    const gh = "https://github.com/Cortex-AI-IDE/cortex-ide-cortex-cli/releases/download/cortex@1.1.22";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.endsWith("/releases/latest")) {
+          return new Response(
+            JSON.stringify({
+              tag_name: "cortex@1.1.22",
+              assets: [
+                { name: target.assetName, browser_download_url: `${gh}/${target.assetName}` },
+                { name: "checksums.txt", browser_download_url: `${gh}/checksums.txt` },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("", { status: 404 });
+      }),
+    );
+
+    const result = await im.runScriptManagedUpdate("1.1.21", { resolveVersion: () => "1.1.22" });
+
+    expect(result.success).toBe(true);
+    expect(result.output).toContain("Already on the latest version (1.1.22)");
+    // Only the release lookup ran: no binary and no checksums were fetched.
+    expect(calls).toEqual([expect.stringContaining("/releases/latest")]);
+    expect(fs.readFileSync(binaryPath, "utf8")).toBe("old");
   });
 
   it.skipIf(process.platform === "win32")(
