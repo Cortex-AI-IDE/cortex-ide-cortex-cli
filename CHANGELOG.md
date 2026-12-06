@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.28] - 2026-12-06
+
+### Fixed
+- Windows self-update now survives the three ways it failed silently. (1) The swap script is launched with `-EncodedCommand` through the full PowerShell path, so a Group Policy ExecutionPolicy can no longer block `-File` and leave the old exe in place while the CLI printed success. (2) If PATH resolves a different `cortex.exe` (an npm shim or an older install) than `install.json` records, the update refuses and names both paths instead of updating a copy you are not running. (3) A leftover download is reused only when its `install.json.next` matches the release being installed; previously a 1.1.27 file was reused for 1.1.28, failed the checksum and aborted every attempt. The move also retries for 10 seconds against a scanner holding the new file, and the log records `apply script started` so a launch failure is visible.
+
+### Added
+- Task lists now follow the prompt lifecycle. Unfinished tasks are loaded on startup and after a session switch, a new prompt clears completed items, the panel only appears while something is unfinished, and a completed `Tasks 9/9` line is no longer repeated in the transcript. An interrupted list is sent as a request-only reminder so the model continues the remaining items instead of starting over.
+- The right-hand session panel now lists the skills switched on for the chat and the MCP servers actually used by its tool calls. Each section is hidden when the session is using none, so a plain chat stays as short as before.
+- Provider API keys are now shared with Cortex Desktop. Both apps read the same OS keyring entry (`cortex` / `<provider>_api_key`), with a 0600 `~/.cortex/secrets.json` `providers` map as the Windows/no-keyring fallback. `qwen` maps to Desktop's `alibaba`; a key saved in either app works in the other.
+- One setup shared with Cortex Desktop under `~/.cortex/`: `remote.json` (Telegram/Slack config, pairing, recipients, notifications, voice), `secrets.json` (0600, keyring fallback), `mcp.json` (standard `mcpServers`), `skills_state.json` (active skills) and `preferences.json` (provider/model). Existing CLI settings are migrated once, with a `.bak` copy.
+- A first-come ownership lock (`~/.cortex/locks/<channel>.lock`) so Desktop and the CLI never run the same Telegram/Slack bridge twice. The second client shows who holds it, offers Take over, and the previous owner stands down within 15 seconds.
+- MCP servers are read from the shared `~/.cortex/mcp.json` plus `<project>/.cortex/mcp.json`, `.mcp.json` and `.cursor/mcp.json`; the CLI array is converted to the standard format and back.
+- Skill discovery now matches Desktop (`~/.claude/skills`, every `~/.<tool>/skills`, `~/.cortex/skills`, then project equivalents); active skills live in the shared `~/.cortex/skills_state.json`.
+
+- Slack remote control, the second channel beside Telegram, matching Cortex Desktop 3.0.85. `/slack` (or `/remote-control` → Slack) takes a bot token (`xoxb-`) and an app token (`xapp-`), pairs a DM with `pair CODE`, and runs prompts from Slack here. Terminal runs can be reported back with the same event switches and quiet hours as Telegram. The transport is Slack Socket Mode over an outgoing WebSocket, so there is no public URL, no inbound port and no server; the bot and app tokens live in `~/.cortex/cli/user-settings.json` (or `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN`).
+- `cortex slack-bridge`, the headless equivalent of `cortex telegram-bridge`, with `--log-file` (default `slack-remote-bridge.log`).
+- `slack_send_file`, so an agent answering a Slack prompt can deliver a generated file into the DM.
+- Slack voice clips are transcribed by the Cortex server and run as prompts, the same path as Telegram voice notes: the clip is downloaded with the bot token, POSTed to `/api/v1/proxy/chat/` (`speech_to_text`), and the transcript enters the ordinary turn. Slack records voice as MP4 with a `video/mp4` mimetype even though there is no video track, so detection accepts the audio mimetype, `media_display_type: audio`, `audio_wave_samples`, audio filetypes and the `audio_message*.mp4` name, and the mimetype is normalized to `audio/mp4` before upload. A clip wins over a caption. `/slack` gains a "Transcribe voice clips" switch; the language follows the account's Voice input page or `slack.audioInput.language`.
+- Inbound Slack messages pass the same gates as Desktop's Slack monitor: DM only, no bots, no edits or joins, duplicate suppression, a 120-second staleness window, six messages per minute, 4,000-character prompts, three queued while busy, and an open pairing code that never runs a prompt.
+
+### Removed
+- The legacy grok-era **xAI provider** (`xai`, `XAI_API_KEY`, `grok-*` models) and the **custom OpenAI-compatible provider** (`custom`, `OPENAI_COMPATIBLE_*`). Model ids and providers now come from the Cortex server catalogue and the server-published dynamic providers.
+- xAI-only surfaces: `search_x`, `generate_image`, `generate_video`, the image/video media client, and the `--batch-api` flag. `search_web` now always uses the desktop chain (own SerpAPI/Brave key, DuckDuckGo, plan gate).
+- The local grok model catalogue and its alias folding. `normalizeModelId` keeps server ids as written.
+
 ## [1.1.27] - 2026-12-06
 
 ### Added
