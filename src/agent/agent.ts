@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { APICallError } from "@ai-sdk/provider";
 import { type ModelMessage, stepCountIs, streamText, type ToolSet, tool } from "ai";
@@ -30,7 +31,12 @@ import { createTools } from "../llm/tools";
 import { shutdownWorkspaceLspManager } from "../lsp/runtime";
 import { formatMcpPromptSection, planMcpTools, searchMcpTools } from "../mcp/defer";
 import { McpPool } from "../mcp/pool";
-import { readProjectMemory, updateConversationSummary, upsertMemoryEntry } from "../memory/project-memory";
+import {
+  getMemoryFilePath,
+  readProjectMemory,
+  updateConversationSummary,
+  upsertMemoryEntry,
+} from "../memory/project-memory";
 import { modelSupportsVision } from "../providers/catalog";
 import type { ProviderId } from "../providers/registry";
 import { loadActiveSkillNames } from "../skills/state";
@@ -680,6 +686,7 @@ export class Agent {
    * which cost a prompt-cache miss on the whole conversation.
    */
   private memorySnapshot: string | null | undefined;
+  private memoryMtime: number | undefined;
   /** Cache read of the latest model step, for the footer (promptCacheRead). */
   private lastPromptCache: PromptCacheRead | null = null;
   private statsCache: {
@@ -1227,6 +1234,8 @@ export class Agent {
       });
       this.session = this.sessionStore.getRequiredSession(this.session.id);
       upsertMemoryEntry(this.bash.getCwd(), this.session.id, generated.recap);
+      this.memorySnapshot = undefined;
+      this.memoryMtime = undefined;
     } catch {
       // Recaps are best-effort and should never make the completed turn fail.
     }
@@ -1640,7 +1649,18 @@ export class Agent {
   }
 
   private projectMemory(): string | null {
-    if (this.memorySnapshot === undefined) this.memorySnapshot = readProjectMemory(this.bash.getCwd());
+    // Cortex Desktop writes the same MEMORY.md while this process runs. A
+    // one-time snapshot meant desktop notes added after launch were invisible
+    // until a restart; re-read when the file's mtime changes instead.
+    try {
+      const mtime = statSync(getMemoryFilePath(this.bash.getCwd())).mtimeMs;
+      if (this.memorySnapshot === undefined || mtime !== this.memoryMtime) {
+        this.memorySnapshot = readProjectMemory(this.bash.getCwd());
+        this.memoryMtime = mtime;
+      }
+    } catch {
+      if (this.memorySnapshot === undefined) this.memorySnapshot = null;
+    }
     return this.memorySnapshot;
   }
 
@@ -1839,6 +1859,8 @@ export class Agent {
     appendCompaction(this.session.id, firstKeptSeq, summary, preparation.tokensBefore);
     // Also into MEMORY.md, so a new session (not only a resumed one) picks up from here.
     updateConversationSummary(this.bash.getCwd(), this.session.id, summary);
+    this.memorySnapshot = undefined;
+    this.memoryMtime = undefined;
     this.messages = [createCompactionSummaryMessage(summary), ...preparation.keptMessages];
     this.readTracker.clear();
     this.messageSeqs = [null, ...keptSeqs];

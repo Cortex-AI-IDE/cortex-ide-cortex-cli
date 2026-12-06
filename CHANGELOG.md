@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Project memory is now re-read when `MEMORY.md` changes on disk. Cortex Desktop writes the same `<project>/.cortex/memory/MEMORY.md` while the CLI is running; the old one-time snapshot hid those notes until the CLI restarted.
+
 ## [1.1.28] - 2026-12-06
 
 ### Fixed
