@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pointHomeAt } from "../test/fake-home";
 import {
   buildScriptUninstallPlan,
   countedDownloadUrl,
@@ -17,8 +18,11 @@ import {
 } from "./install-manager";
 
 let tempDirs: string[] = [];
+let restoreHome: (() => void) | undefined;
 
 afterEach(() => {
+  restoreHome?.();
+  restoreHome = undefined;
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
   tempDirs = [];
 });
@@ -555,6 +559,14 @@ describe("runScriptManagedUpdate", () => {
     "tries the counted download first and falls back to GitHub, still checking the checksum",
     async () => {
       const homeDir = createTempDir("cortex-update-");
+      // runScriptManagedUpdate() calls getScriptInstallContext() with no
+      // argument, so it reads os.homedir() at call time. vi.doMock("os") only
+      // affects modules imported after it, and the module under test was
+      // already loaded at the top of the file, so the mock never took effect:
+      // the test wrote metadata to a temp dir but the updater looked in the
+      // real home. Point the process env at the temp dir instead, which
+      // os.homedir() honors on every platform (see test/fake-home.ts).
+      restoreHome = pointHomeAt(homeDir);
       vi.resetModules();
       vi.doMock("os", async () => {
         const actual = await vi.importActual<typeof import("os")>("os");

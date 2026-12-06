@@ -41,4 +41,20 @@ describe("createFrameBatcher", () => {
     createFrameBatcher(flush, 33).flushNow();
     expect(flush).not.toHaveBeenCalled();
   });
+
+  it("setInterval clamps to 16-66 ms and affects the next frame", () => {
+    const flush = vi.fn();
+    const b = createFrameBatcher(flush, 33);
+    b.setInterval(4);
+    b.schedule();
+    vi.advanceTimersByTime(15);
+    expect(flush).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(flush).toHaveBeenCalledTimes(1);
+
+    b.setInterval(500);
+    b.schedule();
+    vi.advanceTimersByTime(66);
+    expect(flush).toHaveBeenCalledTimes(2);
+  });
 });

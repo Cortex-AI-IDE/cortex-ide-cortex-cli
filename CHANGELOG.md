@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.27] - 2026-12-06
+
+### Added
+- Terminal title now shows `Cortex CLI — <folder>` when a graphical terminal is attached.
+- Right-hand session panel shows context usage, session cost, LSP status, working directory, branch, and version. Toggle it with Ctrl+B.
+- `--debug` writes startup and streaming traces to the CLI log for performance diagnosis.
+
+### Changed
+- Compact tool spinners now use an original radar sweep with a fading trail, rendered as braille frames.
+- Startup refreshes catalog and provider data in the background so the prompt is usable immediately.
+- Streaming groups text into frame batches, emits only new text fragments, and skips no-op transcript updates.
+
+### Fixed
+- Busy indicator now shows a live elapsed time while the agent is thinking.
+- Conversation transcript rows are memoized so finished history is not rebuilt on every stream tick.
+
 ## [1.1.26] - 2026-12-06
 
 ### Fixed

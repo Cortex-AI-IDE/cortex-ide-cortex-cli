@@ -29,7 +29,10 @@ import { runTelegramHeadlessBridge } from "./telegram/headless-bridge";
 import { startScheduleDaemon } from "./tools/schedule";
 import { installWidthPadding, makeWidthPadder, openTuiClusterWidth, probeWidthRules } from "./ui/text-width";
 import { processAtMentions } from "./utils/at-mentions.js";
+import { deferStartupTask } from "./utils/deferred-task";
 import { runScriptManagedUninstall } from "./utils/install-manager";
+import { createLogger } from "./utils/logger";
+import { getPerfTrace } from "./utils/perf-trace";
 import {
   getApiKey,
   getBaseURL,
@@ -46,6 +49,7 @@ import {
   saveModelSelection,
   saveProviderApiKey,
 } from "./utils/settings";
+import { setTerminalTitle } from "./utils/terminal-title";
 import { runSelfUpdate } from "./utils/update-check";
 import { createUpdateProgressReporter } from "./utils/update-progress";
 import {
@@ -61,20 +65,42 @@ import { buildVerifyPrompt, getVerifyCliError } from "./verify/entrypoint";
 
 dotenv.config();
 
+// --debug can appear anywhere in argv. Commander only binds it to the command
+// that declares the option, so read it directly for logger initialization.
+const debugEnabled = process.argv.includes("--debug");
+const bootStart = Date.now();
+const logger = createLogger({
+  debug: debugEnabled,
+  argv: process.argv.slice(2),
+  version: packageJson.version,
+});
+
+// Brand the terminal tab/window before OpenTUI takes the screen.
+setTerminalTitle(process.cwd().split(/[\\/]/).filter(Boolean).pop() ?? "Cortex");
+
 const exitCleanlyOnSigterm = () => {
+  logger.info({ event: "cli_signal", signal: "SIGTERM" });
   process.exit(0);
 };
 
 process.on("SIGTERM", exitCleanlyOnSigterm);
 
 process.on("uncaughtException", (err) => {
+  logger.fatal("cli_fatal", err);
   console.error("Fatal:", err.message);
   process.exit(1);
 });
 
 process.on("unhandledRejection", (reason) => {
+  logger.fatal("cli_unhandled_rejection", reason);
   console.error("Unhandled rejection:", reason);
   process.exit(1);
+});
+
+process.on("exit", (code) => {
+  const perf = getPerfTrace().snapshot();
+  if (perf.flushes > 0) logger.debug({ event: "cli_perf_trace", ...perf });
+  logger.info({ event: "cli_exit", code });
 });
 
 async function startInteractive(
@@ -88,9 +114,6 @@ async function startInteractive(
   session?: string,
   initialMessage?: string,
 ) {
-  // Pull the latest model catalog and server providers in the background; the picker updates when they land.
-  void refreshCatalog({ clientVersion: packageJson.version });
-  void refreshDynamicProviders(getServerUrl(), { clientVersion: packageJson.version });
   const agent = new Agent(apiKey, baseURL, model, maxToolRounds, { session, sandboxMode, sandboxSettings, batchApi });
   const { createCliRenderer } = await import("@opentui/core");
   const { createRoot } = await import("@opentui/react");
@@ -113,6 +136,10 @@ async function startInteractive(
   // Sized with "unicode": OpenTUI draws its screen buffers that way whatever
   // the text buffers use, and the padding has to match what reaches the screen.
   if (widthRules) installWidthPadding(makeWidthPadder(widthRules, openTuiClusterWidth("unicode")));
+
+  // OpenTUI may clear the title when it enters the alternate screen; set it
+  // again after the renderer owns the terminal.
+  setTerminalTitle(process.cwd().split(/[\\/]/).filter(Boolean).pop() ?? "Cortex");
 
   const onExit = () => {
     // Don't hold the exit for a recap still being written; give it a moment, then go.
@@ -139,6 +166,19 @@ async function startInteractive(
       onExit,
     }),
   );
+  logger.debug({ event: "cli_first_frame_scheduled", elapsedMs: Date.now() - bootStart });
+
+  // Catalog and server providers are optional: the picker fills in when they
+  // land. Starting them after render keeps the first frame off the network path.
+  deferStartupTask(() => {
+    logger.debug({ event: "cli_catalog_refresh_start" });
+    return Promise.all([
+      refreshCatalog({ clientVersion: packageJson.version }),
+      refreshDynamicProviders(getServerUrl(), { clientVersion: packageJson.version }),
+    ]).then((values) => {
+      logger.debug({ event: "cli_catalog_refresh_done", catalog: values[0], providers: values[1] });
+    });
+  });
 }
 
 async function runHeadless(
@@ -428,8 +468,10 @@ program
   .option("--background-task-file <path>", "Run a persisted background delegation")
   .option("--max-tool-rounds <n>", "Max tool execution rounds", "400")
   .option("--batch-api", "Use xAI Batch API for model calls (async, lower cost)")
+  .option("--debug", `Write verbose diagnostics to ${logger.filePath}`)
   .option("--update", "Update cortex to the latest version and exit")
   .action(async (message: string[], options) => {
+    logger.debug({ event: "cli_action", mode: "root", debug: debugEnabled });
     if (options.update) {
       await runUpdateAndExit();
     }
@@ -437,11 +479,19 @@ program
     changeDirectoryOrExit(options.directory);
 
     if (options.backgroundTaskFile) {
+      logger.debug({ event: "cli_mode", mode: "background_delegation" });
       await runBackgroundDelegation(options.backgroundTaskFile, options);
       return;
     }
 
     const config = resolveConfig(options);
+    logger.debug({
+      event: "cli_config",
+      provider: getProviderId(),
+      model: config.model ?? null,
+      sandboxMode: config.sandboxMode,
+      maxToolRounds: config.maxToolRounds,
+    });
 
     if (options.verify) {
       const verifyError = getVerifyCliError({ hasPrompt: Boolean(options.prompt), hasMessageArgs: message.length > 0 });
@@ -466,6 +516,7 @@ program
     }
 
     if (options.prompt) {
+      logger.debug({ event: "cli_mode", mode: "headless" });
       await runHeadless(
         options.prompt,
         requireApiKey(config.apiKey),
@@ -483,6 +534,7 @@ program
 
     const initialMessage = message.length > 0 ? message.join(" ") : undefined;
     config.sandboxMode = await resolveWorkspaceTrustSandboxMode(config.sandboxMode, options);
+    logger.debug({ event: "cli_mode", mode: "interactive", sandboxMode: config.sandboxMode });
     await startInteractive(
       config.apiKey,
       config.baseURL,

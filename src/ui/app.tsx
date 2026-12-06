@@ -1,20 +1,17 @@
 import type { KeyBinding, KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { decodePasteBytes, type PasteEvent, parseKeypress } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
+import { execFileSync } from "child_process";
 import os from "os";
 import path from "path";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import packageJson from "../../package.json";
 import { loadSession } from "../account/auth-store";
 import { getMe } from "../account/client";
 import { describeAccount, loginWithBrowser, logout } from "../account/login";
 import { resetSubscriptionCache } from "../account/subscription";
 import { Agent } from "../agent/agent";
-import {
-  getEffectiveReasoningEffort,
-  type getModelInfo,
-  getSupportedReasoningEfforts,
-  normalizeModelId,
-} from "../llm/models";
+import { getEffectiveReasoningEffort, getSupportedReasoningEfforts, normalizeModelId } from "../llm/models";
 import { POPULAR_MCP_CATALOG } from "../mcp/catalog";
 import { parseEnvLines, parseHeaderLines } from "../mcp/parse-headers";
 import { toMcpServerId, validateMcpServerConfig } from "../mcp/validate";
@@ -24,7 +21,7 @@ import { getDynamicProvider, onDynamicProvidersChange, parseDynamicModelId } fro
 import { getKeyProviders, type KeyProviderRow, keyProvidersFor } from "../providers/key-providers";
 import { PROVIDER_REGISTRY, type ProviderId } from "../providers/registry";
 import { loadActiveSkillNames, toggleSkill } from "../skills/state";
-import type { RecentProject } from "../storage/index";
+import { listSessionUsage, type RecentProject } from "../storage/index";
 import { createTelegramBridge, type TelegramBridgeHandle, type TelegramBridgeStatus } from "../telegram/bridge";
 import { formatRunMessage, type RunEvent, shouldNotify } from "../telegram/notify";
 import { createPairingCode, currentPairingCode, unpairAll } from "../telegram/pairing";
@@ -34,7 +31,6 @@ import { type TodoItem, todosFromToolArgs } from "../tools/todos";
 import type {
   AgentMode,
   ChatEntry,
-  FileDiff,
   ModelInfo,
   Plan,
   PlanQuestion,
@@ -57,9 +53,11 @@ import {
   readImageFromHostClipboard,
   savePastedImage,
 } from "../utils/pasted-image";
+import { getPerfTrace } from "../utils/perf-trace";
 import {
   type CustomSubagentConfig,
   getApiKey,
+  getCurrentLspSettings,
   getCurrentModel,
   getModelApiKey,
   getProviderId,
@@ -98,11 +96,11 @@ import {
 } from "./agents-modal";
 import { BtwOverlay, type BtwState } from "./components/btw-overlay.js";
 import { CortexSpinner } from "./components/cortex-spinner";
-import { SuggestionOverlay } from "./components/SuggestionOverlay.js";
+import { formatTokenCount, PromptBox } from "./composer";
 import { isBinaryPaste, sanitizePastedFieldText } from "./field-paste";
 import { pasteHandlerFor } from "./field-paste-handler";
-import { createFrameBatcher } from "./frame-batcher";
-import { type TypeaheadState, useTypeahead } from "./hooks/useTypeahead.js";
+import { createFrameBatcher, STREAM_FRAME_MIN_MS, STREAM_FRAME_MS } from "./frame-batcher";
+import { useTypeahead } from "./hooks/useTypeahead.js";
 import {
   API_KEY_PLACEHOLDERS,
   INTRO_MARK,
@@ -114,6 +112,7 @@ import {
 import { Markdown, StreamingMarkdown } from "./markdown";
 import { buildMcpBrowseRows, McpBrowserModal, McpEditorModal } from "./mcp-modal";
 import { createEmptyMcpEditorDraft, type McpEditorDraft, type McpEditorField } from "./mcp-modal-types";
+import { anchorRowIndex, buildTurnAnchors, findInRows, nextMatchIndex } from "./navigation";
 import {
   askToPlanQuestions,
   formatPlanAnswers,
@@ -125,7 +124,10 @@ import {
 } from "./plan";
 import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } from "./project-picker";
 import { appendTag, buildTaggedPrompt, isTagsOnly, mcpTag, parsePromptTags, skillTag, tagPrefix } from "./prompt-tags";
+import { formatTurnStats, reduceRows, summarizeCounts, type TranscriptRowModel, type Verbosity } from "./rows";
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
+import { buildSessionInfo } from "./session-info";
+import { SessionInfoPanel } from "./session-info-panel";
 import { SkillsModal } from "./skills-modal";
 import { openSkillsPicker, toggleSkillsPickerRow } from "./skills-picker";
 import { buildSkillPreview, buildSkillRows, formatSkillDetail } from "./skills-rows";
@@ -145,6 +147,7 @@ import {
   slashMenuRows,
 } from "./slash-menu";
 import { spinnerForTool, THINKING_SPINNER } from "./spinners";
+import { createStreamFragment } from "./stream-fragments";
 import { buildTelegramPanelRows, describeBridgeStatus, telegramPanelPatch } from "./telegram-panel";
 import {
   buildAssistantEntry,
@@ -158,16 +161,20 @@ import {
 import { getCompactTuiSelectionText } from "./terminal-selection-text";
 import { DEFAULT_THEME_ID, isKnownThemeId, resolveTheme, THEME_OPTIONS, type Theme } from "./theme";
 import { AskAnswersView, TodoPanel, TodoUpdateLine } from "./todo-panel";
+import {
+  compactTaskLabel,
+  diffIsExpandable,
+  TOOL_OUTPUT_COLLAPSED_LINES,
+  toolArgs,
+  toolLabel,
+  toolOutputBody,
+  toolOutputIsExpandable,
+  truncateBlock,
+  truncateLine,
+  tryParseArg,
+} from "./transcript-helpers";
+import { DiffView, LspDiagnosticsView, LspResultView } from "./transcript-views";
 
-type ContextStats = {
-  contextWindow: number;
-  usedTokens: number;
-  remainingTokens: number;
-  ratioUsed: number;
-  ratioRemaining: number;
-  /** Share of the latest request served from the provider's prompt cache. */
-  cacheHitRatio?: number | null;
-};
 type PasteBlock = { id: number; content: string; lines: number; isImage?: boolean };
 type FileMentionBlock = { id: number; path: string };
 type QueuedMessage = { text: string; displayText: string };
@@ -530,6 +537,24 @@ interface ActiveTurnState {
   flushedAssistantChars: number;
 }
 
+const CLI_VERSION = packageJson.version;
+
+/** Current git branch for the session info panel. Never throws, never shells out on Windows without git. */
+function readGitBranch(cwd: string): string | null {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 500,
+    });
+    const branch = out.trim();
+    return branch && branch !== "HEAD" ? branch : null;
+  } catch {
+    return null;
+  }
+}
+
 export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) {
   const [themeId, setThemeId] = useState<string>(() => {
     const saved = loadColorTheme();
@@ -547,7 +572,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [hasApiKey, setHasApiKey] = useState(initialHasApiKey);
   const [messages, setMessages] = useState<ChatEntry[]>(() => agent.getChatEntries());
   const [streamContent, setStreamContent] = useState("");
-  const [_streamReasoning, setStreamReasoning] = useState("");
+  const [streamReasoning, setStreamReasoning] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
   const [liveTurnSourceLabel, setLiveTurnSourceLabel] = useState<string | null>(null);
   const [model, setModel] = useState(agent.getModel());
@@ -594,6 +619,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [sessionTitle, setSessionTitle] = useState<string | null>(() => agent.getSessionTitle());
   const [sessionId, setSessionId] = useState<string | null>(() => agent.getSessionId());
   const [sessionRecap, setSessionRecap] = useState<string | null>(() => agent.getSessionRecap());
+  const [gitBranch, setGitBranch] = useState<string | null>(() => readGitBranch(agent.getCwd()));
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [apiKeyRows, setApiKeyRows] = useState<KeyProviderRow[]>([]);
@@ -649,6 +675,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   /** When set, the flash banner shows this warning instead of "Copied". */
   const [flashNotice, setFlashNotice] = useState<string | null>(null);
   const [expandedMessages, setExpandedMessages] = useState<Set<number>>(() => new Set());
+  /** Transcript verbosity: "low" folds runs of quiet tool results into groups. */
+  const [verbosity, setVerbosity] = useState<Verbosity>("low");
+  /** Find-in-transcript: ctrl+f opens the query bar, enter/f3 cycle matches. */
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findIndex, setFindIndex] = useState(-1);
+  /** Session info panel (ctrl+b): context, cost, LSP, cwd/branch and version. */
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeSubagent, setActiveSubagent] = useState<SubagentStatus | null>(null);
   const [pqs, setPqs] = useState<PlanQuestionsState>(initialPlanQuestionsState());
   const pasteCounterRef = useRef(0);
@@ -1409,12 +1443,17 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   // Streamed text lands in the refs above; the screen catches up once per frame.
   const scrollToBottomRef = useRef(scrollToBottom);
   scrollToBottomRef.current = scrollToBottom;
+  const streamFragmentRef = useRef(createStreamFragment());
   const streamBatcher = useMemo(
     () =>
       createFrameBatcher(() => {
-        setStreamContent(sanitizeContent(contentAccRef.current));
+        const flushStart = Date.now();
+        const cleaned = sanitizeContent(contentAccRef.current);
+        const projected = streamFragmentRef.current.project(cleaned);
+        if (projected.type !== "none") setStreamContent(cleaned);
         setStreamReasoning(reasoningAccRef.current);
         scrollToBottomRef.current();
+        getPerfTrace().recordFlush(Date.now() - flushStart);
       }),
     [],
   );
@@ -1428,6 +1467,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     setActiveSubagent(null);
     setLiveTurnSourceLabel(null);
     contentAccRef.current = "";
+    streamFragmentRef.current.reset();
   }, [streamBatcher]);
 
   const finishTurnProcessing = useCallback(() => {
@@ -1489,11 +1529,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
     contentAccRef.current = "";
     setStreamContent("");
+    streamFragmentRef.current.reset();
   }, [streamBatcher]);
 
   const applyLocalAssistantDelta = useCallback(
     (delta: string) => {
       contentAccRef.current += delta;
+      // Fast bursts use a shorter frame; slow trickles keep the calm default.
+      streamBatcher.setInterval(delta.length > 32 ? STREAM_FRAME_MIN_MS : STREAM_FRAME_MS);
       streamBatcher.schedule();
     },
     [streamBatcher],
@@ -2289,6 +2332,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
       // Everything below is scoped to the old project: rebuild it for the new one.
       fileIndexRef.current = new FileIndex(agent.getCwd());
+      setGitBranch(readGitBranch(agent.getCwd()));
       applySessionSnapshot(result.snapshot);
       setMessages((prev) => [...prev, buildAssistantEntry(`Switched to ${agent.getCwd().replace(os.homedir(), "~")}`)]);
       setTimeout(scrollToBottom, 10);
@@ -3093,8 +3137,92 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     setBtwState(null);
   }, []);
 
+  /** Projected transcript rows: quiet tool runs fold into collapsible groups. */
+  const transcriptRows = useMemo(() => reduceRows(messages, verbosity), [messages, verbosity]);
+  const findMatches = useMemo(() => findInRows(transcriptRows, findQuery), [transcriptRows, findQuery]);
+  const turnAnchors = useMemo(() => buildTurnAnchors(transcriptRows), [transcriptRows]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: messages.length refreshes the cost line after each turn
+  const sessionInfo = useMemo(() => {
+    let costMicros = 0;
+    if (sessionId) {
+      try {
+        for (const event of listSessionUsage(sessionId)) costMicros += event.costMicros;
+      } catch {
+        // Usage DB not ready yet; the panel simply shows $0.00 until it is.
+      }
+    }
+    return buildSessionInfo(
+      {
+        title: sessionTitle || "Session",
+        context: contextStats,
+        cost: { costMicros },
+        lsp: getCurrentLspSettings(),
+        cwd: agent.getCwd(),
+        branch: gitBranch,
+        version: CLI_VERSION,
+      },
+      os.homedir(),
+    );
+  }, [sessionTitle, contextStats, agent, gitBranch, sessionId, messages.length]);
+
+  /** Jump to a projected row; the scrollbox keeps the latest row sticky. */
+  const jumpToRow = useCallback(
+    (rowIndex: number) => {
+      const scroll = scrollRef.current;
+      if (!scroll) return;
+      const target = transcriptRows[rowIndex];
+      if (!target) return;
+      const anchor = target.kind === "entry" ? target.entry : null;
+      const key = anchor
+        ? `${anchor.timestamp.getTime()}-${anchor.type}-${anchor.remoteKey ?? ""}-${anchor.content.slice(0, 24)}`
+        : target.kind === "group"
+          ? `group-${target.startIndex}-${target.entries.length}`
+          : target.kind === "turn-footer"
+            ? `footer-${target.endIndex}`
+            : "";
+      // OpenTUI scrollboxes expose scrollTo by indexed child; find our row by key.
+      const children = (scroll as unknown as { children?: { key?: string }[] }).children ?? [];
+      const childIndex = children.findIndex((child) => child?.key === key);
+      if (childIndex >= 0) {
+        (scroll as unknown as { scrollTo: (index: number) => void }).scrollTo(childIndex);
+      }
+    },
+    [transcriptRows],
+  );
+
   const handleKey = useCallback(
     (key: KeyEvent) => {
+      // Find bar takes over input while open: type to search, enter/f3 cycle,
+      // escape closes. The query itself is never sent to the model.
+      if (findOpen) {
+        if (isEscapeKey(key)) {
+          setFindOpen(false);
+          return;
+        }
+        if (key.name === "return") {
+          key.preventDefault();
+          if (findMatches.length > 0) {
+            const next = nextMatchIndex(findIndex, findMatches.length);
+            setFindIndex(next);
+            jumpToRow(findMatches[next]!.rowIndex);
+          }
+          return;
+        }
+        if (key.name === "backspace") {
+          key.preventDefault();
+          setFindQuery((q) => q.slice(0, -1));
+          setFindIndex(-1);
+          return;
+        }
+        if (key.sequence && key.sequence.length === 1 && !key.ctrl && !key.meta) {
+          key.preventDefault();
+          setFindQuery((q) => q + key.sequence);
+          setFindIndex(-1);
+          return;
+        }
+        return;
+      }
+
       if (btwState) {
         if (isEscapeKey(key) || key.name === "return") {
           dismissBtw();
@@ -3880,11 +4008,51 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
       }
 
+      if (key.name === "g" && key.ctrl) {
+        // Toggle transcript verbosity: folded groups vs every row.
+        setVerbosity((v) => (v === "low" ? "high" : "low"));
+        return;
+      }
+      if (key.name === "f" && key.ctrl) {
+        // Find in transcript. The bar below the scrollbox owns the query.
+        key.preventDefault();
+        setFindQuery("");
+        setFindIndex(-1);
+        setFindOpen(true);
+        return;
+      }
+      if (key.name === "b" && key.ctrl) {
+        // Toggle the session info panel (context, cost, LSP, cwd/branch, version).
+        key.preventDefault();
+        setSidebarOpen((open) => !open);
+        return;
+      }
+      if (key.ctrl && (key.name === "up" || key.name === "down") && turnAnchors.length > 0) {
+        // Jump between turns. ctrl+up goes back, ctrl+down goes forward.
+        key.preventDefault();
+        const currentEntry = messages.findIndex((m) => m.type === "assistant");
+        const positions = turnAnchors.map((a) => a.rowIndex);
+        const currentPos = positions.findIndex((p) => p >= currentEntry);
+        const step = key.name === "down" ? 1 : -1;
+        const next = Math.max(0, Math.min(positions.length - 1, currentPos + step));
+        jumpToRow(anchorRowIndex(turnAnchors[next]!, transcriptRows));
+        return;
+      }
       if (key.name === "e" && key.ctrl) {
+        // Toggle the most recent expandable row: a folded tool group, a long
+        // user message, or a tool result whose output was collapsed.
         let lastUserIdx = -1;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (messages[i]!.type === "user") {
-            lastUserIdx = i;
+        for (let i = transcriptRows.length - 1; i >= 0; i--) {
+          const row = transcriptRows[i]!;
+          if (row.kind === "group") {
+            lastUserIdx = row.startIndex;
+            break;
+          }
+          if (
+            row.kind === "entry" &&
+            (row.entry.type === "user" || toolOutputIsExpandable(row.entry) || diffIsExpandable(row.entry))
+          ) {
+            lastUserIdx = row.index;
             break;
           }
         }
@@ -4048,6 +4216,12 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       showFlashNotice,
       copyTuiSelectionToHost,
       toggleSavedMcp,
+      transcriptRows,
+      findOpen,
+      findMatches,
+      findIndex,
+      turnAnchors,
+      jumpToRow,
       messages,
     ],
   );
@@ -4215,102 +4389,130 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     >
       {copyFlashId > 0 ? <CopyFlashBanner t={t} width={width} notice={flashNotice} /> : null}
       {hasMessages ? (
-        <box flexGrow={1} flexDirection="column">
-          <SessionHeader t={t} modeInfo={modeInfo} sessionTitle={sessionTitle} sessionId={sessionId} />
-          <box flexGrow={1} paddingBottom={1} paddingTop={1} paddingLeft={2} paddingRight={2} gap={1}>
-            {/* Scrollable messages */}
-            {/* biome-ignore lint/suspicious/noExplicitAny: OpenTUI type mismatch for stickyStart */}
-            <scrollbox ref={scrollRef} flexGrow={1} stickyScroll={true} stickyStart={"bottom" as any}>
-              {messages.map((msg, i) => (
-                <MessageView
-                  key={`${msg.timestamp.getTime()}-${msg.type}-${msg.remoteKey ?? ""}-${msg.content.slice(0, 24)}`}
-                  entry={msg}
-                  index={i}
+        <box flexGrow={1} flexDirection="row">
+          <box flexGrow={1} flexDirection="column" minWidth={0}>
+            <SessionHeader t={t} modeInfo={modeInfo} sessionTitle={sessionTitle} sessionId={sessionId} />
+            <box flexGrow={1} paddingBottom={1} paddingTop={1} paddingLeft={2} paddingRight={2} gap={1}>
+              {/* Scrollable messages */}
+              {/* biome-ignore lint/suspicious/noExplicitAny: OpenTUI type mismatch for stickyStart */}
+              <scrollbox ref={scrollRef} flexGrow={1} stickyScroll={true} stickyStart={"bottom" as any}>
+                <TranscriptRows
+                  rows={transcriptRows}
                   t={t}
                   modeColor={modeInfo.color}
-                  expanded={expandedMessages.has(i)}
+                  expandedMessages={expandedMessages}
                 />
-              ))}
-              {liveTurnSourceLabel && (activeToolCalls.length > 0 || streamContent || isProcessing) && (
-                <box paddingLeft={3} marginTop={1} flexShrink={0}>
-                  <text fg={t.textMuted}>{liveTurnSourceLabel}</text>
+                {liveTurnSourceLabel && (activeToolCalls.length > 0 || streamContent || isProcessing) && (
+                  <box paddingLeft={3} marginTop={1} flexShrink={0}>
+                    <text fg={t.textMuted}>{liveTurnSourceLabel}</text>
+                  </box>
+                )}
+                {/* Active tool calls — pending inline */}
+                {activeToolCalls.map((tc) =>
+                  tc.function.name === "task" ? (
+                    <SubagentTaskLine
+                      key={tc.id}
+                      t={t}
+                      agent={tryParseArg(tc, "agent") || "sub-agent"}
+                      label={toolArgs(tc) || "Working"}
+                      pending
+                    />
+                  ) : tc.function.name === "delegate" ? (
+                    <DelegationTaskLine
+                      key={tc.id}
+                      t={t}
+                      label={toolArgs(tc) || "Background research"}
+                      pending
+                      id={undefined}
+                    />
+                  ) : (
+                    <InlineTool key={tc.id} t={t} pending toolName={tc.function.name}>
+                      {toolLabel(tc)}
+                    </InlineTool>
+                  ),
+                )}
+                {activeSubagent && <SubagentActivity t={t} status={activeSubagent} />}
+                {/* Streaming reasoning (thinking) */}
+                {streamReasoning && (
+                  <box
+                    border={["left"]}
+                    customBorderChars={SPLIT}
+                    borderColor={t.textDim}
+                    paddingLeft={2}
+                    marginTop={1}
+                    flexShrink={0}
+                    flexDirection="column"
+                  >
+                    <text
+                      fg={t.textDim}
+                    >{`Thought: ${streamReasoning.slice(0, 120)}${streamReasoning.length > 120 ? "…" : ""}`}</text>
+                  </box>
+                )}
+                {/* Streaming assistant content */}
+                {streamContent && (
+                  <box paddingLeft={3} marginTop={1} flexShrink={0}>
+                    <StreamingMarkdown content={streamContent} t={t} />
+                  </box>
+                )}
+                {/* Waiting indicator */}
+                {isProcessing && !streamContent && !streamReasoning && activeToolCalls.length === 0 && (
+                  <BusyIndicator t={t} startedAt={startTimeRef.current || Date.now()} />
+                )}
+                {/* Plan questions panel — inline, OpenCode-style */}
+                {showPlanPanel && <PlanQuestionsPanel t={t} questions={planQuestions} state={pqs} />}
+              </scrollbox>
+              {btwState && <BtwOverlay state={btwState} theme={t} />}
+              {findOpen && (
+                <box paddingLeft={2} paddingRight={2} paddingTop={1} flexShrink={0} backgroundColor={t.backgroundPanel}>
+                  <text>
+                    <span style={{ fg: t.primary }}>{"find: "}</span>
+                    <span style={{ fg: t.text }}>{findQuery || "type to search"}</span>
+                    <span style={{ fg: t.textDim }}>
+                      {`   ${findMatches.length > 0 ? `${findIndex + 1}/${findMatches.length}` : "no matches"}`}
+                    </span>
+                    <span style={{ fg: t.textMuted }}>{"   esc close"}</span>
+                  </text>
                 </box>
               )}
-              {/* Active tool calls — pending inline */}
-              {activeToolCalls.map((tc) =>
-                tc.function.name === "task" ? (
-                  <SubagentTaskLine
-                    key={tc.id}
-                    t={t}
-                    agent={tryParseArg(tc, "agent") || "sub-agent"}
-                    label={toolArgs(tc) || "Working"}
-                    pending
-                  />
-                ) : tc.function.name === "delegate" ? (
-                  <DelegationTaskLine
-                    key={tc.id}
-                    t={t}
-                    label={toolArgs(tc) || "Background research"}
-                    pending
-                    id={undefined}
-                  />
-                ) : (
-                  <InlineTool key={tc.id} t={t} pending toolName={tc.function.name}>
-                    {toolLabel(tc)}
-                  </InlineTool>
-                ),
-              )}
-              {activeSubagent && <SubagentActivity t={t} status={activeSubagent} />}
-              {/* Streaming assistant content */}
-              {streamContent && (
-                <box paddingLeft={3} marginTop={1} flexShrink={0}>
-                  <StreamingMarkdown content={streamContent} t={t} />
-                </box>
-              )}
-              {/* Waiting indicator */}
-              {isProcessing && !streamContent && activeToolCalls.length === 0 && (
-                <ShimmerText t={t} text="Planning next moves" />
-              )}
-              {/* Plan questions panel — inline, OpenCode-style */}
-              {showPlanPanel && <PlanQuestionsPanel t={t} questions={planQuestions} state={pqs} />}
-            </scrollbox>
-            {btwState && <BtwOverlay state={btwState} theme={t} />}
-            {/* Prompt */}
-            <box flexShrink={0} flexDirection="column">
-              {todos.length > 0 && (isProcessing || todos.some((todo) => todo.status !== "completed")) ? (
-                <TodoPanel t={t} todos={todos} />
-              ) : null}
-              {sessionRecap ? <RecapBanner t={t} recap={sessionRecap} /> : null}
-              {updateNotice ? <UpdateBanner t={t} notice={updateNotice} /> : null}
-              <PromptBox
-                t={t}
-                inputRef={inputRef}
-                isProcessing={isProcessing}
-                showModelPicker={showModelPicker}
-                showSkillsModal={showSkillsModal}
-                showSandboxPicker={showSandboxPicker}
-                showSlashMenu={showSlashMenu}
-                showPlanQuestions={showPlanPanel}
-                showApiKeyModal={showApiKeyModal}
-                blockPrompt={blockPrompt}
-                onSubmit={handleSubmit}
-                onPaste={handlePaste}
-                pasteBlocks={pasteBlocks}
-                modeInfo={modeInfo}
-                model={model}
-                modelInfo={modelInfo}
-                contextStats={contextStats}
-                queuedCount={queuedMessages.length}
-                queuedMessages={queuedMessages}
-                typeahead={typeahead}
-              />
+              {/* Prompt */}
+              <box flexShrink={0} flexDirection="column">
+                {todos.length > 0 && (isProcessing || todos.some((todo) => todo.status !== "completed")) ? (
+                  <TodoPanel t={t} todos={todos} />
+                ) : null}
+                {sessionRecap ? <RecapBanner t={t} recap={sessionRecap} /> : null}
+                {updateNotice ? <UpdateBanner t={t} notice={updateNotice} /> : null}
+                <PromptBox
+                  t={t}
+                  inputRef={inputRef}
+                  isProcessing={isProcessing}
+                  showModelPicker={showModelPicker}
+                  showSkillsModal={showSkillsModal}
+                  showSandboxPicker={showSandboxPicker}
+                  showSlashMenu={showSlashMenu}
+                  showPlanQuestions={showPlanPanel}
+                  showApiKeyModal={showApiKeyModal}
+                  blockPrompt={blockPrompt}
+                  onSubmit={handleSubmit}
+                  onPaste={handlePaste}
+                  pasteBlocks={pasteBlocks}
+                  modeInfo={modeInfo}
+                  model={model}
+                  modelInfo={modelInfo}
+                  contextStats={contextStats}
+                  queuedCount={queuedMessages.length}
+                  queuedMessages={queuedMessages}
+                  typeahead={typeahead}
+                  keyBindings={TEXTAREA_KEYBINDINGS}
+                />
+              </box>
+            </box>
+            <box paddingLeft={2} paddingRight={2} paddingBottom={1} flexDirection="row" flexShrink={0}>
+              <text fg={t.textDim}>{agent.getCwd().replace(os.homedir(), "~")}</text>
+              {sandboxMode === "shuru" ? <text fg={t.warning}>{" · sandbox"}</text> : null}
+              <box flexGrow={1} />
             </box>
           </box>
-          <box paddingLeft={2} paddingRight={2} paddingBottom={1} flexDirection="row" flexShrink={0}>
-            <text fg={t.textDim}>{agent.getCwd().replace(os.homedir(), "~")}</text>
-            {sandboxMode === "shuru" ? <text fg={t.warning}>{" · sandbox"}</text> : null}
-            <box flexGrow={1} />
-          </box>
+          {sidebarOpen ? <SessionInfoPanel t={t} model={sessionInfo} /> : null}
         </box>
       ) : (
         /* ── Home ───────────────────────────────────────── */
@@ -4355,6 +4557,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                 contextStats={contextStats}
                 placeholder={"What are we building?"}
                 typeahead={typeahead}
+                keyBindings={TEXTAREA_KEYBINDINGS}
               />
             </box>
             <box height={2} minHeight={0} flexShrink={1} />
@@ -4630,245 +4833,6 @@ const TEXTAREA_KEYBINDINGS: KeyBinding[] = [
   { name: "return", shift: true, action: "newline" },
 ];
 
-function formatTokenCount(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
-  return String(tokens);
-}
-
-function ContextMeter({ t, stats }: { t: Theme; stats: ContextStats }) {
-  return (
-    <text>
-      <span style={{ fg: t.textMuted }}>{`${Math.round(stats.ratioRemaining * 100)}%`}</span>
-      <span style={{ fg: t.textDim }}>{` ${formatTokenCount(stats.remainingTokens)}`}</span>
-      {stats.cacheHitRatio !== null && stats.cacheHitRatio !== undefined ? (
-        <span style={{ fg: t.textDim }}>{` · ${Math.round(stats.cacheHitRatio * 100)}% cached`}</span>
-      ) : null}
-    </text>
-  );
-}
-
-function PromptBox({
-  t,
-  inputRef,
-  isProcessing,
-  showModelPicker,
-  showSkillsModal,
-  showSandboxPicker,
-  showSlashMenu,
-  showPlanQuestions,
-  showApiKeyModal,
-  blockPrompt,
-  onSubmit,
-  onPaste,
-  pasteBlocks: _pasteBlocks,
-  modeInfo,
-  model,
-  modelInfo,
-  contextStats,
-  placeholder,
-  queuedCount,
-  queuedMessages,
-  typeahead,
-}: {
-  t: Theme;
-  inputRef: React.RefObject<TextareaRenderable | null>;
-  isProcessing: boolean;
-  showModelPicker: boolean;
-  showSkillsModal: boolean;
-  showSandboxPicker: boolean;
-  showSlashMenu: boolean;
-  showPlanQuestions: boolean;
-  showApiKeyModal: boolean;
-  blockPrompt?: boolean;
-  onSubmit: () => void;
-  onPaste: (event: PasteEvent) => void;
-  pasteBlocks: { id: number; content: string; lines: number }[];
-  modeInfo: (typeof MODES)[number];
-  model: string;
-  modelInfo: ReturnType<typeof getModelInfo>;
-  contextStats?: ContextStats | null;
-  placeholder?: string;
-  queuedCount?: number;
-  queuedMessages?: string[];
-  typeahead?: TypeaheadState;
-}) {
-  const hasQueue = (queuedMessages?.length ?? 0) > 0;
-  const showSuggestions = typeahead?.visible ?? false;
-
-  return (
-    <box backgroundColor={t.backgroundPanel}>
-      <box>
-        {hasQueue && (
-          <box
-            paddingLeft={2}
-            paddingRight={2}
-            paddingTop={1}
-            paddingBottom={1}
-            backgroundColor={t.queueBg}
-            flexShrink={0}
-          >
-            {queuedMessages!.map((msg, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: append-only queue of plain strings
-              <text key={i} fg={t.text}>
-                {"→ "}
-                {msg}
-              </text>
-            ))}
-            <box height={1} />
-            <text>
-              <span style={{ fg: t.primary }}>{"enter "}</span>
-              <span style={{ fg: t.textMuted }}>{"send now"}</span>
-              <span style={{ fg: t.textDim }}>{" · "}</span>
-              <span style={{ fg: t.primary }}>{"↑ "}</span>
-              <span style={{ fg: t.textMuted }}>{"edit"}</span>
-              <span style={{ fg: t.textDim }}>{" · "}</span>
-              <span style={{ fg: t.primary }}>{"esc "}</span>
-              <span style={{ fg: t.textMuted }}>{"cancel"}</span>
-            </text>
-          </box>
-        )}
-        {showSuggestions && typeahead && (
-          <SuggestionOverlay t={t} suggestions={typeahead.suggestions} selectedIndex={typeahead.selectedIndex} />
-        )}
-        <box
-          paddingLeft={2}
-          paddingRight={2}
-          paddingTop={1}
-          paddingBottom={1}
-          backgroundColor={t.backgroundElement}
-          flexDirection="row"
-          gap={2}
-          alignItems="flex-start"
-          flexShrink={0}
-        >
-          <PromptModeLabel t={t} modeInfo={modeInfo} isProcessing={isProcessing} />
-          <box flexGrow={1}>
-            <textarea
-              ref={inputRef}
-              focused={
-                !showModelPicker &&
-                !showSkillsModal &&
-                !showSandboxPicker &&
-                !showSlashMenu &&
-                !showPlanQuestions &&
-                !showApiKeyModal &&
-                !blockPrompt
-              }
-              placeholder={
-                isProcessing ? "Queue a follow-up... (esc to interrupt)" : placeholder || "Message Cortex..."
-              }
-              textColor={t.text}
-              backgroundColor={t.backgroundElement}
-              placeholderColor={t.textMuted}
-              minHeight={1}
-              maxHeight={10}
-              wrapMode="word"
-              keyBindings={TEXTAREA_KEYBINDINGS}
-              onSubmit={onSubmit as unknown as () => void}
-              onPaste={onPaste as unknown as (event: PasteEvent) => void}
-            />
-          </box>
-        </box>
-      </box>
-      <box
-        flexDirection="row"
-        justifyContent="space-between"
-        alignItems="center"
-        paddingLeft={2}
-        paddingRight={2}
-        height={1}
-        flexShrink={0}
-      >
-        <box flexDirection="row" gap={1} alignItems="center" height={1}>
-          <text fg={t.text}>{modelInfo?.name || model}</text>
-          {contextStats ? <ContextMeter t={t} stats={contextStats} /> : null}
-        </box>
-        <box flexDirection="row" gap={1} alignItems="center" height={1}>
-          {isProcessing ? (
-            <box flexDirection="row" gap={1}>
-              <text fg={t.text}>
-                {"enter "}
-                <span style={{ fg: t.textMuted }}>{"queue"}</span>
-              </text>
-              <text fg={t.text}>
-                {"esc "}
-                <span style={{ fg: t.textMuted }}>{(queuedCount ?? 0) > 0 ? "clear queue" : "interrupt"}</span>
-              </text>
-            </box>
-          ) : showSuggestions ? (
-            <box flexDirection="row" gap={1}>
-              <text fg={t.text}>
-                {"tab "}
-                <span style={{ fg: t.textMuted }}>{"accept"}</span>
-              </text>
-              <text fg={t.text}>
-                {"↑↓ "}
-                <span style={{ fg: t.textMuted }}>{"navigate"}</span>
-              </text>
-              <text fg={t.text}>
-                {"esc "}
-                <span style={{ fg: t.textMuted }}>{"dismiss"}</span>
-              </text>
-            </box>
-          ) : (
-            <>
-              <text fg={t.text}>
-                {"@ "}
-                <span style={{ fg: t.textMuted }}>{"files"}</span>
-              </text>
-              <text fg={t.text}>
-                {"shift+enter "}
-                <span style={{ fg: t.textMuted }}>{"new line"}</span>
-              </text>
-              <text fg={t.text}>
-                {"tab "}
-                <span style={{ fg: t.textMuted }}>{"modes"}</span>
-              </text>
-            </>
-          )}
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function PromptModeLabel({
-  t,
-  modeInfo,
-  isProcessing,
-}: {
-  t: Theme;
-  modeInfo: (typeof MODES)[number];
-  isProcessing: boolean;
-}) {
-  if (!isProcessing) {
-    return (
-      <text fg={modeInfo.color}>
-        <b>{modeInfo.label}</b>
-      </text>
-    );
-  }
-
-  return <PromptLoadingBoxes t={t} color={modeInfo.color} label={modeInfo.label} />;
-}
-
-/**
- * The spinner goes in front of the mode label instead of replacing it. A
- * three-cell spinner in place of "Agent" made the prompt jump left and look
- * squashed for the whole turn.
- */
-function PromptLoadingBoxes({ t, color, label }: { t: Theme; color: string; label: string }) {
-  return (
-    <text>
-      <CortexSpinner kind={THINKING_SPINNER.kind} color={color} background={t.backgroundElement} />
-      <span style={{ fg: color }}>
-        <b>{` ${label}`}</b>
-      </span>
-    </text>
-  );
-}
-
 function CopyFlashBanner({ t, width, notice }: { t: Theme; width: number; notice?: string | null }) {
   return (
     <box
@@ -5063,15 +5027,59 @@ function UserMessageContent({ content, t, expanded }: { content: string; t: Them
  * and without memo every earlier message (with its Markdown) re-rendered each
  * time, so a long chat cost several times more CPU per token than a new one.
  */
+/**
+ * One row of the transcript. Every entry gets the same top margin here, so a
+ * run of tool results reads as evenly spaced rows instead of touching lines.
+ * Views below must not set their own marginTop for vertical rhythm.
+ */
+const TranscriptRow = memo(function TranscriptRow({ first, children }: { first: boolean; children: React.ReactNode }) {
+  return (
+    <box marginTop={first ? 0 : 1} flexShrink={0} flexDirection="column">
+      {children}
+    </box>
+  );
+});
+
+const TranscriptRows = memo(function TranscriptRows({
+  rows,
+  t,
+  modeColor,
+  expandedMessages,
+}: {
+  rows: TranscriptRowModel[];
+  t: Theme;
+  modeColor: string;
+  expandedMessages: Set<number>;
+}) {
+  return rows.map((row, rowIdx) =>
+    row.kind === "turn-footer" ? (
+      <TranscriptRow key={`footer-${row.endIndex}`} first={rowIdx === 0}>
+        <box paddingLeft={3}>
+          <text fg={t.textDim}>{formatTurnStats(row.stats)}</text>
+        </box>
+      </TranscriptRow>
+    ) : row.kind === "group" ? (
+      <TranscriptRow key={`group-${row.startIndex}-${row.entries.length}`} first={rowIdx === 0}>
+        <ToolGroupView t={t} modeColor={modeColor} group={row} expanded={expandedMessages.has(row.startIndex)} />
+      </TranscriptRow>
+    ) : (
+      <TranscriptRow
+        key={`${row.entry.timestamp.getTime()}-${row.entry.type}-${row.entry.remoteKey ?? ""}-${row.entry.content.slice(0, 24)}`}
+        first={rowIdx === 0}
+      >
+        <MessageView entry={row.entry} t={t} modeColor={modeColor} expanded={expandedMessages.has(row.index)} />
+      </TranscriptRow>
+    ),
+  );
+});
+
 const MessageView = memo(function MessageView({
   entry,
-  index,
   t,
   modeColor,
   expanded,
 }: {
   entry: ChatEntry;
-  index: number;
   t: Theme;
   modeColor: string;
   expanded: boolean;
@@ -5079,13 +5087,7 @@ const MessageView = memo(function MessageView({
   switch (entry.type) {
     case "user":
       return (
-        <box
-          border={["left"]}
-          customBorderChars={SPLIT}
-          borderColor={entry.modeColor || modeColor}
-          marginTop={index === 0 ? 0 : 1}
-          marginBottom={1}
-        >
+        <box border={["left"]} customBorderChars={SPLIT} borderColor={entry.modeColor || modeColor} marginBottom={1}>
           <box
             paddingTop={1}
             paddingBottom={1}
@@ -5102,7 +5104,7 @@ const MessageView = memo(function MessageView({
 
     case "assistant":
       return (
-        <box paddingLeft={3} marginTop={1} flexShrink={0} flexDirection="column">
+        <box paddingLeft={3} flexShrink={0} flexDirection="column">
           {entry.sourceLabel ? <text fg={t.textMuted}>{entry.sourceLabel}</text> : null}
           <Markdown content={entry.content} t={t} />
         </box>
@@ -5110,7 +5112,7 @@ const MessageView = memo(function MessageView({
 
     case "tool_call":
       return (
-        <box paddingLeft={3} marginTop={1}>
+        <box paddingLeft={3}>
           <text>
             <span style={{ fg: entry.modeColor || modeColor }}>{"▣ "}</span>
             <span style={{ fg: t.textMuted }}>{entry.content.replace("▣  ", "")}</span>
@@ -5158,7 +5160,7 @@ const MessageView = memo(function MessageView({
         const lspLine = tryParseArg(entry.toolCall, "line");
         const lspPos = lspLine ? `:${lspLine}` : "";
         return (
-          <box gap={0} marginTop={1}>
+          <box gap={0}>
             <InlineTool t={t} pending={false}>
               {`lsp ${lspOp} ${lspFile}${lspPos}`}
             </InlineTool>
@@ -5177,12 +5179,13 @@ const MessageView = memo(function MessageView({
       if (name === "write_file" || name === "edit_file") {
         const filePath = diff?.filePath || tryParseArg(entry.toolCall, "path") || args;
         const label = name === "write_file" ? `Write ${filePath}` : `Edit ${filePath}`;
+        const failed = entry.toolResult?.success === false;
         return (
           <box gap={0}>
-            <InlineTool t={t} pending={false}>
+            <InlineTool t={t} pending={false} failed={failed} error={failed ? entry.toolResult?.error : undefined}>
               {label}
             </InlineTool>
-            {diff && <DiffView t={t} diff={diff} />}
+            {diff && <DiffView t={t} diff={diff} expanded={expanded} />}
             {(entry.toolResult?.lspDiagnostics?.length ?? 0) > 0 && (
               <LspDiagnosticsView t={t} diagnostics={entry.toolResult?.lspDiagnostics ?? []} />
             )}
@@ -5193,6 +5196,20 @@ const MessageView = memo(function MessageView({
       if (name === "bash" && entry.toolResult?.backgroundProcess) {
         const bp = entry.toolResult.backgroundProcess;
         return <BackgroundProcessLine t={t} id={bp.id} pid={bp.pid} command={bp.command} />;
+      }
+
+      if (name === "bash") {
+        const failed = entry.toolResult?.success === false;
+        return (
+          <ToolOutputView
+            t={t}
+            label={args}
+            content={entry.content}
+            failed={failed}
+            error={failed ? entry.toolResult?.error : undefined}
+            expanded={expanded}
+          />
+        );
       }
 
       if (name === "process_logs") {
@@ -5208,23 +5225,18 @@ const MessageView = memo(function MessageView({
       }
 
       if (name === "read_file")
-        return (
-          <InlineTool
-            t={t}
-            pending={false}
-          >{`Read ${trunc(tryParseArg(entry.toolCall, "path") || args, 60)}`}</InlineTool>
-        );
+        return <InlineTool t={t} pending={false}>{`Read ${tryParseArg(entry.toolCall, "path") || args}`}</InlineTool>;
       if (name === "search_web" || name === "search_x")
         return (
           <InlineTool t={t} pending={false}>
             {name === "search_web" ? "Web" : "X"}
-            {` Search "${trunc(args, 60)}"`}
+            {` Search "${args}"`}
           </InlineTool>
         );
 
       return (
-        <InlineTool t={t} pending={false}>
-          {trunc(name === "bash" ? args : `${name} ${args}`, 80)}
+        <InlineTool t={t} pending={false} failed={entry.toolResult?.success === false}>
+          {name === "bash" ? args : `${name} ${args}`}
         </InlineTool>
       );
     }
@@ -5233,224 +5245,6 @@ const MessageView = memo(function MessageView({
       return <text fg={t.textMuted}>{entry.content}</text>;
   }
 });
-
-/* ── Diff View ────────────────────────────────────────────────── */
-
-type DiffRow =
-  | { kind: "context"; oldNum: number; newNum: number; text: string }
-  | { kind: "added"; newNum: number; text: string }
-  | { kind: "removed"; oldNum: number; text: string }
-  | { kind: "separator"; count: number };
-
-const MAX_DIFF_ROWS = 20;
-const LINE_NUM_WIDTH = 4;
-
-function parsePatch(patch: string): DiffRow[] {
-  const lines = patch.split("\n");
-  const rows: DiffRow[] = [];
-  let oldLine = 0;
-  let newLine = 0;
-  let prevOldEnd = 0;
-
-  for (const line of lines) {
-    const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunkMatch) {
-      oldLine = parseInt(hunkMatch[1], 10);
-      newLine = parseInt(hunkMatch[2], 10);
-      const skipped = oldLine - prevOldEnd - 1;
-      if (skipped > 0) {
-        rows.push({ kind: "separator", count: skipped });
-      }
-      continue;
-    }
-
-    if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("\\")) continue;
-    if (line.startsWith("Index:") || line.startsWith("====")) continue;
-
-    if (line.startsWith("-")) {
-      rows.push({ kind: "removed", oldNum: oldLine, text: line.slice(1) });
-      oldLine++;
-      prevOldEnd = oldLine - 1;
-    } else if (line.startsWith("+")) {
-      rows.push({ kind: "added", newNum: newLine, text: line.slice(1) });
-      newLine++;
-    } else if (line.length > 0 || (oldLine > 0 && newLine > 0)) {
-      const content = line.startsWith(" ") ? line.slice(1) : line;
-      rows.push({ kind: "context", oldNum: oldLine, newNum: newLine, text: content });
-      oldLine++;
-      newLine++;
-      prevOldEnd = oldLine - 1;
-    }
-  }
-
-  return rows;
-}
-
-function DiffView({ t, diff }: { t: Theme; diff: FileDiff }) {
-  const rows = parsePatch(diff.patch);
-  if (rows.length === 0) return null;
-
-  const truncated = rows.length > MAX_DIFF_ROWS;
-  const visible = truncated ? rows.slice(0, MAX_DIFF_ROWS) : rows;
-
-  const pad = (n: number | undefined) =>
-    n !== undefined ? String(n).padStart(LINE_NUM_WIDTH) : " ".repeat(LINE_NUM_WIDTH);
-
-  return (
-    <box paddingLeft={5} marginTop={0} flexShrink={0}>
-      <box flexDirection="column">
-        {/* Header */}
-        <box backgroundColor={t.diffHeader} paddingLeft={1} paddingRight={1}>
-          <text>
-            <span style={{ fg: t.diffHeaderFg }}>{diff.filePath}</span>
-            <span style={{ fg: t.textDim }}>{"  "}</span>
-            <span style={{ fg: t.diffRemovedFg }}>{`-${diff.removals}`}</span>
-            <span style={{ fg: t.textDim }}> </span>
-            <span style={{ fg: t.diffAddedFg }}>{`+${diff.additions}`}</span>
-          </text>
-        </box>
-
-        {/* Rows */}
-        {visible.map((row, i) => {
-          if (row.kind === "separator") {
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: separator rows lack unique identifiers
-              <box key={`sep-${i}`} backgroundColor={t.diffSeparator} paddingLeft={1}>
-                <text fg={t.diffSeparatorFg}>
-                  {"⌃  "}
-                  {row.count}
-                  {" unmodified lines"}
-                </text>
-              </box>
-            );
-          }
-          if (row.kind === "removed") {
-            return (
-              <box key={`rm-${row.oldNum}`} backgroundColor={t.diffRemoved} flexDirection="row">
-                <text fg={t.diffRemovedLineNum}>{pad(row.oldNum)}</text>
-                <text fg={t.diffRemovedFg}>{` ${row.text}`}</text>
-              </box>
-            );
-          }
-          if (row.kind === "added") {
-            return (
-              <box key={`add-${row.newNum}`} backgroundColor={t.diffAdded} flexDirection="row">
-                <text fg={t.diffAddedLineNum}>{pad(row.newNum)}</text>
-                <text fg={t.diffAddedFg}>{` ${row.text}`}</text>
-              </box>
-            );
-          }
-          return (
-            <box key={`ctx-${row.oldNum}`} backgroundColor={t.diffContext} flexDirection="row">
-              <text fg={t.diffLineNumber}>{pad(row.oldNum)}</text>
-              <text fg={t.diffContextFg}>{` ${row.text}`}</text>
-            </box>
-          );
-        })}
-
-        {truncated && (
-          <box backgroundColor={t.diffSeparator} paddingLeft={1}>
-            <text fg={t.diffSeparatorFg}>
-              {"⌃  "}
-              {rows.length - MAX_DIFF_ROWS}
-              {" more lines"}
-            </text>
-          </box>
-        )}
-      </box>
-    </box>
-  );
-}
-
-const MAX_LSP_RESULT_LINES = 10;
-
-function LspResultView({
-  t,
-  operation,
-  filePath,
-  position,
-  content,
-}: {
-  t: Theme;
-  operation: string;
-  filePath: string;
-  position: string;
-  content: string;
-}) {
-  const body = content.trim();
-  const lines = body.split("\n");
-  const truncated = lines.length > MAX_LSP_RESULT_LINES;
-  const visible = truncated ? lines.slice(0, MAX_LSP_RESULT_LINES).join("\n") : body;
-  const label = `${operation} ${filePath}${position}`;
-
-  return (
-    <box paddingLeft={5} marginTop={0} flexShrink={0}>
-      <box flexDirection="column">
-        <box backgroundColor={t.diffHeader} paddingLeft={1} paddingRight={1}>
-          <text>
-            <span style={{ fg: t.primary }}>{"lsp"}</span>
-            <span style={{ fg: t.textDim }}>{" · "}</span>
-            <span style={{ fg: t.diffHeaderFg }}>{label}</span>
-          </text>
-        </box>
-        <box backgroundColor={t.mdCodeBlockBg} paddingLeft={1} paddingRight={1}>
-          <text fg={t.mdCodeBlockFg}>{visible}</text>
-        </box>
-        {truncated && (
-          <box backgroundColor={t.diffSeparator} paddingLeft={1}>
-            <text fg={t.diffSeparatorFg}>
-              {"⌃  "}
-              {lines.length - MAX_LSP_RESULT_LINES}
-              {" more lines"}
-            </text>
-          </box>
-        )}
-      </box>
-    </box>
-  );
-}
-
-function LspDiagnosticsView({ t, diagnostics }: { t: Theme; diagnostics: NonNullable<ToolResult["lspDiagnostics"]> }) {
-  const files = diagnostics.slice(0, 3);
-  return (
-    <box paddingLeft={5} marginTop={1}>
-      <box flexDirection="column">
-        <box>
-          <text fg={t.textMuted}>{"LSP diagnostics"}</text>
-        </box>
-        {files.map((entry) => (
-          <box key={`${entry.serverId}:${entry.filePath}`} flexDirection="column">
-            <text fg={t.textDim}>{`${entry.serverId} • ${entry.filePath}`}</text>
-            {entry.diagnostics.slice(0, 5).map((diagnostic, index) => (
-              <text
-                // biome-ignore lint/suspicious/noArrayIndexKey: diagnostics may not include stable ids
-                key={`${entry.serverId}:${entry.filePath}:${index}`}
-                fg={diagnostic.severity === 1 ? t.diffRemovedFg : diagnostic.severity === 2 ? t.primary : t.textMuted}
-              >
-                {`${formatLspSeverity(diagnostic.severity)} ${diagnostic.range.start.line + 1}:${diagnostic.range.start.character + 1} ${diagnostic.message}`}
-              </text>
-            ))}
-          </box>
-        ))}
-      </box>
-    </box>
-  );
-}
-
-function formatLspSeverity(severity?: number): string {
-  switch (severity) {
-    case 1:
-      return "error";
-    case 2:
-      return "warning";
-    case 3:
-      return "info";
-    case 4:
-      return "hint";
-    default:
-      return "issue";
-  }
-}
 
 function ShimmerText({ t, text }: { t: Theme; text: string }) {
   return (
@@ -5463,29 +5257,57 @@ function ShimmerText({ t, text }: { t: Theme; text: string }) {
   );
 }
 
+/**
+ * The waiting row: a task verb plus a live elapsed counter, so a slow model
+ * read as "Thinking · 12s" instead of a static label with no sense of time.
+ * The 1s ticker lives here, so only this row re-renders each second.
+ */
+function BusyIndicator({ t, startedAt }: { t: Theme; startedAt: number }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [startedAt]);
+  const label = elapsed > 0 ? `Thinking · ${elapsed}s` : "Thinking";
+  return <ShimmerText t={t} text={label} />;
+}
+
 function InlineTool({
   t,
   pending,
   toolName,
+  failed,
+  error,
   children,
 }: {
   t: Theme;
   pending: boolean;
   toolName?: string;
+  failed?: boolean;
+  error?: string;
   children: React.ReactNode;
 }) {
   return (
-    <box paddingLeft={3}>
-      <text fg={t.textMuted}>
+    <box paddingLeft={3} flexDirection="column">
+      <text fg={failed ? t.diffRemovedFg : t.textMuted}>
         {pending && toolName ? (
           <>
             <CortexSpinner {...spinnerForTool(toolName)} background={t.background} />{" "}
           </>
+        ) : failed ? (
+          "✕ "
         ) : (
           "→ "
         )}
         {children}
       </text>
+      {failed && error ? (
+        <box paddingLeft={2}>
+          <text fg={t.diffRemovedFg}>{error}</text>
+        </box>
+      ) : null}
     </box>
   );
 }
@@ -5679,10 +5501,102 @@ function ProcessLogsView({ t, content }: { t: Theme; content: string }) {
   );
 }
 
-function truncateBlock(text: string, maxLines: number): string {
-  const lines = text.split("\n");
-  if (lines.length <= maxLines) return text;
-  return [...lines.slice(0, maxLines), `… ${lines.length - maxLines} more lines`].join("\n");
+/**
+ * A folded run of quiet tool results: one summary line ("3 commands, 2 reads
+ * · 1.2s") with a ctrl+e disclosure. Expanded, it renders the member rows.
+ */
+function ToolGroupView({
+  t,
+  modeColor,
+  group,
+  expanded,
+}: {
+  t: Theme;
+  modeColor: string;
+  group: Extract<TranscriptRowModel, { kind: "group" }>;
+  expanded: boolean;
+}) {
+  const summary = summarizeCounts(group.counts);
+  const duration = group.durationMs >= 100 ? ` · ${(group.durationMs / 1000).toFixed(1)}s` : "";
+
+  if (expanded) {
+    return (
+      <box flexDirection="column" gap={1}>
+        {group.entries.map(({ index, entry }) => (
+          <MessageView key={index} entry={entry} t={t} modeColor={modeColor} expanded={false} />
+        ))}
+        <box paddingLeft={3}>
+          <text fg={t.textDim}>
+            {"ctrl+e "}
+            <span style={{ fg: t.textMuted }}>collapse</span>
+          </text>
+        </box>
+      </box>
+    );
+  }
+
+  return (
+    <box paddingLeft={3}>
+      <text>
+        <span style={{ fg: t.textMuted }}>{`▸ ${summary}${duration}  `}</span>
+        <span style={{ fg: t.textDim }}>{"ctrl+e "}</span>
+        <span style={{ fg: t.textMuted }}>expand</span>
+      </text>
+    </box>
+  );
+}
+
+/**
+ * A tool row plus its output. Collapsed: the last few lines with a ctrl+e
+ * hint. Expanded (via the shared expandedMessages mechanism): everything.
+ */
+function ToolOutputView({
+  t,
+  label,
+  content,
+  failed,
+  error,
+  expanded,
+}: {
+  t: Theme;
+  label: string;
+  content: string;
+  failed?: boolean;
+  error?: string;
+  expanded: boolean;
+}) {
+  const body = toolOutputBody(content);
+  const lines = body ? body.split("\n") : [];
+  const isLong = lines.length > TOOL_OUTPUT_COLLAPSED_LINES;
+  const visible = !isLong || expanded ? body : lines.slice(-TOOL_OUTPUT_COLLAPSED_LINES).join("\n");
+  const hiddenCount = lines.length - TOOL_OUTPUT_COLLAPSED_LINES;
+
+  return (
+    <box gap={0}>
+      <InlineTool t={t} pending={false} failed={failed} error={error}>
+        {label}
+      </InlineTool>
+      {body && !failed ? (
+        <box paddingLeft={5} flexShrink={0} flexDirection="column">
+          {isLong && !expanded ? (
+            <text fg={t.textDim}>
+              {"ctrl+e "}
+              <span style={{ fg: t.textMuted }}>{`expand (${hiddenCount} earlier lines)`}</span>
+            </text>
+          ) : null}
+          <box backgroundColor={t.mdCodeBlockBg} paddingLeft={1} paddingRight={1}>
+            <text fg={t.mdCodeBlockFg}>{visible}</text>
+          </box>
+          {isLong && expanded ? (
+            <text fg={t.textDim}>
+              {"ctrl+e "}
+              <span style={{ fg: t.textMuted }}>collapse</span>
+            </text>
+          ) : null}
+        </box>
+      ) : null}
+    </box>
+  );
 }
 
 function ToolTextOutputView({ t, label, content }: { t: Theme; label: string; content: string }) {
@@ -6684,83 +6598,13 @@ function isEscapeKey(key: KeyEvent): boolean {
   );
 }
 
-function toolArgs(tc?: ToolCall): string {
-  if (!tc) return "";
-  try {
-    const a = JSON.parse(tc.function.arguments);
-    if (tc.function.name === "bash") return a.command || "";
-    if (tc.function.name === "read_file" || tc.function.name === "write_file" || tc.function.name === "edit_file")
-      return a.path || "";
-    if (tc.function.name === "generate_image" || tc.function.name === "generate_video") return a.prompt || "";
-    if (tc.function.name === "task") return a.description || "";
-    if (tc.function.name === "lsp") return `${a.operation || "query"} ${a.filePath || ""}`.trim();
-    if (tc.function.name === "delegate") return a.description || "";
-    if (tc.function.name === "delegation_read") return a.id || "";
-    if (tc.function.name === "web_fetch") return a.url || "";
-    if (tc.function.name === "process_logs" || tc.function.name === "process_stop")
-      return a.id != null ? String(a.id) : "";
-    return a.query || "";
-  } catch {
-    return "";
-  }
-}
-function tryParseArg(tc: ToolCall | undefined, key: string): string {
-  if (!tc) return "";
-  try {
-    return JSON.parse(tc.function.arguments)[key] || "";
-  } catch {
-    return "";
-  }
-}
-function toolLabel(tc: ToolCall): string {
-  const args = toolArgs(tc);
-  if (tc.function.name === "bash") {
-    try {
-      const parsed = JSON.parse(tc.function.arguments);
-      if (parsed.background) return `Background: ${trunc(args || "Starting process...", 70)}`;
-    } catch {
-      /* */
-    }
-    return trunc(args || "Running command...", 80);
-  }
-  if (tc.function.name === "read_file") return `Read ${trunc(args, 60)}`;
-  if (tc.function.name === "write_file") return `Write ${trunc(args, 60)}`;
-  if (tc.function.name === "edit_file") return `Edit ${trunc(args, 60)}`;
-  if (tc.function.name === "search_web") return `Web Search "${trunc(args, 60)}"`;
-  if (tc.function.name === "search_x") return `X Search "${trunc(args, 60)}"`;
-  if (tc.function.name === "web_fetch") return `Fetch ${trunc(args, 60)}`;
-  if (tc.function.name === "generate_image") return `Generate image "${trunc(args, 60)}"`;
-  if (tc.function.name === "generate_video") return `Generate video "${trunc(args, 60)}"`;
-  if (tc.function.name === "task") return `Task ${trunc(args, 60)}`;
-  if (tc.function.name === "delegate") return `Background ${trunc(args, 60)}`;
-  if (tc.function.name === "delegation_read") return `Read delegation ${trunc(args, 60)}`;
-  if (tc.function.name === "delegation_list") return "List delegations";
-  if (tc.function.name === "process_logs") return `Logs for process ${args}`;
-  if (tc.function.name === "process_stop") return `Stop process ${args}`;
-  if (tc.function.name === "process_list") return "List processes";
-  if (tc.function.name === "generate_plan") return "Generating plan...";
-  if (tc.function.name === "todo_write") return "Updating tasks";
-  if (tc.function.name === "ask_user") return "Asking you a question";
-  return trunc(`${tc.function.name} ${args}`, 80);
-}
 function sanitizeContent(raw: string): string {
   let s = raw.replace(/^[\s\n]*assistant:\s*/gi, "");
   s = s.replace(/\{"success"\s*:\s*(true|false)\s*,\s*"output"\s*:\s*"[\s\S]*$/m, "");
   return s.trim();
 }
-function compactTaskLabel(label: string): string {
-  const words = label.trim().split(/\s+/).filter(Boolean);
-  if (words.length <= 3) return label.trim() || "Working";
-  return `${words.slice(0, 3).join(" ")}...`;
-}
 /** Keep the end of a path, which names the folder: "…/projects/my-app". */
 function shortenPathStart(p: string, max: number): string {
   if (max < 8 || p.length <= max) return p.length <= Math.max(max, 8) ? p : `…${p.slice(-7)}`;
   return `…${p.slice(-(max - 1))}`;
-}
-function trunc(s: string, n: number): string {
-  return s.length <= n ? s : `${s.slice(0, n)}…`;
-}
-function truncateLine(s: string, n: number): string {
-  return trunc(s.replace(/\s+/g, " ").trim(), n);
 }
