@@ -370,6 +370,14 @@ describe("buildWindowsApplyScript", () => {
     expect(script).toContain("Remove-Item -LiteralPath $temp -Recurse -Force");
     expect(script.indexOf("catch")).toBeLessThan(script.indexOf("Remove-Item -LiteralPath $temp"));
   });
+
+  it("restores the previous exe if installing the downloaded binary fails", async () => {
+    const im = await import("./install-manager");
+    const script = im.buildWindowsApplyScript("C:\\tmp\\d\\cortex.exe", "C:\\bin\\cortex.exe", "C:\\tmp\\d");
+
+    expect(script).toContain("restored old binary after failed update");
+    expect(script).toContain("FAILED to restore old binary");
+  });
 });
 
 describe("resolveInstalledVersion", () => {

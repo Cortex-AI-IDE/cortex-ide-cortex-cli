@@ -389,8 +389,9 @@ export async function runScriptManagedUpdate(
     fs.mkdirSync(path.dirname(context.binaryPath), { recursive: true, mode: 0o700 });
 
     if (process.platform === "win32") {
-      handedToWindowsScript = true;
-      return applyWindowsUpdate(tempDir, downloadedPath, context, release);
+      const result = await applyWindowsUpdate(tempDir, downloadedPath, context, release);
+      handedToWindowsScript = result.success;
+      return result;
     }
 
     const staging = `${context.binaryPath}.new`;
@@ -715,6 +716,9 @@ export function buildWindowsApplyScript(
     "  Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue",
     "  Note 'update complete'",
     "} catch {",
+    "  if (-not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $aside)) {",
+    "    try { Rename-Item -LiteralPath $aside -NewName (Split-Path -Leaf $target) -ErrorAction Stop; Note 'restored old binary after failed update' } catch { Note 'FAILED to restore old binary' }",
+    "  }",
     // Keep the download: a later run can retry without fetching 127 MB again.
     '  Note "FAILED: $($_.Exception.Message)"',
     "  exit 1",
@@ -781,12 +785,12 @@ async function confirm(prompt: string): Promise<boolean> {
   });
 }
 
-function applyWindowsUpdate(
+async function applyWindowsUpdate(
   tempDir: string,
   downloadedPath: string,
   context: ScriptInstallContext,
   release: ReleaseDownload,
-): ScriptUpdateRunResult {
+): Promise<ScriptUpdateRunResult> {
   const metadataPath = getInstallMetadataPath();
   const script = buildWindowsApplyScript(downloadedPath, context.binaryPath, tempDir, metadataPath);
 
@@ -807,11 +811,17 @@ function applyWindowsUpdate(
     windowsHide: true,
     stdio: "ignore",
   });
-  child.unref();
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+    child.once("error", reject);
+  });
 
   return {
     success: true,
-    output: `Downloaded cortex ${release.version} and handed it to the Windows updater. If the version still shows the old one, read ${path.join(path.dirname(context.binaryPath), "apply-update.log")}.`,
+    output: `Downloaded and verified cortex ${release.version}. Windows will replace the running executable after this Cortex process exits. Close Cortex, wait a few seconds, then start it again. If it still shows the old version, check ${path.join(path.dirname(context.binaryPath), "apply-update.log")}.`,
   };
 }
 

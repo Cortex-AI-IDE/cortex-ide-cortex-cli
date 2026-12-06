@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.26] - 2026-12-06
+
+### Fixed
+- `cortex update` now animates while checking and downloading, with download size progress on interactive terminals.
+- Windows updates now report that the verified binary is queued until Cortex exits, report updater launch failures, and restore the old executable if replacing it fails.
+
 ## [1.1.24] - 2026-12-05
 
 ### Fixed

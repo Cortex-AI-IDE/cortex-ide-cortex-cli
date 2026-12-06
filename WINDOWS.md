@@ -224,7 +224,7 @@ prefix is `cortex@`.
 | The agent writes bash commands that fail | The resolved shell is PowerShell | Install Git for Windows, or set `CORTEX_SHELL=pwsh` and accept PowerShell syntax |
 | `sh` is not recognized | No Git Bash on `PATH` | Install Git for Windows, or set `CORTEX_SHELL` to a bash you have |
 | Hooks never run | Gap 1 above | See the fix in the gaps table |
-| `cortex update` says it updated but the version is old | The detached PowerShell script needs a moment, and the terminal still holds the old process | Start a new terminal and run `cortex --version` |
+| `cortex update` downloaded an update but the version is still old | Windows applies the verified download only after the running Cortex process exits | Close Cortex, wait a few seconds, then start it again; if it is still old, check `apply-update.log` beside `cortex.exe` |
 | `git commit` fails on the husky hook | Git Bash is not on `PATH` | Run `bun run lint`, then `git commit --no-verify` |
 | Colours look wrong or the screen tears | The old console host | Use Windows Terminal |
 | Long paths fail | Windows path limit | Enable long paths in Windows, or keep projects under a short root |
