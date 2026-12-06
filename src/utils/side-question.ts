@@ -26,7 +26,6 @@ export async function runSideQuestion(
     model: runtime.model,
     abortSignal: signal,
     ...(runtime.modelInfo?.supportsMaxOutputTokens === false ? {} : { maxOutputTokens: 2048 }),
-    ...(runtime.providerOptions ? { providerOptions: runtime.providerOptions } : {}),
     system,
     prompt: question,
   });

@@ -2,7 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
-import { executeTodoWrite, loadTodos, type TodoItem, todosPath } from "./todos";
+import { executeTodoWrite, hasUnfinishedTodos, loadTodos, remainingTodos, type TodoItem, todosPath } from "./todos";
 
 let tmp: string | null = null;
 
@@ -82,5 +82,24 @@ describe("executeTodoWrite", () => {
   it("returns an empty list when nothing was saved", () => {
     const cwd = makeCwd();
     expect(loadTodos(cwd)).toEqual([]);
+  });
+});
+
+describe("todo lifecycle", () => {
+  const list: TodoItem[] = [
+    { id: "1", content: "done", status: "completed" },
+    { id: "2", content: "doing", status: "in_progress" },
+    { id: "3", content: "later", status: "pending" },
+  ];
+
+  it("keeps only unfinished work for the next prompt", () => {
+    expect(remainingTodos(list).map((todo) => todo.id)).toEqual(["2", "3"]);
+    expect(remainingTodos([{ id: "1", content: "done", status: "completed" }])).toEqual([]);
+  });
+
+  it("reports whether a panel has anything to show", () => {
+    expect(hasUnfinishedTodos(list)).toBe(true);
+    expect(hasUnfinishedTodos([{ id: "1", content: "done", status: "completed" }])).toBe(false);
+    expect(hasUnfinishedTodos([])).toBe(false);
   });
 });

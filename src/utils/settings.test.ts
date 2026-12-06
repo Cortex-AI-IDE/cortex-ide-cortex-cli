@@ -112,29 +112,9 @@ describe("provider resolution", () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  it("keeps legacy installs on xai when an old top-level xAI key exists", async () => {
+  it("honours an explicit provider over a leftover legacy key", async () => {
     const home = freshHome();
-    writeUserSettings(home, { apiKey: "xai-legacy" });
-    const { getApiKey, getProviderId } = await importSettings(home);
-
-    expect(getProviderId()).toBe("xai");
-    expect(getApiKey()).toBe("xai-legacy");
-    fs.rmSync(home, { recursive: true, force: true });
-  });
-
-  it("picks xai when only XAI_API_KEY is set", async () => {
-    const home = freshHome();
-    vi.stubEnv("XAI_API_KEY", "xai-from-env");
-    const { getApiKey, getProviderId } = await importSettings(home);
-
-    expect(getProviderId()).toBe("xai");
-    expect(getApiKey()).toBe("xai-from-env");
-    fs.rmSync(home, { recursive: true, force: true });
-  });
-
-  it("honours an explicit provider over a leftover xAI key", async () => {
-    const home = freshHome();
-    writeUserSettings(home, { apiKey: "xai-legacy", provider: "anthropic" });
+    writeUserSettings(home, { apiKey: "legacy-key", provider: "anthropic" });
     const { getProviderId } = await importSettings(home);
 
     expect(getProviderId()).toBe("anthropic");

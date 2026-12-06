@@ -85,10 +85,9 @@ describe("getKeyProviders", () => {
       keyHint: "cc_",
       signupUrl: "https://radox.example/register",
     });
-    expect(rows.some((r) => r.provider === "custom" || r.provider === "xai")).toBe(false);
   });
 
-  it("falls back to the built-in order without custom or xAI when there is no catalog", async () => {
+  it("falls back to the built-in order when there is no catalog", async () => {
     const { getKeyProviders } = await importWithHome(home({}));
     const keys = getKeyProviders().map((r) => r.key);
     expect(keys[0]).toBe("openrouter");
@@ -110,9 +109,9 @@ describe("keyProvidersFor", () => {
 
   it("adds a provider the list does not offer as an extra first row", async () => {
     const { getKeyProviders, keyProvidersFor } = await importWithHome(home({ "model_config_cache.json": CATALOG }));
-    const { rows, index } = keyProvidersFor(getKeyProviders(), "xai");
+    const { rows, index } = keyProvidersFor(getKeyProviders(), "openai");
     expect(index).toBe(0);
-    expect(rows[0]).toMatchObject({ key: "xai", envName: "XAI_API_KEY" });
+    expect(rows[0]).toMatchObject({ key: "openai", envName: "OPENAI_API_KEY" });
     expect(rows).toHaveLength(3);
   });
 });

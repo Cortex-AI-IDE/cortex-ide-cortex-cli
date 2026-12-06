@@ -1,8 +1,6 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { createXai } from "@ai-sdk/xai";
-import { MODELS } from "../llm/models";
 import type { ModelInfo } from "../types/index";
 
 /**
@@ -13,17 +11,7 @@ import type { ModelInfo } from "../types/index";
  * the API key comes from the provider's own env var or from
  * `providers.<id>.apiKey` in ~/.cortex/cli/user-settings.json.
  */
-export type ProviderId =
-  | "xai"
-  | "openai"
-  | "anthropic"
-  | "openrouter"
-  | "google"
-  | "deepseek"
-  | "qwen"
-  | "mimo"
-  | "custom"
-  | "dynamic";
+export type ProviderId = "openai" | "anthropic" | "openrouter" | "google" | "deepseek" | "qwen" | "mimo" | "dynamic";
 
 export interface ProviderDefinition {
   id: ProviderId;
@@ -46,15 +34,6 @@ function model(id: string, name: string, contextWindow: number, description: str
 }
 
 export const PROVIDER_REGISTRY: Record<ProviderId, ProviderDefinition> = {
-  xai: {
-    id: "xai",
-    label: "xAI",
-    apiKeyEnv: "XAI_API_KEY",
-    baseUrlEnv: "XAI_BASE_URL",
-    defaultBaseUrl: "https://api.x.ai/v1",
-    defaultModel: "grok-4.3",
-    models: MODELS,
-  },
   openai: {
     id: "openai",
     label: "OpenAI",
@@ -169,35 +148,16 @@ export const PROVIDER_REGISTRY: Record<ProviderId, ProviderDefinition> = {
     defaultModel: "",
     models: [],
   },
-  custom: {
-    id: "custom",
-    label: "Custom OpenAI-compatible",
-    apiKeyEnv: "OPENAI_COMPATIBLE_API_KEY",
-    baseUrlEnv: "OPENAI_COMPATIBLE_BASE_URL",
-    defaultBaseUrl: "",
-    defaultModel: "",
-    models: [],
-  },
 };
 
 /**
- * Desktop's chat-provider order (ProviderRegistry._CHAT_PROVIDERS), then xAI and custom.
- * The key dialog lists the server's provider directory instead (providers/key-providers.ts)
- * and falls back to this order, minus xAI and custom, only when there is no catalog.
+ * Desktop's chat-provider order. The key dialog lists the server's provider
+ * directory instead (providers/key-providers.ts) and falls back to this order
+ * only when there is no catalog.
  */
-export const PROVIDER_IDS: ProviderId[] = [
-  "openrouter",
-  "anthropic",
-  "openai",
-  "google",
-  "deepseek",
-  "qwen",
-  "mimo",
-  "xai",
-  "custom",
-];
+export const PROVIDER_IDS: ProviderId[] = ["openrouter", "anthropic", "openai", "google", "deepseek", "qwen", "mimo"];
 
-/** Provider used when nothing is configured and no legacy xAI key exists. */
+/** Provider used when nothing is configured. */
 export const DEFAULT_PROVIDER_ID: ProviderId = "openrouter";
 
 /** Friendly aliases accepted by --provider / CORTEX_PROVIDER. */
@@ -207,8 +167,6 @@ const PROVIDER_ALIASES: Record<string, ProviderId> = {
   dashscope: "qwen",
   alibaba: "qwen",
   gemini: "google",
-  openai_compatible: "custom",
-  "openai-compatible": "custom",
 };
 
 export function resolveProviderId(value: string): ProviderId | null {
@@ -236,16 +194,14 @@ export function getDefaultModelForProvider(id: ProviderId): string {
 
 /**
  * Build the underlying AI SDK provider for the given id.
- * xAI, OpenAI and Anthropic use their official SDKs; everything else goes
- * through the OpenAI-compatible adapter (OpenRouter, DeepSeek, Qwen,
- * MiMo, Ollama, LM Studio, vLLM, ...).
+ * OpenAI and Anthropic use their official SDKs; everything else goes through
+ * the OpenAI-compatible adapter (OpenRouter, DeepSeek, Qwen, MiMo, Google,
+ * and the server-defined dynamic providers).
  */
 export function createSdkProvider(id: ProviderId, options: { apiKey: string; baseURL?: string }): unknown {
   const def = PROVIDER_REGISTRY[id];
   const baseURL = options.baseURL || def.defaultBaseUrl || undefined;
   switch (id) {
-    case "xai":
-      return createXai({ apiKey: options.apiKey, baseURL });
     case "openai": {
       const provider = createOpenAI({ apiKey: options.apiKey, baseURL });
       // Use chat completions: the SDK's default call routes gpt-* models to the
@@ -256,7 +212,7 @@ export function createSdkProvider(id: ProviderId, options: { apiKey: string; bas
       return createAnthropic({ apiKey: options.apiKey, baseURL });
     default: {
       if (!baseURL) {
-        throw new Error("The custom provider requires a base URL. Pass --base-url or set OPENAI_COMPATIBLE_BASE_URL.");
+        throw new Error(`The ${id} provider requires a base URL.`);
       }
       return createOpenAICompatible({
         name: id,

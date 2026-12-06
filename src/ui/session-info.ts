@@ -1,4 +1,5 @@
 import type { NormalizedLspSettings } from "../lsp/types";
+import type { ChatEntry, ToolCall } from "../types/index";
 import type { ContextStats } from "./composer";
 
 /**
@@ -21,6 +22,10 @@ export interface SessionInfoInput {
   cwd: string;
   branch: string | null;
   version: string;
+  /** Skills switched on for this session. Omitted when the list is empty. */
+  skills?: string[];
+  /** MCP servers actually used by this session's tool calls. */
+  mcp?: string[];
 }
 
 export interface SessionInfoLine {
@@ -32,6 +37,8 @@ export interface SessionInfoModel {
   title: string;
   context: SessionInfoLine[];
   lsp: SessionInfoLine[];
+  skills: SessionInfoLine[];
+  mcp: SessionInfoLine[];
   footer: SessionInfoLine[];
 }
 
@@ -53,18 +60,26 @@ export function formatPercentUsed(ratioUsed: number): string {
 }
 
 /**
- * "LSPs are disabled" / "LSP enabled · 2 servers" / "LSP enabled".
- * Built-in servers count when they are not explicitly disabled; custom
- * servers count when enabled. This mirrors createRuntimeLspDefinitions.
+ * Enabled language servers. Built-ins count when they are not explicitly
+ * disabled; custom servers count when enabled. This mirrors
+ * createRuntimeLspDefinitions.
  */
-export function describeLsp(settings: NormalizedLspSettings | null): string {
-  if (!settings || !settings.enabled) return "LSPs are disabled";
-
+export function enabledLspServerCount(settings: NormalizedLspSettings | null): number {
+  if (!settings || !settings.enabled) return 0;
   const builtins = Object.values(settings.builtins).filter((s) => s && s.enabled !== false).length;
   const custom = (settings.servers ?? []).filter((s) => s.enabled !== false).length;
-  const total = builtins + custom;
-  if (total === 0) return "LSP enabled · no servers";
-  return `LSP enabled · ${total} ${total === 1 ? "server" : "servers"}`;
+  return builtins + custom;
+}
+
+/**
+ * "enabled · 2 servers" for the value beside the "LSP" label. No "LSP" prefix:
+ * the panel already prints the label, and the old value produced "LSP LSP".
+ */
+export function describeLsp(settings: NormalizedLspSettings | null): string {
+  const total = enabledLspServerCount(settings);
+  if (!settings || !settings.enabled) return "disabled";
+  if (total === 0) return "enabled · no servers";
+  return `enabled · ${total} ${total === 1 ? "server" : "servers"}`;
 }
 
 /** Replace the home directory prefix with "~" for a compact cwd line. */
@@ -80,6 +95,39 @@ export function formatVersionLine(version: string): string {
   return `Cortex ${version}`;
 }
 
+/**
+ * `mcp_<server>__<tool>` and `mcp__<server>__<tool>` -> server name.
+ * `mcp_tool_search` has no server and is ignored.
+ */
+export function extractMcpServerNames(entries: ChatEntry[]): string[] {
+  const names = new Set<string>();
+  const add = (call: ToolCall | undefined) => {
+    if (!call) return;
+    const match = /^mcp(?:__|_)(.+?)__/.exec(call.function.name);
+    if (match?.[1]) names.add(match[1]);
+  };
+  for (const entry of entries) {
+    for (const call of entry.toolCalls ?? []) add(call);
+    add(entry.toolCall);
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+const SECTION_LIMIT = 6;
+
+/** A header with the count, then one line per name; empty means hide it. */
+function usageSection(header: string, values: string[]): SessionInfoLine[] {
+  if (values.length === 0) return [];
+  const lines: SessionInfoLine[] = [{ label: header, value: `${values.length}` }];
+  for (const name of values.slice(0, SECTION_LIMIT)) {
+    lines.push({ label: "", value: `· ${name}` });
+  }
+  if (values.length > SECTION_LIMIT) {
+    lines.push({ label: "", value: `· +${values.length - SECTION_LIMIT} more` });
+  }
+  return lines;
+}
+
 export function buildSessionInfo(input: SessionInfoInput, home = ""): SessionInfoModel {
   const context: SessionInfoLine[] = input.context
     ? [
@@ -89,7 +137,12 @@ export function buildSessionInfo(input: SessionInfoInput, home = ""): SessionInf
       ]
     : [{ label: "Context", value: "unavailable" }];
 
-  const lsp: SessionInfoLine[] = [{ label: "LSP", value: describeLsp(input.lsp) }];
+  // Hide the section when there is nothing to run: "enabled · no servers"
+  // was noise in every session.
+  const lsp: SessionInfoLine[] =
+    enabledLspServerCount(input.lsp) > 0 ? [{ label: "LSP", value: describeLsp(input.lsp) }] : [];
+  const skills = usageSection("Skills", input.skills ?? []);
+  const mcp = usageSection("MCP", input.mcp ?? []);
 
   const footer: SessionInfoLine[] = [
     {
@@ -99,5 +152,5 @@ export function buildSessionInfo(input: SessionInfoInput, home = ""): SessionInf
     { label: "", value: formatVersionLine(input.version) },
   ];
 
-  return { title: input.title || "Session", context, lsp, footer };
+  return { title: input.title || "Session", context, lsp, skills, mcp, footer };
 }

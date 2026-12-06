@@ -16,7 +16,7 @@ CI (`.github/workflows/typecheck.yml`) runs format → lint → typecheck → bi
 
 ## CLI surface (`src/index.ts`)
 
-- `cortex [message]` — interactive TUI; `-p` headless prompt, `--verify`, `--format text|json`, `-s <id|latest>` resume, `-P <provider>`, `-m <model>`, sandbox flags (`--sandbox`, `--allow-net`, `--allow-host`, `--port`), `--batch-api`.
+- `cortex [message]` — interactive TUI; `-p` headless prompt, `--verify`, `--format text|json`, `-s <id|latest>` resume, `-P <provider>`, `-m <model>`, sandbox flags (`--sandbox`, `--allow-net`, `--allow-host`, `--port`).
 - Subcommands: `telegram-bridge`, `models`, `update`, `uninstall`, `daemon`.
 
 ## Source map (`src/`)

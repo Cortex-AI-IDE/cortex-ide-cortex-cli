@@ -132,7 +132,6 @@ describe("catalog cache and routing", () => {
     expect(catalog.getCatalogSource()).toBe("desktop-cache");
     expect(catalog.providerForModel("x-ai/grok-4.7")).toBe("openrouter");
     expect(catalog.providerForModel("qwen3.8-max")).toBe("qwen");
-    expect(catalog.providerForModel("grok-4.3")).toBe("xai");
     expect(catalog.providerForModel("my-local-llama")).toBeUndefined();
   });
 
@@ -144,7 +143,6 @@ describe("catalog cache and routing", () => {
     expect(catalog.modelsForProvider("deepseek").length).toBeGreaterThan(0);
     const labels = catalog.getModelGroups().map((g) => g.label);
     expect(labels.slice(0, 3)).toEqual(["Anthropic, Claude", "OpenRouter, xAI", "Alibaba, Qwen"]);
-    expect(labels).toContain("xAI");
     expect(catalog.getAnyModelInfo("claude-opus-5-5")?.contextWindow).toBe(1_000_000);
   });
 });
@@ -157,7 +155,7 @@ describe("model runtime limits", () => {
     const { resolveModelRuntime } = await import("../llm/client");
     const fakeProvider = ((id: string) => ({ id })) as unknown as Parameters<typeof resolveModelRuntime>[0];
     expect(resolveModelRuntime(fakeProvider, "claude-opus-5-5").modelInfo?.contextWindow).toBe(1_000_000);
-    expect(resolveModelRuntime(fakeProvider, "grok-4.3").modelInfo?.id).toBe("grok-4.3");
+    expect(resolveModelRuntime(fakeProvider, "x-ai/grok-4.7").modelInfo?.id).toBe("x-ai/grok-4.7");
   });
 });
 
@@ -224,10 +222,10 @@ describe("model selection per provider", () => {
     writeJson(path.join(home, ".cortex", "cli", "model_config_cache.json"), SAMPLE);
     writeJson(path.join(home, ".cortex", "cli", "user-settings.json"), {
       provider: "openrouter",
-      defaultModel: "grok-4.3",
+      defaultModel: "claude-opus-5-5",
     });
     const settings = await importSettings(home);
-    // grok-4.3 is xAI's id; OpenRouter gets its own (catalog) model instead.
+    // claude-opus-5-5 belongs to Anthropic, so OpenRouter keeps its own model.
     expect(settings.getCurrentModel()).toBe("x-ai/grok-4.7");
   });
 

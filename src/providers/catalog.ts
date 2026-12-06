@@ -14,7 +14,6 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { getModelInfo, MODELS } from "../llm/models";
 import type { ModelInfo } from "../types/index";
 import { type DynamicModel, getDynamicModel, getDynamicProviders, parseDynamicModelId } from "./dynamic";
 import { getProviderModels, PROVIDER_REGISTRY, type ProviderId } from "./registry";
@@ -321,7 +320,6 @@ export function providerForModel(modelId: string): ProviderId | undefined {
   if (parseDynamicModelId(id)) return "dynamic";
   const fromCatalog = getCatalogModel(id)?.provider;
   if (fromCatalog) return fromCatalog;
-  if (MODELS.some((m) => m.id === id || m.aliases?.includes(id))) return "xai";
   for (const provider of Object.keys(PROVIDER_REGISTRY) as ProviderId[]) {
     if (getProviderModels(provider).some((m) => m.id === id)) return provider;
   }
@@ -384,7 +382,7 @@ export function getModelGroups(): ModelGroup[] {
   }
   const covered = new Set(groups.map((g) => g.provider));
   for (const provider of Object.keys(PROVIDER_REGISTRY) as ProviderId[]) {
-    if (covered.has(provider) || provider === "custom") continue;
+    if (covered.has(provider)) continue;
     const models = getProviderModels(provider);
     if (models.length) groups.push({ label: PROVIDER_REGISTRY[provider].label, provider, models });
   }
@@ -413,8 +411,6 @@ export function modelSupportsVision(modelId: string): boolean | undefined {
 
 /** Model metadata from xAI's list or the catalog (context window, pricing, reasoning). */
 export function getAnyModelInfo(modelId: string): ModelInfo | undefined {
-  const xai = getModelInfo(modelId);
-  if (xai) return xai;
   const m = getCatalogModel(modelId);
   if (m) return toModelInfo(m);
   const dyn = getDynamicModel(modelId);

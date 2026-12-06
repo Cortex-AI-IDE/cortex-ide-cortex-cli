@@ -129,23 +129,59 @@ function listSkillDirectories(skillsRoot: string): string[] {
   }
 }
 
+function isDir(value: string): boolean {
+  try {
+    return fs.statSync(value).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The same roots Cortex Desktop scans: ~/.claude/skills first, every other
+ * ~/.<tool>/skills (including ~/.agents/skills), then ~/.cortex/skills last
+ * so a Cortex-specific skill can override one with the same name.
+ */
+function vendorSkillRoots(base: string, includeCortex = true): string[] {
+  const roots: string[] = [];
+  const claude = path.join(base, ".claude", "skills");
+  if (isDir(claude)) roots.push(claude);
+  try {
+    for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(".") || entry.name === ".cortex") continue;
+      const dir = path.join(base, entry.name, "skills");
+      if (isDir(dir)) roots.push(dir);
+    }
+  } catch {
+    /* an unreadable home is not fatal */
+  }
+  if (includeCortex) {
+    const cortex = path.join(base, ".cortex", "skills");
+    if (isDir(cortex)) roots.push(cortex);
+  }
+  return [...new Set(roots)];
+}
+
 function listProjectSkillRoots(projectRoot: string): string[] {
   const start = path.resolve(projectRoot);
   const gitRoot = findGitRoot(start);
-  const roots: string[] = [];
+  const levels: string[] = [];
   let current = start;
 
   while (true) {
-    roots.push(path.join(current, ".agents", "skills"));
-    if (gitRoot ? current === gitRoot : path.dirname(current) === current) {
-      break;
-    }
+    levels.push(current);
+    if (gitRoot ? current === gitRoot : path.dirname(current) === current) break;
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
   }
 
-  return roots.reverse();
+  // Parents first so the nearest project wins by loading last.
+  const roots: string[] = [];
+  for (const level of levels.reverse()) {
+    for (const root of vendorSkillRoots(level, level === start)) roots.push(root);
+  }
+  return [...new Set(roots)];
 }
 
 /**
@@ -159,7 +195,6 @@ function listProjectSkillRoots(projectRoot: string): string[] {
  * project skill always wins over a bundled one of the same name.
  */
 export function discoverSkills(projectRoot: string, options: DiscoverSkillsOptions = {}): DiscoveredSkill[] {
-  const userRoot = options.userSkillsDir ?? path.join(os.homedir(), ".agents", "skills");
   const bundledDir = options.bundledDir === undefined ? ensureBundledSkills() : options.bundledDir;
 
   const byName = new Map<string, DiscoveredSkill>();
@@ -171,9 +206,12 @@ export function discoverSkills(projectRoot: string, options: DiscoverSkillsOptio
     }
   }
 
-  for (const dir of listSkillDirectories(userRoot)) {
-    const s = loadSkillFromDir(dir, "user");
-    if (s) byName.set(s.name, s);
+  const userRoots = options.userSkillsDir ? [options.userSkillsDir] : vendorSkillRoots(os.homedir());
+  for (const root of userRoots) {
+    for (const dir of listSkillDirectories(root)) {
+      const s = loadSkillFromDir(dir, "user");
+      if (s) byName.set(s.name, s);
+    }
   }
   for (const skillsRoot of listProjectSkillRoots(projectRoot)) {
     for (const dir of listSkillDirectories(skillsRoot)) {

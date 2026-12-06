@@ -6,8 +6,14 @@ export interface EntryDecoration {
   sourceLabel?: string;
 }
 
-export function getTelegramSourceLabel(kind: "user" | "assistant", userId: number): string {
-  return kind === "user" ? `Telegram user ${userId}` : `Telegram Cortex • user ${userId}`;
+export type RemoteChannel = "Telegram" | "Slack";
+
+export function getTelegramSourceLabel(
+  kind: "user" | "assistant",
+  userId: number | string,
+  channel: RemoteChannel = "Telegram",
+): string {
+  return kind === "user" ? `${channel} user ${userId}` : `${channel} Cortex • user ${userId}`;
 }
 
 export function buildUserEntry(content: string, decoration: EntryDecoration = {}): ChatEntry {
@@ -58,13 +64,18 @@ export function replaceTurnEntries(entries: ChatEntry[], turnKey: string, replac
   return [...entries.filter((entry) => entry.remoteKey !== turnKey), ...replacements];
 }
 
-export function decorateTelegramEntries(entries: ChatEntry[], userId: number, turnKey: string): ChatEntry[] {
+export function decorateTelegramEntries(
+  entries: ChatEntry[],
+  userId: number | string,
+  turnKey: string,
+  channel: RemoteChannel = "Telegram",
+): ChatEntry[] {
   return entries.map((entry) => {
     if (entry.type === "user") {
       return {
         ...entry,
         remoteKey: turnKey,
-        sourceLabel: getTelegramSourceLabel("user", userId),
+        sourceLabel: getTelegramSourceLabel("user", userId, channel),
       };
     }
 
@@ -72,7 +83,7 @@ export function decorateTelegramEntries(entries: ChatEntry[], userId: number, tu
       return {
         ...entry,
         remoteKey: turnKey,
-        sourceLabel: getTelegramSourceLabel("assistant", userId),
+        sourceLabel: getTelegramSourceLabel("assistant", userId, channel),
       };
     }
 

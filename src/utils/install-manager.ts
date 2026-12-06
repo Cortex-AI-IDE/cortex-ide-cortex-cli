@@ -239,6 +239,7 @@ export function findPendingWindowsUpdate(
   tempRoot = os.tmpdir(),
   binaryPath?: string,
   expectedAssetName = getReleaseTargetForPlatform()?.assetName,
+  expectedVersion?: string,
 ): PendingWindowsUpdate | null {
   if (!expectedAssetName) return null;
   let entries: string[];
@@ -256,6 +257,19 @@ export function findPendingWindowsUpdate(
     const marker = path.join(dir, "apply-update.ps1");
     try {
       if (!fs.existsSync(marker) || !fs.existsSync(asset)) continue;
+      // The asset name is the same for every release. Without the version
+      // check a failed 1.1.27 download was reused for 1.1.28, failed the
+      // checksum and aborted every update while looking like a fresh one.
+      if (expectedVersion) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(path.join(dir, PENDING_METADATA_NAME), "utf8")) as {
+            version?: unknown;
+          };
+          if (meta.version !== expectedVersion) continue;
+        } catch {
+          continue;
+        }
+      }
       // A leftover that predates the current binary is older than what is
       // installed, so installing it would be a downgrade.
       if (binaryPath && fs.statSync(asset).mtimeMs < fs.statSync(binaryPath).mtimeMs) continue;
@@ -319,6 +333,24 @@ export interface UpdateRunOptions {
   resolveVersion?: () => string | null;
 }
 
+/**
+ * True when the process that is running is not the binary install.json points
+ * at. On Windows this is the difference between "updated" and "nothing
+ * changed": PATH can resolve an npm shim or an older installer copy while the
+ * updater replaces ~/.cortex/cli/bin/cortex.exe.
+ */
+export function windowsRunningBinaryMismatch(runningPath: string, installedPath: string): boolean {
+  const normalize = (value: string): string => {
+    try {
+      value = fs.realpathSync(value);
+    } catch {
+      /* the file may be gone; compare the literal path */
+    }
+    return path.resolve(value).replace(/\\/g, "/").toLowerCase();
+  };
+  return normalize(runningPath) !== normalize(installedPath);
+}
+
 export async function runScriptManagedUpdate(
   currentVersion: string,
   options: UpdateRunOptions = {},
@@ -331,6 +363,23 @@ export async function runScriptManagedUpdate(
   }
   const context = getScriptInstallContext();
   if (!context) return notScriptManaged("update");
+
+  // Windows only: if PATH resolves a different cortex.exe (an npm shim, an old
+  // installer, a copy in Program Files), replacing install.json's binary would
+  // leave the user's `cortex` command on the old version forever.
+  if (
+    process.platform === "win32" &&
+    path.basename(process.execPath).toLowerCase() === "cortex.exe" &&
+    windowsRunningBinaryMismatch(process.execPath, context.binaryPath)
+  ) {
+    return {
+      success: false,
+      output:
+        `cortex is running from ${process.execPath}, but the install record points to ${context.binaryPath}. ` +
+        `Run "${context.binaryPath}" update so the update lands in the copy you are using, ` +
+        "or reinstall from https://cortex-ide.app/install.ps1.",
+    };
+  }
 
   // Prefer the version the installed binary reports over the one the caller
   // passed in, which may come from metadata written before a failed swap.
@@ -361,7 +410,7 @@ export async function runScriptManagedUpdate(
     // link is the difference between an update and an apparent hang.
     const reusable =
       process.platform === "win32"
-        ? findPendingWindowsUpdate(os.tmpdir(), context.binaryPath, release.asset.name)
+        ? findPendingWindowsUpdate(os.tmpdir(), context.binaryPath, release.asset.name, release.version)
         : null;
     if (reusable) {
       fs.copyFileSync(reusable.downloadedPath, downloadedPath);
@@ -695,6 +744,7 @@ export function buildWindowsApplyScript(
     `$meta = '${esc(metadataPath ?? "")}'`,
     `$metaNext = '${esc(pendingMetadata)}'`,
     'function Note($m) { try { "$(Get-Date -Format o) $m" | Out-File -FilePath $log -Append -Encoding utf8 } catch {} }',
+    'Note "apply script started"',
     // The parent exits right after spawning us; give it a moment to let go.
     "Start-Sleep -Seconds 2",
     "try {",
@@ -707,7 +757,14 @@ export function buildWindowsApplyScript(
     "  }",
     '  if (-not $renamed) { throw "could not rename $target aside" }',
     "  Note 'renamed old binary aside'",
-    "  Move-Item -LiteralPath $new -Destination $target -Force",
+    // A scanner can hold the freshly downloaded exe for a moment; retry the
+    // move instead of failing the whole update on a transient lock.
+    "  $moved = $false",
+    "  for ($j = 0; $j -lt 20; $j++) {",
+    "    try { Move-Item -LiteralPath $new -Destination $target -Force -ErrorAction Stop; $moved = $true; break }",
+    "    catch { Start-Sleep -Milliseconds 500 }",
+    "  }",
+    '  if (-not $moved) { throw "could not move new binary into place" }',
     "  Note 'moved new binary into place'",
     // install.json is only written now: recording the new version before the
     // swap is what left it claiming 1.1.22 while the exe was still 1.1.21.
@@ -806,11 +863,18 @@ async function applyWindowsUpdate(
     `${JSON.stringify({ ...context.metadata, version: release.version, installedAt: new Date().toISOString() }, null, 2)}\n`,
   );
 
-  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
-    detached: true,
-    windowsHide: true,
-    stdio: "ignore",
-  });
+  // -EncodedCommand executes the text directly. A script file can be blocked
+  // by an ExecutionPolicy set by Group Policy, which silently leaves the old
+  // exe in place while the parent has already printed success.
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  const powershell = process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    : "powershell.exe";
+  const child = spawn(
+    powershell,
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+    { detached: true, windowsHide: true, stdio: "ignore" },
+  );
   await new Promise<void>((resolve, reject) => {
     child.once("spawn", () => {
       child.unref();
@@ -821,7 +885,7 @@ async function applyWindowsUpdate(
 
   return {
     success: true,
-    output: `Downloaded and verified cortex ${release.version}. Windows will replace the running executable after this Cortex process exits. Close Cortex, wait a few seconds, then start it again. If it still shows the old version, check ${path.join(path.dirname(context.binaryPath), "apply-update.log")}.`,
+    output: `Downloaded and verified cortex ${release.version}. Windows will replace the running executable after this Cortex process exits. Close Cortex, wait a few seconds, then start it again. If it still shows the old version, run "where cortex" (it may resolve another copy) and check ${path.join(path.dirname(context.binaryPath), "apply-update.log")}.`,
   };
 }
 

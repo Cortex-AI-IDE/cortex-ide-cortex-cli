@@ -55,6 +55,8 @@ export function describeBridgeStatus(status: TelegramBridgeStatus | null, hasTok
       return "Token rejected";
     case "locked":
       return "Needs a Cortex plan";
+    case "owned-elsewhere":
+      return "Handled by another Cortex client";
     default:
       return `${bot} · Stopped`;
   }
@@ -182,6 +184,19 @@ export function buildTelegramPanelRows(
       kind: "cycle",
       disabled: !n.enabled || !n.quietHours.enabled,
     },
+    ...(status?.state === "owned-elsewhere"
+      ? [
+          {
+            key: "take-over",
+            section: "Pairing",
+            label: "Take over bridge",
+            value: "Take over",
+            description:
+              "Runs the Telegram bridge here instead. The other Cortex client notices within 15 seconds and stands down.",
+            kind: "action" as const,
+          },
+        ]
+      : []),
     {
       key: "test",
       section: "What to send",

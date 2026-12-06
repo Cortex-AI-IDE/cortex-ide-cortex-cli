@@ -50,7 +50,6 @@ describe("API key placeholders", () => {
   });
 
   it("uses each vendor's real key prefix", () => {
-    expect(API_KEY_PLACEHOLDERS.xai).toBe("xai-...");
     expect(API_KEY_PLACEHOLDERS.anthropic).toBe("sk-ant-...");
     expect(API_KEY_PLACEHOLDERS.openrouter).toBe("sk-or-v1-...");
   });

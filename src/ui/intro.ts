@@ -36,7 +36,6 @@ export const INTRO_SHORTCUTS: ReadonlyArray<{ command: string; label: string }> 
 
 /** Per-provider input hints shown in the API key field. */
 export const API_KEY_PLACEHOLDERS: Record<ProviderId, string> = {
-  xai: "xai-...",
   openai: "sk-...",
   anthropic: "sk-ant-...",
   openrouter: "sk-or-v1-...",
@@ -44,6 +43,5 @@ export const API_KEY_PLACEHOLDERS: Record<ProviderId, string> = {
   deepseek: "sk-...",
   qwen: "sk-...",
   mimo: "sk-...",
-  custom: "key (blank is ok for local endpoints)",
   dynamic: "provider key",
 };

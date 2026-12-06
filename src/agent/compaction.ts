@@ -606,7 +606,6 @@ async function summarizeConversation(
     ...(runtime.modelInfo?.supportsMaxOutputTokens === false
       ? {}
       : { maxOutputTokens: Math.max(512, Math.floor(reserveTokens * 0.8)) }),
-    ...(runtime.providerOptions ? { providerOptions: runtime.providerOptions } : {}),
   });
 
   return text.trim();

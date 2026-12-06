@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { formatSkillSuggestions } from "../utils/skills";
 import {
   promptCacheRead,
+  resumeTodoReminder,
   stepsSinceTodoWrite,
   todoReminder,
   withAnthropicCacheHints,
@@ -181,5 +182,24 @@ describe("stepsSinceTodoWrite", () => {
   });
   it("counts every step when this turn has not called it", () => {
     expect(stepsSinceTodoWrite([step("bash"), step("grep"), step()])).toBe(3);
+  });
+});
+
+describe("resumeTodoReminder", () => {
+  it("is empty when the list is finished or absent", () => {
+    expect(resumeTodoReminder([])).toBe("");
+    expect(resumeTodoReminder([{ content: "done", status: "completed" }])).toBe("");
+  });
+
+  it("names the remaining items and tells the model to continue", () => {
+    const reminder = resumeTodoReminder([
+      { content: "Read the code", status: "completed" },
+      { content: "Fix the bug", status: "in_progress" },
+      { content: "Run the tests", status: "pending" },
+    ]);
+    expect(reminder).toContain("Fix the bug");
+    expect(reminder).toContain("Run the tests");
+    expect(reminder).not.toContain("Read the code");
+    expect(reminder).toContain("instead of starting over");
   });
 });

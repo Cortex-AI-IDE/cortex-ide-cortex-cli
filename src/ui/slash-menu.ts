@@ -112,6 +112,12 @@ export const SLASH_MENU_ITEMS: SlashMenuItem[] = [
     label: "telegram",
     description: "Telegram: pair your phone, prompts, notifications",
   },
+  {
+    group: "Account & remote",
+    id: "slack",
+    label: "slack",
+    description: "Slack: pair your workspace, prompts, notifications",
+  },
   { group: "Account & remote", id: "remote-control", label: "remote-control", description: "Remote control" },
 
   { group: "Cortex", id: "update", label: "update", description: "Update cortex to the latest version" },

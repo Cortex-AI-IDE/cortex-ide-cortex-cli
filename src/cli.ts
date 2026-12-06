@@ -25,6 +25,7 @@ import {
 } from "./providers/catalog";
 import { refreshDynamicProviders } from "./providers/dynamic";
 import { PROVIDER_REGISTRY, requireProviderId } from "./providers/registry";
+import { runSlackHeadlessBridge } from "./slack/headless-bridge";
 import { runTelegramHeadlessBridge } from "./telegram/headless-bridge";
 import { startScheduleDaemon } from "./tools/schedule";
 import { installWidthPadding, makeWidthPadder, openTuiClusterWidth, probeWidthRules } from "./ui/text-width";
@@ -36,11 +37,12 @@ import { getPerfTrace } from "./utils/perf-trace";
 import {
   getApiKey,
   getBaseURL,
-  getCurrentModel,
   getCurrentSandboxMode,
   getCurrentSandboxSettings,
   getModelApiKey,
   getProviderId,
+  getSlackAppToken,
+  getSlackBotToken,
   getTelegramBotToken,
   loadResumeLatest,
   mergeSandboxSettings,
@@ -108,13 +110,12 @@ async function startInteractive(
   baseURL: string,
   model: string | undefined,
   maxToolRounds: number,
-  batchApi: boolean,
   sandboxMode: SandboxMode,
   sandboxSettings: SandboxSettings,
   session?: string,
   initialMessage?: string,
 ) {
-  const agent = new Agent(apiKey, baseURL, model, maxToolRounds, { session, sandboxMode, sandboxSettings, batchApi });
+  const agent = new Agent(apiKey, baseURL, model, maxToolRounds, { session, sandboxMode, sandboxSettings });
   const { createCliRenderer } = await import("@opentui/core");
   const { createRoot } = await import("@opentui/react");
   const { createElement } = await import("react");
@@ -187,7 +188,6 @@ async function runHeadless(
   baseURL: string,
   model: string | undefined,
   maxToolRounds: number,
-  batchApi: boolean,
   sandboxMode: SandboxMode,
   sandboxSettings: SandboxSettings,
   format: HeadlessOutputFormat,
@@ -197,7 +197,6 @@ async function runHeadless(
     session,
     sandboxMode,
     sandboxSettings,
-    batchApi,
   });
   const prelude = renderHeadlessPrelude(format, agent.getSessionId() || undefined);
   if (prelude.stdout) process.stdout.write(prelude.stdout);
@@ -354,7 +353,6 @@ async function runBackgroundDelegation(jobPath: string, options: CliOptions) {
       persistSession: false,
       sandboxMode,
       sandboxSettings,
-      batchApi: Boolean(delegation.batchApi ?? options.batchApi === true),
     });
     const result = await agent.runTaskRequest({
       agent: delegation.agent,
@@ -391,16 +389,6 @@ function resolveConfig(options: CliOptions) {
   const model = explicitModel ? normalizeModelId(explicitModel) : undefined;
   // Server-defined providers keep one key per provider, so the key follows the model.
   const apiKey = stringOption(options.apiKey) || (model ? getModelApiKey(providerId, model) : getApiKey());
-  if (providerId === "custom") {
-    if (!baseURL) {
-      console.error("Error: the custom provider needs a base URL. Pass --base-url or set OPENAI_COMPATIBLE_BASE_URL.");
-      process.exit(1);
-    }
-    if (!explicitModel && !getCurrentModel()) {
-      console.error("Error: the custom provider needs a model id. Pass -m/--model (for example: -m llama3.2).");
-      process.exit(1);
-    }
-  }
   const maxToolRounds = parseInt(stringOption(options.maxToolRounds) || "400", 10) || 400;
   const sandboxMode = resolveCliSandboxMode(options.sandbox) || getCurrentSandboxMode();
 
@@ -449,10 +437,7 @@ program
   .version(packageJson.version)
   .argument("[message...]", "Initial message to send")
   .option("-k, --api-key <key>", "API key for the selected provider")
-  .option(
-    "-P, --provider <id>",
-    "AI provider: openrouter, anthropic, openai, google, deepseek, qwen, mimo, xai, custom",
-  )
+  .option("-P, --provider <id>", "AI provider: openrouter, anthropic, openai, google, deepseek, qwen, mimo")
   .option("-u, --base-url <url>", "API base URL")
   .option("-m, --model <model>", "Model to use")
   .option("-d, --directory <dir>", "Working directory", process.cwd())
@@ -467,7 +452,6 @@ program
   .option("-s, --session <id>", "Continue a saved session by id, or use 'latest'")
   .option("--background-task-file <path>", "Run a persisted background delegation")
   .option("--max-tool-rounds <n>", "Max tool execution rounds", "400")
-  .option("--batch-api", "Use xAI Batch API for model calls (async, lower cost)")
   .option("--debug", `Write verbose diagnostics to ${logger.filePath}`)
   .option("--update", "Update cortex to the latest version and exit")
   .action(async (message: string[], options) => {
@@ -506,7 +490,6 @@ program
         config.baseURL,
         config.model,
         config.maxToolRounds,
-        options.batchApi === true,
         config.sandboxMode,
         config.sandboxSettings,
         options.format,
@@ -523,7 +506,6 @@ program
         config.baseURL,
         config.model,
         config.maxToolRounds,
-        options.batchApi === true,
         config.sandboxMode,
         config.sandboxSettings,
         options.format,
@@ -540,7 +522,6 @@ program
       config.baseURL,
       config.model,
       config.maxToolRounds,
-      options.batchApi === true,
       config.sandboxMode,
       config.sandboxSettings,
       options.session ?? (loadResumeLatest() ? "latest" : undefined),
@@ -555,10 +536,7 @@ program
   .option("-u, --base-url <url>", "API base URL")
   .option("-m, --model <model>", "Model to use")
   .option("-d, --directory <dir>", "Working directory", process.cwd())
-  .option(
-    "-P, --provider <id>",
-    "AI provider: openrouter, anthropic, openai, google, deepseek, qwen, mimo, xai, custom",
-  )
+  .option("-P, --provider <id>", "AI provider: openrouter, anthropic, openai, google, deepseek, qwen, mimo")
   .option("--sandbox", "Run agent shell commands inside a Shuru sandbox")
   .option("--no-sandbox", "Run agent shell commands directly on the host")
   .option("--max-tool-rounds <n>", "Max tool execution rounds", "400")
@@ -593,12 +571,50 @@ program
   });
 
 program
+  .command("slack-bridge")
+  .description("Start the Slack remote-control bridge without opening the TUI")
+  .option("-k, --api-key <key>", "API key for the selected provider")
+  .option("-u, --base-url <url>", "API base URL")
+  .option("-m, --model <model>", "Model to use")
+  .option("-d, --directory <dir>", "Working directory", process.cwd())
+  .option("-P, --provider <id>", "AI provider: openrouter, anthropic, openai, google, deepseek, qwen, mimo")
+  .option("--sandbox", "Run agent shell commands inside a Shuru sandbox")
+  .option("--no-sandbox", "Run agent shell commands directly on the host")
+  .option("--max-tool-rounds <n>", "Max tool execution rounds", "400")
+  .option("--log-file <path>", "Bridge log file", "slack-remote-bridge.log")
+  .action(async (options) => {
+    changeDirectoryOrExit(options.directory);
+    const config = resolveConfig(options);
+
+    process.off("SIGTERM", exitCleanlyOnSigterm);
+    try {
+      await runSlackHeadlessBridge({
+        apiKey: requireApiKey(config.apiKey),
+        baseURL: config.baseURL,
+        model: config.model,
+        maxToolRounds: config.maxToolRounds,
+        sandboxMode: config.sandboxMode,
+        sandboxSettings: config.sandboxSettings,
+        logFile: options.logFile,
+      });
+    } catch (err) {
+      // Setup problems (missing tokens, no API key) are one line, not a stack trace.
+      console.error(err instanceof Error ? err.message : String(err));
+      if (!getSlackBotToken() || !getSlackAppToken()) {
+        console.error(
+          "Add both tokens in `cortex` with /slack, or set SLACK_BOT_TOKEN (xoxb-) and SLACK_APP_TOKEN (xapp-).",
+        );
+      }
+      process.exit(1);
+    } finally {
+      process.on("SIGTERM", exitCleanlyOnSigterm);
+    }
+  });
+
+program
   .command("models")
   .description("List available models")
-  .option(
-    "-P, --provider <id>",
-    "AI provider: openrouter, anthropic, openai, google, deepseek, qwen, mimo, xai, custom",
-  )
+  .option("-P, --provider <id>", "AI provider: openrouter, anthropic, openai, google, deepseek, qwen, mimo")
   .action(async (options: CliOptions) => {
     applyProviderOption(options);
     await Promise.all([

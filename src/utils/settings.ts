@@ -15,11 +15,26 @@ import { dynamicKeyEnvName, getDynamicProvider, parseDynamicModelId } from "../p
 import {
   DEFAULT_PROVIDER_ID,
   getDefaultModelForProvider,
+  PROVIDER_IDS,
   PROVIDER_REGISTRY,
   type ProviderId,
   resolveProviderId,
 } from "../providers/registry";
 import type { AgentMode, ReasoningEffort } from "../types/index";
+import {
+  clearSharedSecret,
+  readSharedMcp,
+  readSharedPreferences,
+  readSharedProviderKey,
+  readSharedRemote,
+  readSharedSecret,
+  sharedPaths,
+  updateSharedPreferences,
+  updateSharedRemote,
+  writeSharedMcp,
+  writeSharedProviderKey,
+  writeSharedSecret,
+} from "./shared-state";
 import { isShuruSandboxSupported } from "./workspace-trust";
 
 export type TelegramStreamingMode = "off" | "partial";
@@ -111,6 +126,58 @@ export interface TelegramNotificationSettings {
   quietHours?: { enabled?: boolean; from?: string; to?: string };
 }
 
+export type SlackStreamingMode = "off" | "partial";
+
+/**
+ * Slack remote control, the second channel beside Telegram (Desktop 3.0.85).
+ *
+ * Desktop keeps both tokens in the OS keyring; the CLI has no keyring, so they
+ * live in `user-settings.json` exactly like the Telegram bot token. Slack needs
+ * two: the bot token (`xoxb-`) to post, and the app token (`xapp-`) to open
+ * Socket Mode.
+ */
+export interface SlackSettings {
+  botToken?: string;
+  appToken?: string;
+  /** Slack user ids (`U…`) allowed to prompt this computer. */
+  approvedUserIds?: string[];
+  /** The DM channel id (`D…`) per approved user, needed to post from the terminal. */
+  dmByUserId?: Record<string, string>;
+  sessionsByUserId?: Record<string, string>;
+  /** Live preview while generating. Default: partial (send + edit). */
+  streaming?: SlackStreamingMode;
+  /** The open pairing code, sent from Slack as `pair CODE`. */
+  pairing?: SlackPairingCode;
+  /** How long a new pairing code stays valid, in ms. Default: 24 hours. */
+  pairingValidForMs?: number;
+  /** New pairing codes keep working after the first pairing. Default: false. */
+  pairingReusable?: boolean;
+  /** Run plain text from the paired DM as a prompt. Default: true. */
+  allowPrompts?: boolean;
+  /** Run reports, with the same shape as Telegram's. */
+  notifications?: TelegramNotificationSettings;
+  /** Transcribe audio clips sent to the DM, as Telegram does for voice notes. */
+  audioInput?: SlackAudioInputSettings;
+}
+
+export interface SlackAudioInputSettings {
+  /** Transcribe Slack voice/audio clips before running them. Default: true. */
+  enabled?: boolean;
+  /**
+   * Language code (`ml`, `en`, `auto`) for the Cortex server. Unset follows
+   * the languages chosen on the account's Voice input page.
+   */
+  language?: string;
+}
+
+export interface SlackPairingCode {
+  code: string;
+  /** Epoch milliseconds. */
+  expiresAt: number;
+  /** Keep working after the first pairing, until it expires. */
+  reusable: boolean;
+}
+
 export type McpRemoteTransport = "http" | "sse";
 
 export interface McpServerConfig {
@@ -153,7 +220,12 @@ export function isReservedSubagentName(name: string): boolean {
 export function parseSubAgentsRawList(raw: unknown): CustomSubagentConfig[] {
   if (!Array.isArray(raw)) return [];
 
-  const validModels = new Set([...getModelIds(), ...modelsForProvider(getProviderId()).map((m) => m.id)]);
+  // The server catalogue is the source of truth, so accept a model from any
+  // provider's list, not just the currently active one.
+  const validModels = new Set([
+    ...getModelIds(),
+    ...PROVIDER_IDS.flatMap((id) => modelsForProvider(id).map((m) => m.id)),
+  ]);
   const seen = new Set<string>();
   const agents: CustomSubagentConfig[] = [];
 
@@ -206,6 +278,7 @@ export interface UserSettings {
   lsp?: LspSettings;
   reasoningEffortByModel?: Record<string, ReasoningEffort>;
   telegram?: TelegramSettings;
+  slack?: SlackSettings;
   mcp?: McpSettings;
   subAgents?: CustomSubagentConfig[];
   hooks?: HooksConfig;
@@ -277,8 +350,63 @@ function writeJson(filePath: string, data: unknown): void {
   if (filePath === USER_SETTINGS_PATH) settingsCache = null;
 }
 
+/**
+ * First v1 run: seed ~/.cortex/remote.json and secrets.json from the CLI's
+ * legacy user-settings.json. Runs once per process; a missing or damaged
+ * shared file must never stop the CLI from starting.
+ */
+let sharedMigrationDone = false;
+function migrateCliStateToShared(): void {
+  if (sharedMigrationDone) return;
+  sharedMigrationDone = true;
+  try {
+    if (fs.existsSync(sharedPaths().remote)) return;
+    const legacy = readUserSettingsFile();
+    for (const channel of ["telegram", "slack"] as const) {
+      const source = legacy[channel] as Record<string, unknown> | undefined;
+      if (!source) continue;
+      const section: Record<string, unknown> = { ...source };
+      const botToken = typeof section.botToken === "string" ? section.botToken : "";
+      const appToken = typeof section.appToken === "string" ? section.appToken : "";
+      delete section.botToken;
+      delete section.appToken;
+      if (channel === "telegram" && !section.primaryChatId) {
+        const first = Array.isArray(section.approvedUserIds) ? section.approvedUserIds[0] : undefined;
+        if (first !== undefined) section.primaryChatId = String(first);
+      }
+      if (channel === "slack" && !section.primaryChatId) {
+        const map = section.dmByUserId as Record<string, string> | undefined;
+        const first = map ? Object.values(map)[0] : undefined;
+        if (first) section.primaryChatId = first;
+      }
+      updateSharedRemote(channel, section);
+      if (botToken) writeSharedSecret(channel, "botToken", botToken);
+      if (appToken) writeSharedSecret(channel, "appToken", appToken);
+    }
+  } catch {
+    /* shared state is an enhancement; never block the CLI on it */
+  }
+}
+
+function mergeSharedRemote(legacy: UserSettings): UserSettings {
+  try {
+    const shared = readSharedRemote();
+    const telegram = shared.telegram ?? {};
+    const slack = shared.slack ?? {};
+    if (Object.keys(telegram).length === 0 && Object.keys(slack).length === 0) return legacy;
+    return {
+      ...legacy,
+      telegram: { ...legacy.telegram, ...(telegram as UserSettings["telegram"]) },
+      slack: { ...legacy.slack, ...(slack as UserSettings["slack"]) },
+    };
+  } catch {
+    return legacy;
+  }
+}
+
 export function loadUserSettings(): UserSettings {
-  return readUserSettingsFile();
+  migrateCliStateToShared();
+  return mergeSharedRemote(readUserSettingsFile());
 }
 
 export function saveUserSettings(partial: Partial<UserSettings>): void {
@@ -315,6 +443,25 @@ export function saveUserSettings(partial: Partial<UserSettings>): void {
           },
         }
       : {}),
+    ...(partial.slack !== undefined
+      ? {
+          slack: {
+            ...current.slack,
+            ...partial.slack,
+            audioInput: {
+              ...current.slack?.audioInput,
+              ...partial.slack?.audioInput,
+            },
+            sessionsByUserId: {
+              ...current.slack?.sessionsByUserId,
+              ...partial.slack?.sessionsByUserId,
+            },
+            // A map supplied by the caller replaces the old one: unpair sends
+            // {}, and spreading that into the old map left every entry behind.
+            dmByUserId: partial.slack?.dmByUserId !== undefined ? partial.slack.dmByUserId : current.slack?.dmByUserId,
+          },
+        }
+      : {}),
     ...(partial.mcp !== undefined
       ? {
           mcp: {
@@ -342,7 +489,65 @@ export function saveUserSettings(partial: Partial<UserSettings>): void {
       : {}),
   };
 
+  syncRemoteToShared(partial, next);
+  syncPreferencesToShared(partial, next);
   writeJson(USER_SETTINGS_PATH, next);
+}
+
+/** Provider and default model are shared so Desktop and the CLI open the same one. */
+function syncPreferencesToShared(partial: Partial<UserSettings>, next: UserSettings): void {
+  if (partial.provider === undefined && partial.defaultModel === undefined && partial.providers === undefined) return;
+  const provider = partial.provider ?? next.provider;
+  const providerId = provider as ProviderId | undefined;
+  const model =
+    partial.defaultModel ??
+    (providerId ? partial.providers?.[providerId]?.model : undefined) ??
+    (providerId ? next.providers?.[providerId]?.model : undefined);
+  try {
+    updateSharedPreferences({
+      ...(provider ? { provider } : {}),
+      ...(model ? { model: normalizeModelId(model) } : {}),
+    });
+  } catch {
+    /* shared state must never block a local save */
+  }
+}
+
+/**
+ * Route a Telegram/Slack settings change into the shared store, splitting the
+ * tokens into secrets.json (the shared file never holds them in remote.json).
+ * Desktop reads the same files, so a pairing or toggle in the CLI is visible
+ * there without a restart.
+ */
+function syncRemoteToShared(partial: Partial<UserSettings>, next: UserSettings): void {
+  for (const channel of ["telegram", "slack"] as const) {
+    const explicit = partial[channel] as Record<string, unknown> | undefined;
+    if (explicit === undefined) continue;
+    try {
+      const section = { ...((next[channel] as Record<string, unknown> | undefined) ?? {}) };
+      for (const key of ["botToken", "appToken"] as const) {
+        const value = explicit[key];
+        if (typeof value === "string" && value.trim()) writeSharedSecret(channel, key, value);
+        else if (value !== undefined) clearSharedSecret(channel, key);
+        delete section[key];
+      }
+      if (channel === "telegram") {
+        const approved = section.approvedUserIds;
+        if (Array.isArray(approved) && approved[0] !== undefined) section.primaryChatId = String(approved[0]);
+      } else {
+        const map = section.dmByUserId as Record<string, string> | undefined;
+        const first = map ? Object.values(map)[0] : undefined;
+        if (first) section.primaryChatId = first;
+      }
+      // An explicit undefined closes a pairing code in the shared file.
+      for (const [key, value] of Object.entries(explicit)) {
+        if (value === undefined) section[key] = undefined;
+      }
+      updateSharedRemote(channel, section);
+    } catch {
+      /* shared state must never block a local save */
+    }
+  }
 }
 
 export function loadProjectSettings(): ProjectSettings {
@@ -379,23 +584,43 @@ export function saveProviderApiKey(providerId: ProviderId, apiKey: string): void
   saveUserSettings({
     providers: { ...current.providers, [providerId]: { ...current.providers?.[providerId], apiKey } },
   });
+  // Shared state v1: the same keyring entry Desktop reads, plus the 0600 file.
+  try {
+    writeSharedProviderKey(providerId, apiKey);
+  } catch {
+    /* never block a local save */
+  }
 }
 
 export function getProviderId(): ProviderId {
-  const configured = process.env.CORTEX_PROVIDER || loadProjectSettings().provider || loadUserSettings().provider || "";
+  const shared = (() => {
+    try {
+      return readSharedPreferences().provider;
+    } catch {
+      return undefined;
+    }
+  })();
+  const configured =
+    process.env.CORTEX_PROVIDER || loadProjectSettings().provider || shared || loadUserSettings().provider || "";
   if (configured) return resolveProviderId(configured) ?? DEFAULT_PROVIDER_ID;
   // Installs from before the multi-provider default ran xAI implicitly; keep
   // them on xAI as long as an xAI key is still around.
-  return readProviderApiKey("xai") ? "xai" : DEFAULT_PROVIDER_ID;
+  return DEFAULT_PROVIDER_ID;
 }
 
 function readProviderApiKey(providerId: ProviderId): string | undefined {
   const fromEnv = process.env[PROVIDER_REGISTRY[providerId].apiKeyEnv];
   if (fromEnv) return fromEnv;
+  // Shared state v1: a key saved in Desktop (keyring) or in the 0600 file.
+  try {
+    const shared = readSharedProviderKey(providerId);
+    if (shared) return shared;
+  } catch {
+    /* fall through to the legacy field */
+  }
   const user = loadUserSettings();
   const stored = user.providers?.[providerId]?.apiKey;
   if (stored) return stored;
-  if (providerId === "xai") return user.apiKey;
   return undefined;
 }
 
@@ -449,10 +674,9 @@ export function getBaseURL(): string {
  * Whether `model` can be sent to `provider`. A model the catalog (or a built-in
  * list) assigns to another provider does not fit: that is how a model saved
  * under one provider ("grok-4.3" from xAI) stopped leaking into another.
- * Models nobody claims are allowed, since custom endpoints serve anything.
+ * Models nobody claims are allowed: a server-published provider can serve any id.
  */
 export function modelFitsProvider(model: string, provider: ProviderId): boolean {
-  if (provider === "custom") return true;
   const owner = providerForModel(model);
   return !owner || owner === provider;
 }
@@ -470,8 +694,16 @@ export function getCurrentModel(mode?: AgentMode): string {
 
   const provider = getProviderId();
   const user = loadUserSettings();
+  const sharedModel = (() => {
+    try {
+      return readSharedPreferences().model;
+    } catch {
+      return undefined;
+    }
+  })();
   const candidates = [
     loadProjectSettings().model,
+    sharedModel,
     mode ? user.modeModels?.[mode] : undefined,
     user.providers?.[provider]?.model,
     user.defaultModel,
@@ -781,6 +1013,12 @@ export function loadResumeLatest(): boolean {
 export function getTelegramBotToken(): string | undefined {
   const env = process.env.TELEGRAM_BOT_TOKEN?.trim();
   if (env) return env;
+  try {
+    const shared = readSharedSecret("telegram", "botToken");
+    if (shared) return shared;
+  } catch {
+    /* fall through to the legacy field */
+  }
   return loadUserSettings().telegram?.botToken?.trim();
 }
 
@@ -848,10 +1086,177 @@ export function resolveTelegramAudioInputSettings(t: TelegramSettings | undefine
   };
 }
 
+/** Slack bot token (`xoxb-…`): posts, edits, reacts, uploads. */
+export function getSlackBotToken(): string | undefined {
+  const env = process.env.SLACK_BOT_TOKEN?.trim();
+  if (env) return env;
+  try {
+    const shared = readSharedSecret("slack", "botToken");
+    if (shared) return shared;
+  } catch {
+    /* fall through */
+  }
+  return loadUserSettings().slack?.botToken?.trim();
+}
+
+/** Slack app token (`xapp-…`): opens the Socket Mode connection only. */
+export function getSlackAppToken(): string | undefined {
+  const env = process.env.SLACK_APP_TOKEN?.trim();
+  if (env) return env;
+  try {
+    const shared = readSharedSecret("slack", "appToken");
+    if (shared) return shared;
+  } catch {
+    /* fall through */
+  }
+  return loadUserSettings().slack?.appToken?.trim();
+}
+
+/** Both tokens are needed before the channel can start. */
+export function slackConfigured(): boolean {
+  return Boolean(getSlackBotToken() && getSlackAppToken());
+}
+
+/** Notification settings, identical in shape and defaults to Telegram's. */
+export function resolveSlackNotifySettings(s: SlackSettings | undefined): ResolvedTelegramNotifications {
+  const n = s?.notifications;
+  return {
+    enabled: n?.enabled === true,
+    runStarted: n?.runStarted !== false,
+    runFinished: n?.runFinished !== false,
+    includeAnswer: n?.includeAnswer !== false,
+    runFailed: n?.runFailed !== false,
+    quietHours: {
+      enabled: n?.quietHours?.enabled === true,
+      from: n?.quietHours?.from || "22:00",
+      to: n?.quietHours?.to || "07:00",
+    },
+  };
+}
+
+export function slackPromptsAllowed(s: SlackSettings | undefined): boolean {
+  return s?.allowPrompts !== false;
+}
+
+export function resolveSlackStreamSettings(s: SlackSettings | undefined): {
+  streaming: SlackStreamingMode;
+} {
+  return { streaming: s?.streaming === "off" ? "off" : "partial" };
+}
+
+export function resolveSlackAudioInputSettings(s: SlackSettings | undefined): {
+  enabled: boolean;
+  language: string;
+} {
+  return {
+    enabled: s?.audioInput?.enabled !== false,
+    language: s?.audioInput?.language?.trim() || "",
+  };
+}
+
+function mcpConfigFromEntry(
+  id: string,
+  entry: Record<string, unknown>,
+  meta: { label?: string; enabled?: boolean } | undefined,
+): McpServerConfig {
+  const transport = entry.type === "sse" ? "sse" : typeof entry.url === "string" ? "http" : "stdio";
+  // Desktop writes a standard `disabled: true`; the cortex metadata block is
+  // only a label/UI hint and may be dropped by either writer.
+  const enabled = entry.enabled !== false && entry.disabled !== true && meta?.enabled !== false;
+  return {
+    id,
+    label: meta?.label ?? id,
+    enabled,
+    transport,
+    ...(typeof entry.url === "string" ? { url: entry.url } : {}),
+    ...(entry.headers && typeof entry.headers === "object" ? { headers: entry.headers as Record<string, string> } : {}),
+    ...(typeof entry.command === "string" ? { command: entry.command } : {}),
+    ...(Array.isArray(entry.args) ? { args: entry.args as string[] } : {}),
+    ...(entry.env && typeof entry.env === "object" ? { env: entry.env as Record<string, string> } : {}),
+    ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
+  };
+}
+
+function mcpEntryFromConfig(config: McpServerConfig): Record<string, unknown> {
+  const disabled = config.enabled ? {} : { disabled: true };
+  if (config.transport === "stdio") {
+    return {
+      command: config.command,
+      ...(config.args?.length ? { args: config.args } : {}),
+      ...(config.env && Object.keys(config.env).length ? { env: config.env } : {}),
+      ...(config.cwd ? { cwd: config.cwd } : {}),
+      ...disabled,
+    };
+  }
+  return {
+    url: config.url,
+    type: config.transport,
+    ...(config.headers && Object.keys(config.headers).length ? { headers: config.headers } : {}),
+    ...disabled,
+  };
+}
+
+function readMcpFile(file: string): Record<string, Record<string, unknown>> {
+  try {
+    if (!fs.existsSync(file)) return {};
+    const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as { mcpServers?: unknown };
+    const servers = parsed?.mcpServers;
+    return servers && typeof servers === "object" ? (servers as Record<string, Record<string, unknown>>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** User-level shared MCP plus the project's own files, project winning. */
+function loadProjectMcpServers(): McpServerConfig[] {
+  const cwd = process.cwd();
+  const servers = new Map<string, McpServerConfig>();
+  for (const file of [
+    path.join(cwd, ".cortex", "mcp.json"),
+    path.join(cwd, ".mcp.json"),
+    path.join(cwd, ".cursor", "mcp.json"),
+  ]) {
+    for (const [id, entry] of Object.entries(readMcpFile(file))) {
+      if (!entry || typeof entry !== "object") continue;
+      servers.set(id, mcpConfigFromEntry(id, entry, undefined));
+    }
+  }
+  return [...servers.values()];
+}
+
+/**
+ * The canonical store is ~/.cortex/mcp.json (shared with Desktop). The legacy
+ * `user-settings.json` array and project files are merged on read so a setup
+ * made in either client is visible here without reconfiguration.
+ */
 export function loadMcpServers(): McpServerConfig[] {
-  return loadUserSettings().mcp?.servers ?? [];
+  const legacy = loadUserSettings().mcp?.servers ?? [];
+  let shared = readSharedMcp();
+  if (Object.keys(shared.mcpServers ?? {}).length === 0 && legacy.length > 0) {
+    // First v1 run: seed the shared file from the CLI-only array.
+    saveMcpServers(legacy);
+    shared = readSharedMcp();
+  }
+
+  const byId = new Map<string, McpServerConfig>();
+  for (const server of legacy) byId.set(server.id, server);
+  for (const [id, entry] of Object.entries(shared.mcpServers ?? {})) {
+    if (!entry || typeof entry !== "object") continue;
+    byId.set(id, mcpConfigFromEntry(id, entry, shared.cortex?.servers?.[id]));
+  }
+  for (const server of loadProjectMcpServers()) byId.set(server.id, server);
+  return [...byId.values()];
 }
 
 export function saveMcpServers(servers: McpServerConfig[]): void {
+  const mcpServers: Record<string, Record<string, unknown>> = {};
+  const meta: Record<string, { label?: string; enabled?: boolean }> = {};
+  for (const server of servers) {
+    mcpServers[server.id] = mcpEntryFromConfig(server);
+    meta[server.id] = { label: server.label, enabled: server.enabled };
+  }
+  writeSharedMcp({ version: 1, mcpServers, cortex: { servers: meta } });
+  // Keep the legacy array in step for one release so an older CLI still sees
+  // the servers it wrote itself.
   saveUserSettings({ mcp: { servers } });
 }

@@ -21,13 +21,20 @@ import { getDynamicProvider, onDynamicProvidersChange, parseDynamicModelId } fro
 import { getKeyProviders, type KeyProviderRow, keyProvidersFor } from "../providers/key-providers";
 import { PROVIDER_REGISTRY, type ProviderId } from "../providers/registry";
 import { loadActiveSkillNames, toggleSkill } from "../skills/state";
+import { createSlackBridge, type SlackBridgeHandle, type SlackBridgeStatus } from "../slack/bridge";
+import { isSlackAppToken, isSlackBotToken } from "../slack/config";
+import {
+  createPairingCode as createSlackPairingCode,
+  currentPairingCode as currentSlackPairingCode,
+  unpairAll as unpairAllSlack,
+} from "../slack/pairing";
 import { listSessionUsage, type RecentProject } from "../storage/index";
 import { createTelegramBridge, type TelegramBridgeHandle, type TelegramBridgeStatus } from "../telegram/bridge";
 import { formatRunMessage, type RunEvent, shouldNotify } from "../telegram/notify";
 import { createPairingCode, currentPairingCode, unpairAll } from "../telegram/pairing";
 import { createTurnCoordinator } from "../telegram/turn-coordinator";
 import type { ScheduleDaemonStatus, StoredSchedule } from "../tools/schedule";
-import { type TodoItem, todosFromToolArgs } from "../tools/todos";
+import { hasUnfinishedTodos, loadTodos, remainingTodos, type TodoItem, todosFromToolArgs } from "../tools/todos";
 import type {
   AgentMode,
   ChatEntry,
@@ -61,6 +68,8 @@ import {
   getCurrentModel,
   getModelApiKey,
   getProviderId,
+  getSlackAppToken,
+  getSlackBotToken,
   getTelegramBotToken,
   isReservedSubagentName,
   loadColorTheme,
@@ -70,6 +79,7 @@ import {
   loadValidSubAgents,
   type McpRemoteTransport,
   type McpServerConfig,
+  resolveSlackNotifySettings,
   resolveTelegramNotifySettings,
   type SandboxMode,
   type SandboxSettings,
@@ -81,7 +91,9 @@ import {
   saveProviderApiKey,
   saveRecapsEnabled,
   saveUserSettings,
+  slackConfigured,
 } from "../utils/settings";
+import { acquireRemoteLock } from "../utils/shared-state";
 import { buildSkillInjectionPrompt, discoverSkills, resolveSkill } from "../utils/skills";
 import { formatSubagentName } from "../utils/subagent-display";
 import { checkForUpdate, runSelfUpdate, type UpdateNotice } from "../utils/update-check";
@@ -126,11 +138,12 @@ import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } fr
 import { appendTag, buildTaggedPrompt, isTagsOnly, mcpTag, parsePromptTags, skillTag, tagPrefix } from "./prompt-tags";
 import { formatTurnStats, reduceRows, summarizeCounts, type TranscriptRowModel, type Verbosity } from "./rows";
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
-import { buildSessionInfo } from "./session-info";
+import { buildSessionInfo, extractMcpServerNames } from "./session-info";
 import { SessionInfoPanel } from "./session-info-panel";
 import { SkillsModal } from "./skills-modal";
 import { openSkillsPicker, toggleSkillsPickerRow } from "./skills-picker";
 import { buildSkillPreview, buildSkillRows, formatSkillDetail } from "./skills-rows";
+import { buildSlackPanelRows, describeSlackStatus, slackPanelPatch } from "./slack-panel";
 import {
   composeSlashMenuItems,
   fitText,
@@ -287,6 +300,7 @@ Follow the repository's commit and pull request workflows. Inspect the current c
 
 const BUILTIN_TYPED_SLASH_COMMANDS = new Set([
   "/telegram",
+  "/slack",
   "/login",
   "/signin",
   "/logout",
@@ -477,6 +491,7 @@ ${prompt}`;
 
 const CONNECT_CHANNELS: { id: string; label: string; description: string }[] = [
   { id: "telegram", label: "Telegram", description: "Chat with Cortex from Telegram" },
+  { id: "slack", label: "Slack", description: "Chat with Cortex from a Slack DM" },
 ];
 
 const MCP_REMOTE_FIELDS: McpEditorField[] = ["transport", "label", "url", "headers", "env"];
@@ -527,12 +542,13 @@ interface AppProps {
 }
 
 interface ActiveTurnState {
-  kind: "local" | "telegram";
+  kind: "local" | "telegram" | "slack";
   agent: Agent;
   modeColor?: string;
   remoteKey?: string;
   sourceLabel?: string;
-  userId?: number;
+  /** Telegram ids are numbers; Slack ids are strings. */
+  userId?: number | string;
   latestAssistantText: string;
   flushedAssistantChars: number;
 }
@@ -634,7 +650,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const btwAbortRef = useRef<AbortController | null>(null);
   const btwStateRef = useRef<BtwState | null>(null);
   const [askQuestions, setAskQuestions] = useState<PlanQuestion[] | null>(null);
-  const [todos, setTodos] = useState<TodoItem[]>([]);
+  // Load the project's unfinished tasks on startup: an interrupted run must
+  // show its remaining work, while a completed list is history and stays out
+  // of the panel.
+  const [todos, setTodos] = useState<TodoItem[]>(() => remainingTodos(loadTodos(agent.getCwd())));
   const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null);
   const askResolveRef = useRef<((answer: string) => void) | null>(null);
 
@@ -708,9 +727,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const activeTurnRef = useRef<ActiveTurnState | null>(null);
   const coordinatorRef = useRef(createTurnCoordinator());
   const bridgeRef = useRef<TelegramBridgeHandle | null>(null);
-  const telegramAgentsRef = useRef<Map<number, Agent>>(new Map());
-  const telegramEntryCountsRef = useRef<Map<number, number>>(new Map());
-  const telegramSubagentUnsubsRef = useRef<Map<number, () => void>>(new Map());
+  const telegramAgentsRef = useRef<Map<string, Agent>>(new Map());
+  const telegramEntryCountsRef = useRef<Map<string, number>>(new Map());
+  const telegramSubagentUnsubsRef = useRef<Map<string, () => void>>(new Map());
+  const slackBridgeRef = useRef<SlackBridgeHandle | null>(null);
+  const slackAgentsRef = useRef<Map<string, Agent>>(new Map());
+  const slackEntryCountsRef = useRef<Map<string, number>>(new Map());
+  const slackSubagentUnsubsRef = useRef<Map<string, () => void>>(new Map());
   const [showConnectModal, setShowConnectModal] = useState(false);
   const [showTelegramTokenModal, setShowTelegramTokenModal] = useState(false);
   const [showTelegramPanel, setShowTelegramPanel] = useState(false);
@@ -720,11 +743,22 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [telegramConfirmKey, setTelegramConfirmKey] = useState<string | null>(null);
   const [, setTelegramPanelTick] = useState(0);
   const [telegramTokenError, setTelegramTokenError] = useState<string | null>(null);
+  const [showSlackTokenModal, setShowSlackTokenModal] = useState<"bot" | "app" | null>(null);
+  const [showSlackPanel, setShowSlackPanel] = useState(false);
+  const [slackPanelIndex, setSlackPanelIndex] = useState(0);
+  const [slackStatus, setSlackStatus] = useState<SlackBridgeStatus | null>(null);
+  const [slackPanelNote, setSlackPanelNote] = useState<string | null>(null);
+  const [slackConfirmKey, setSlackConfirmKey] = useState<string | null>(null);
+  const [, setSlackPanelTick] = useState(0);
+  const [slackTokenError, setSlackTokenError] = useState<string | null>(null);
   const [connectModalIndex, setConnectModalIndex] = useState(0);
   const telegramTokenInputRef = useRef<TextareaRenderable>(null);
+  const slackTokenInputRef = useRef<TextareaRenderable>(null);
   const showConnectModalRef = useRef(false);
   const showTelegramTokenModalRef = useRef(false);
   const showTelegramPanelRef = useRef(false);
+  const showSlackTokenModalRef = useRef<"bot" | "app" | null>(null);
+  const showSlackPanelRef = useRef(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [showMcpEditor, setShowMcpEditor] = useState(false);
   const [mcpSearchQuery, setMcpSearchQuery] = useState("");
@@ -1493,6 +1527,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       };
       isProcessingRef.current = true;
       setIsProcessing(true);
+      // A finished list from the previous prompt should not come back as the
+      // current prompt's context; unfinished items stay so the run can resume.
+      setTodos((prev) => remainingTodos(prev));
       setLiveTurnSourceLabel(turn.sourceLabel ?? null);
       startTimeRef.current = Date.now();
     },
@@ -1508,7 +1545,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     if (!cleaned) {
       contentAccRef.current = "";
       setStreamContent("");
-      if (activeTurn.kind === "telegram") {
+      if (activeTurn.kind !== "local") {
         activeTurn.flushedAssistantChars = activeTurn.latestAssistantText.length;
       }
       return;
@@ -1523,7 +1560,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       }),
     ]);
 
-    if (activeTurn.kind === "telegram") {
+    if (activeTurn.kind !== "local") {
       activeTurn.flushedAssistantChars = activeTurn.latestAssistantText.length;
     }
 
@@ -1545,7 +1582,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const applyTelegramAssistantPreview = useCallback(
     (fullContent: string) => {
       const activeTurn = activeTurnRef.current;
-      if (!activeTurn || activeTurn.kind !== "telegram") return;
+      if (!activeTurn || (activeTurn.kind !== "telegram" && activeTurn.kind !== "slack")) return;
 
       activeTurn.latestAssistantText = fullContent;
       contentAccRef.current = getUnflushedTelegramAssistantContent(fullContent, activeTurn.flushedAssistantChars);
@@ -1591,15 +1628,23 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     [scrollToBottom],
   );
 
-  const syncTelegramTurnEntries = useCallback((activeTurn: ActiveTurnState) => {
-    if (activeTurn.kind !== "telegram" || activeTurn.userId === undefined || !activeTurn.remoteKey) return;
+  const syncRemoteTurnEntries = useCallback((activeTurn: ActiveTurnState) => {
+    if (activeTurn.kind === "local" || activeTurn.userId === undefined || !activeTurn.remoteKey) return;
 
+    const channel = activeTurn.kind === "slack" ? "Slack" : "Telegram";
+    const counts = activeTurn.kind === "slack" ? slackEntryCountsRef.current : telegramEntryCountsRef.current;
+    const key = `${activeTurn.kind}:${String(activeTurn.userId)}`;
     const currentEntries = activeTurn.agent.getChatEntries();
-    const syncedCount = telegramEntryCountsRef.current.get(activeTurn.userId) ?? 0;
+    const syncedCount = counts.get(key) ?? 0;
     if (currentEntries.length <= syncedCount) return;
 
-    const delta = decorateTelegramEntries(currentEntries.slice(syncedCount), activeTurn.userId, activeTurn.remoteKey);
-    telegramEntryCountsRef.current.set(activeTurn.userId, currentEntries.length);
+    const delta = decorateTelegramEntries(
+      currentEntries.slice(syncedCount),
+      activeTurn.userId,
+      activeTurn.remoteKey,
+      channel,
+    );
+    counts.set(key, currentEntries.length);
     setMessages((prev) => replaceTurnEntries(prev, activeTurn.remoteKey!, delta));
   }, []);
 
@@ -1641,8 +1686,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           setSessionTitle(activeTurn.agent.getSessionTitle());
           setSessionId(activeTurn.agent.getSessionId());
           setSessionRecap(activeTurn.agent.getSessionRecap());
-        } else if (activeTurn.kind === "telegram") {
-          syncTelegramTurnEntries(activeTurn);
+        } else if (activeTurn.kind === "telegram" || activeTurn.kind === "slack") {
+          syncRemoteTurnEntries(activeTurn);
         }
       }
 
@@ -1651,15 +1696,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       finishTurnProcessing();
       setTimeout(scrollToBottom, 50);
     },
-    [clearLiveTurnUi, finishTurnProcessing, scrollToBottom, syncTelegramTurnEntries],
+    [clearLiveTurnUi, finishTurnProcessing, scrollToBottom, syncRemoteTurnEntries],
   );
 
   const wireTelegramAgentUi = useCallback((userId: number, telegramAgent: Agent) => {
-    if (!telegramEntryCountsRef.current.has(userId)) {
-      telegramEntryCountsRef.current.set(userId, telegramAgent.getChatEntries().length);
+    const key = `telegram:${String(userId)}`;
+    if (!telegramEntryCountsRef.current.has(key)) {
+      telegramEntryCountsRef.current.set(key, telegramAgent.getChatEntries().length);
     }
 
-    if (telegramSubagentUnsubsRef.current.has(userId)) {
+    if (telegramSubagentUnsubsRef.current.has(key)) {
       return;
     }
 
@@ -1667,13 +1713,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       if (activeTurnRef.current?.agent !== telegramAgent) return;
       setActiveSubagent(status);
     });
-    telegramSubagentUnsubsRef.current.set(userId, unsubscribe);
+    telegramSubagentUnsubsRef.current.set(key, unsubscribe);
   }, []);
 
   const getTelegramAgent = useCallback(
     (userId: number) => {
       const map = telegramAgentsRef.current;
-      const existing = map.get(userId);
+      const key = String(userId);
+      const existing = map.get(key);
       if (existing) {
         wireTelegramAgentUi(userId, existing);
         return existing;
@@ -1703,7 +1750,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         });
       }
       wireTelegramAgentUi(userId, a);
-      map.set(userId, a);
+      map.set(key, a);
       return a;
     },
     [sandboxMode, sandboxSettings, startupConfig, wireTelegramAgentUi],
@@ -1786,6 +1833,172 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     [appendLiveToolResult, beginLiveTurn, getTelegramAgent],
   );
 
+  const wireSlackAgentUi = useCallback((userId: string, slackAgent: Agent) => {
+    const key = `slack:${userId}`;
+    if (!slackEntryCountsRef.current.has(key)) {
+      slackEntryCountsRef.current.set(key, slackAgent.getChatEntries().length);
+    }
+
+    if (slackSubagentUnsubsRef.current.has(key)) return;
+
+    const unsubscribe = slackAgent.onSubagentStatus((status) => {
+      if (activeTurnRef.current?.agent !== slackAgent) return;
+      setActiveSubagent(status);
+    });
+    slackSubagentUnsubsRef.current.set(key, unsubscribe);
+  }, []);
+
+  const getSlackAgent = useCallback(
+    (userId: string) => {
+      const map = slackAgentsRef.current;
+      const existing = map.get(userId);
+      if (existing) {
+        wireSlackAgentUi(userId, existing);
+        return existing;
+      }
+
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        throw new Error("API key required. Add one with /provider or set your provider's API key env var.");
+      }
+
+      const u = loadUserSettings();
+      const sid = u.slack?.sessionsByUserId?.[userId];
+      const a = new Agent(apiKey, startupConfig.baseURL, startupConfig.model, startupConfig.maxToolRounds, {
+        session: sid,
+        sandboxMode,
+        sandboxSettings,
+      });
+      if (!sid && a.getSessionId()) {
+        saveUserSettings({
+          slack: {
+            ...u.slack,
+            sessionsByUserId: {
+              ...u.slack?.sessionsByUserId,
+              [userId]: a.getSessionId()!,
+            },
+          },
+        });
+      }
+      wireSlackAgentUi(userId, a);
+      map.set(userId, a);
+      return a;
+    },
+    [sandboxMode, sandboxSettings, startupConfig, wireSlackAgentUi],
+  );
+
+  const appendSlackUserMessage = useCallback(
+    (event: { turnKey: string; userId: string; content: string }) => {
+      const slackAgent = getSlackAgent(event.userId);
+      beginLiveTurn({
+        kind: "slack",
+        agent: slackAgent,
+        remoteKey: event.turnKey,
+        userId: event.userId,
+        sourceLabel: getTelegramSourceLabel("assistant", event.userId, "Slack"),
+      });
+      setMessages((prev) => [
+        ...prev,
+        buildUserEntry(event.content, {
+          remoteKey: event.turnKey,
+          sourceLabel: getTelegramSourceLabel("user", event.userId, "Slack"),
+        }),
+      ]);
+      setTimeout(scrollToBottom, 10);
+    },
+    [beginLiveTurn, getSlackAgent, scrollToBottom],
+  );
+
+  const upsertSlackAssistantMessage = useCallback(
+    (event: { turnKey: string; userId: string; content: string; done: boolean }) => {
+      if (activeTurnRef.current?.remoteKey !== event.turnKey) {
+        const slackAgent = getSlackAgent(event.userId);
+        beginLiveTurn({
+          kind: "slack",
+          agent: slackAgent,
+          remoteKey: event.turnKey,
+          userId: event.userId,
+          sourceLabel: getTelegramSourceLabel("assistant", event.userId, "Slack"),
+        });
+      }
+
+      applyTelegramAssistantPreview(event.content);
+      if (event.done) finalizeActiveTurn();
+    },
+    [applyTelegramAssistantPreview, beginLiveTurn, finalizeActiveTurn, getSlackAgent],
+  );
+
+  const showSlackToolCalls = useCallback(
+    (event: { turnKey: string; userId: string; toolCalls: ToolCall[] }) => {
+      if (activeTurnRef.current?.remoteKey !== event.turnKey) {
+        const slackAgent = getSlackAgent(event.userId);
+        beginLiveTurn({
+          kind: "slack",
+          agent: slackAgent,
+          remoteKey: event.turnKey,
+          userId: event.userId,
+          sourceLabel: getTelegramSourceLabel("assistant", event.userId, "Slack"),
+        });
+      }
+      showLiveToolCalls(event.toolCalls);
+    },
+    [beginLiveTurn, getSlackAgent, showLiveToolCalls],
+  );
+
+  const appendSlackToolResult = useCallback(
+    (event: { turnKey: string; userId: string; toolCall: ToolCall; toolResult: ToolResult }) => {
+      if (activeTurnRef.current?.remoteKey !== event.turnKey) {
+        const slackAgent = getSlackAgent(event.userId);
+        beginLiveTurn({
+          kind: "slack",
+          agent: slackAgent,
+          remoteKey: event.turnKey,
+          userId: event.userId,
+          sourceLabel: getTelegramSourceLabel("assistant", event.userId, "Slack"),
+        });
+      }
+      appendLiveToolResult(event.toolCall, event.toolResult);
+    },
+    [appendLiveToolResult, beginLiveTurn, getSlackAgent],
+  );
+
+  const startSlackBridge = useCallback(() => {
+    const botToken = getSlackBotToken();
+    const appToken = getSlackAppToken();
+    if (!botToken || !appToken || !getApiKey()) return;
+    if (slackBridgeRef.current) return;
+
+    const bridge = createSlackBridge({
+      botToken,
+      appToken,
+      getApprovedUserIds: () => loadUserSettings().slack?.approvedUserIds ?? [],
+      getDmChannel: (userId) => loadUserSettings().slack?.dmByUserId?.[userId],
+      coordinator: coordinatorRef.current,
+      getSlackAgent,
+      onUserMessage: appendSlackUserMessage,
+      onAssistantMessage: upsertSlackAssistantMessage,
+      onToolCalls: showSlackToolCalls,
+      onToolResult: appendSlackToolResult,
+      onError: (msg) => {
+        setMessages((p) => [...p, { type: "assistant", content: `Slack: ${msg}`, timestamp: new Date() }]);
+      },
+      onStatus: (status) => setSlackStatus(status),
+      onPaired: (userId) => {
+        setSlackPanelTick((n) => n + 1);
+        setMessages((p) => [
+          ...p,
+          {
+            type: "assistant",
+            content: `Slack: user ${userId} paired. Messages sent there now run here.`,
+            timestamp: new Date(),
+          },
+        ]);
+      },
+    });
+    slackBridgeRef.current = bridge;
+    bridge.start();
+  }, [appendSlackToolResult, appendSlackUserMessage, getSlackAgent, showSlackToolCalls, upsertSlackAssistantMessage]);
+
   const startTelegramBridge = useCallback(() => {
     const token = getTelegramBotToken();
     if (!token || !getApiKey()) return;
@@ -1833,9 +2046,18 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     startTelegramBridge();
   }, [hasApiKey, startTelegramBridge]);
 
+  /** Start the Slack socket when both tokens are saved. */
+  useEffect(() => {
+    if (!hasApiKey) return;
+    if (!slackConfigured()) return;
+    startSlackBridge();
+  }, [hasApiKey, startSlackBridge]);
+
   const handleExit = useCallback(() => {
     void bridgeRef.current?.stop();
     bridgeRef.current = null;
+    void slackBridgeRef.current?.stop();
+    slackBridgeRef.current = null;
     onExit?.();
   }, [onExit]);
 
@@ -1897,7 +2119,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const selectModel = useCallback(
     (modelId: string, provider: ProviderId) => {
       const key = getModelApiKey(provider, modelId);
-      if (!key && provider !== "custom") {
+      if (!key) {
         pendingModelRef.current = { provider, modelId };
         openApiKeyModal(provider, parseDynamicModelId(modelId)?.[0]);
         return;
@@ -1965,18 +2187,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       return;
     }
     const apiKeyProvider = row.provider;
-    const def = PROVIDER_REGISTRY[apiKeyProvider];
-    // Only guard the prefixes that are stable for the vendor. Everything else
-    // is accepted here and validated by the API call itself.
-    if (apiKey.startsWith("xai-") && apiKeyProvider !== "xai") {
-      setApiKeyError(`That is an xAI key. Switch back to xAI, or paste a ${def.label} key.`);
-      return;
-    }
-    if (apiKeyProvider === "xai" && !apiKey.startsWith("xai-")) {
-      setApiKeyError('xAI keys start with "xai-". Pick another provider, or paste a valid xAI key.');
-      return;
-    }
-
     saveProviderApiKey(apiKeyProvider, apiKey);
     if (apiKeyProvider !== getProviderId()) saveUserSettings({ provider: apiKeyProvider });
     agent.setProvider(apiKeyProvider, apiKey);
@@ -2094,6 +2304,12 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     showTelegramPanelRef.current = showTelegramPanel;
   }, [showTelegramPanel]);
   useEffect(() => {
+    showSlackTokenModalRef.current = showSlackTokenModal;
+  }, [showSlackTokenModal]);
+  useEffect(() => {
+    showSlackPanelRef.current = showSlackPanel;
+  }, [showSlackPanel]);
+  useEffect(() => {
     showMcpModalRef.current = showMcpModal;
   }, [showMcpModal]);
   useEffect(() => {
@@ -2112,6 +2328,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     return () => {
       void bridgeRef.current?.stop();
       bridgeRef.current = null;
+      void slackBridgeRef.current?.stop();
+      slackBridgeRef.current = null;
     };
   }, []);
 
@@ -2148,6 +2366,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       if (key === "show-code") {
         createPairingCode({ validForMs: telegram?.pairingValidForMs, reusable: telegram?.pairingReusable });
         setTelegramPanelTick((n) => n + 1);
+        return;
+      }
+      if (key === "take-over") {
+        await bridgeRef.current?.stop();
+        bridgeRef.current = null;
+        acquireRemoteLock("telegram", "cli", { force: true });
+        startTelegramBridge();
+        setTelegramPanelNote("Took over Telegram. The other client stands down within 15 seconds.");
         return;
       }
       if (key === "test") {
@@ -2189,7 +2415,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         setTelegramPanelTick((n) => n + 1);
       }
     },
-    [telegramConfirmKey],
+    [telegramConfirmKey, startTelegramBridge],
   );
 
   const submitTelegramToken = useCallback(() => {
@@ -2229,6 +2455,156 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     startTelegramBridge();
     openTelegramPanel();
   }, [openApiKeyModal, startTelegramBridge, openTelegramPanel]);
+
+  /** The Slack panel (/slack), like Desktop's Slack page. Unpaired: a code is ready at once. */
+  const openSlackPanel = useCallback(() => {
+    const slack = loadUserSettings().slack;
+    if ((slack?.approvedUserIds?.length ?? 0) === 0 && !currentSlackPairingCode()) {
+      createSlackPairingCode({ validForMs: slack?.pairingValidForMs, reusable: slack?.pairingReusable });
+    }
+    setSlackPanelIndex(0);
+    setSlackConfirmKey(null);
+    setSlackPanelNote(null);
+    setSlackStatus(slackBridgeRef.current?.getStatus() ?? null);
+    setShowSlackPanel(true);
+  }, []);
+
+  const activateSlackPanelRow = useCallback(
+    async (key: string) => {
+      const slack = loadUserSettings().slack;
+      const patch = slackPanelPatch(key, slack);
+      setSlackPanelNote(null);
+      if (patch) {
+        saveUserSettings({ slack: { ...slack, ...patch } });
+        setSlackConfirmKey(null);
+        setSlackPanelTick((n) => n + 1);
+        return;
+      }
+      if (key === "token-bot" || key === "token-app") {
+        setShowSlackPanel(false);
+        setSlackTokenError(null);
+        setShowSlackTokenModal(key === "token-bot" ? "bot" : "app");
+        return;
+      }
+      if (key === "show-code") {
+        createSlackPairingCode({ validForMs: slack?.pairingValidForMs, reusable: slack?.pairingReusable });
+        setSlackPanelTick((n) => n + 1);
+        return;
+      }
+      if (key === "take-over") {
+        await slackBridgeRef.current?.stop();
+        slackBridgeRef.current = null;
+        acquireRemoteLock("slack", "cli", { force: true });
+        startSlackBridge();
+        setSlackPanelNote("Took over Slack. The other client stands down within 15 seconds.");
+        return;
+      }
+      if (key === "test") {
+        const bridge = slackBridgeRef.current;
+        if (!bridge || bridge.getStatus().state !== "running") {
+          setSlackPanelNote(bridge?.getStatus().lastError ?? "Slack is not connected.");
+          return;
+        }
+        if ((slack?.approvedUserIds?.length ?? 0) === 0) {
+          setSlackPanelNote("Pair a user first: send `pair CODE` in a DM to the app.");
+          return;
+        }
+        await bridge.notify("Test message from Cortex CLI. Run reports will look like this.");
+        setSlackPanelNote("Test message sent.");
+        return;
+      }
+      if (key === "unpair" || key === "remove") {
+        if (slackConfirmKey !== key) {
+          setSlackConfirmKey(key);
+          setSlackPanelNote(`Press Enter again to ${key === "unpair" ? "unpair" : "remove the app"}.`);
+          return;
+        }
+        setSlackConfirmKey(null);
+        unpairAllSlack();
+        if (key === "remove") {
+          await slackBridgeRef.current?.stop();
+          slackBridgeRef.current = null;
+          setSlackStatus(null);
+          const after = loadUserSettings().slack;
+          saveUserSettings({ slack: { ...after, botToken: undefined, appToken: undefined } });
+          setShowSlackPanel(false);
+          setMessages((p) => [
+            ...p,
+            { type: "assistant", content: "Slack app removed from this computer.", timestamp: new Date() },
+          ]);
+          return;
+        }
+        setSlackPanelNote("Unpaired. The tokens are kept; Show pairing code to pair again.");
+        setSlackPanelTick((n) => n + 1);
+      }
+    },
+    [slackConfirmKey, startSlackBridge],
+  );
+
+  const submitSlackToken = useCallback(() => {
+    const field = showSlackTokenModal;
+    if (!field) return;
+    const token = (slackTokenInputRef.current?.plainText || "").trim();
+    if (!token) {
+      setSlackTokenError(field === "bot" ? "Paste the xoxb- bot token." : "Paste the xapp- app token.");
+      return;
+    }
+    if (field === "bot" && !isSlackBotToken(token)) {
+      setSlackTokenError("That does not look like a bot token: it starts with xoxb-.");
+      return;
+    }
+    if (field === "app" && !isSlackAppToken(token)) {
+      setSlackTokenError("That does not look like an app token: it starts with xapp-.");
+      return;
+    }
+    if (!getApiKey()) {
+      setSlackTokenError("Add an API key first.");
+      return;
+    }
+    const u = loadUserSettings();
+    saveUserSettings({
+      slack: { ...u.slack, [field === "bot" ? "botToken" : "appToken"]: token },
+    });
+    slackTokenInputRef.current?.clear();
+    setSlackTokenError(null);
+    // Both tokens are needed: after the first, ask for the other instead of
+    // dropping the user on a panel that cannot connect yet.
+    if (field === "bot" && !getSlackAppToken()) {
+      setShowSlackTokenModal("app");
+      return;
+    }
+    if (field === "app" && !getSlackBotToken()) {
+      setShowSlackTokenModal("bot");
+      return;
+    }
+    setShowSlackTokenModal(null);
+    // New tokens mean a new connection: restart the socket.
+    void slackBridgeRef.current?.stop();
+    slackBridgeRef.current = null;
+    startSlackBridge();
+    openSlackPanel();
+  }, [showSlackTokenModal, startSlackBridge, openSlackPanel]);
+
+  const beginSlackFromConnect = useCallback(() => {
+    setShowConnectModal(false);
+    if (!getApiKey()) {
+      setMessages((p) => [...p, { type: "assistant", content: "Add an API key first.", timestamp: new Date() }]);
+      openApiKeyModal();
+      return;
+    }
+    if (!getSlackBotToken()) {
+      setSlackTokenError(null);
+      setShowSlackTokenModal("bot");
+      return;
+    }
+    if (!getSlackAppToken()) {
+      setSlackTokenError(null);
+      setShowSlackTokenModal("app");
+      return;
+    }
+    startSlackBridge();
+    openSlackPanel();
+  }, [openApiKeyModal, startSlackBridge, openSlackPanel]);
 
   const interruptActiveRun = useCallback(
     (key?: KeyEvent) => {
@@ -2309,7 +2685,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       setSessionRecap(agent.getSessionRecap());
       setActivePlan(null);
       setPqs(initialPlanQuestionsState());
-      setTodos([]);
+      setTodos(remainingTodos(loadTodos(agent.getCwd())));
       replacePasteBlocks([]);
       queuedMessagesRef.current = [];
       setQueuedMessages([]);
@@ -2374,6 +2750,23 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     [agent],
   );
 
+  // The same reports over Slack (Slack → What to send).
+  const reportRunToSlack = useCallback(
+    (event: RunEvent, info: { prompt: string; elapsedMs?: number; answer?: string; error?: string }) => {
+      const bridge = slackBridgeRef.current;
+      if (!bridge || bridge.getStatus().state !== "running") return;
+      const settings = resolveSlackNotifySettings(loadUserSettings().slack);
+      if (!shouldNotify(event, settings)) return;
+      const message = formatRunMessage(event, {
+        ...info,
+        project: path.basename(agent.getCwd()),
+        includeAnswer: settings.includeAnswer,
+      });
+      void bridge.notify(message);
+    },
+    [agent],
+  );
+
   const processMessage = useCallback(
     async (text: string, displayText?: string) => {
       if (!text.trim() || isProcessingRef.current) return;
@@ -2381,6 +2774,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       const isStale = () => activeRunIdRef.current !== runId;
       isProcessingRef.current = true;
       setIsProcessing(true);
+      // A finished list from the previous prompt should not come back as the
+      // current prompt's context; unfinished items stay so the run can resume.
+      setTodos((prev) => remainingTodos(prev));
       if (!sessionTitle)
         agent
           .generateTitle((displayText ?? text).trim())
@@ -2389,6 +2785,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       const promptForReport = (displayText ?? text).trim();
       const startedAt = Date.now();
       reportRunToTelegram("started", { prompt: promptForReport });
+      reportRunToSlack("started", { prompt: promptForReport });
       await coordinatorRef.current.run(async () => {
         const color = modeInfoRef.current.color;
         beginLiveTurn({ kind: "local", agent, modeColor: color });
@@ -2458,8 +2855,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
         if (turnHadError) {
           reportRunToTelegram("failed", { prompt: promptForReport, error: answerForReport.trim().split("\n").pop() });
+          reportRunToSlack("failed", { prompt: promptForReport, error: answerForReport.trim().split("\n").pop() });
         } else if (!wasInterrupted) {
           reportRunToTelegram("finished", {
+            prompt: promptForReport,
+            elapsedMs: Date.now() - startedAt,
+            answer: answerForReport,
+          });
+          reportRunToSlack("finished", {
             prompt: promptForReport,
             elapsedMs: Date.now() - startedAt,
             answer: answerForReport,
@@ -2473,6 +2876,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     [
       agent,
       reportRunToTelegram,
+      reportRunToSlack,
       appendLiveToolResult,
       applyLocalAssistantDelta,
       beginLiveTurn,
@@ -2645,6 +3049,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       }
       if (c === "/telegram") {
         beginTelegramFromConnect();
+        return true;
+      }
+      if (c === "/slack") {
+        beginSlackFromConnect();
         return true;
       }
       if (c === "/login" || c === "/signin") {
@@ -2833,6 +3241,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       agent,
       runAccountCommand,
       beginTelegramFromConnect,
+      beginSlackFromConnect,
       handleExit,
       openAgentsModal,
       openApiKeyModal,
@@ -2942,6 +3351,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         case "telegram":
           beginTelegramFromConnect();
           break;
+        case "slack":
+          beginSlackFromConnect();
+          break;
         case "login":
         case "logout":
         case "account":
@@ -3013,6 +3425,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       agent,
       runAccountCommand,
       beginTelegramFromConnect,
+      beginSlackFromConnect,
       handleExit,
       openAgentsModal,
       openApiKeyModal,
@@ -3032,6 +3445,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     showConnectModal ||
     showTelegramTokenModal ||
     showTelegramPanel ||
+    showSlackTokenModal !== null ||
+    showSlackPanel ||
     showMcpModal ||
     showSandboxPicker ||
     showRecapPicker ||
@@ -3141,7 +3556,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const transcriptRows = useMemo(() => reduceRows(messages, verbosity), [messages, verbosity]);
   const findMatches = useMemo(() => findInRows(transcriptRows, findQuery), [transcriptRows, findQuery]);
   const turnAnchors = useMemo(() => buildTurnAnchors(transcriptRows), [transcriptRows]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: messages.length refreshes the cost line after each turn
   const sessionInfo = useMemo(() => {
     let costMicros = 0;
     if (sessionId) {
@@ -3160,10 +3574,12 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         cwd: agent.getCwd(),
         branch: gitBranch,
         version: CLI_VERSION,
+        skills: activeSkills,
+        mcp: extractMcpServerNames(messages),
       },
       os.homedir(),
     );
-  }, [sessionTitle, contextStats, agent, gitBranch, sessionId, messages.length]);
+  }, [sessionTitle, contextStats, agent, gitBranch, sessionId, messages, activeSkills]);
 
   /** Jump to a projected row; the scrollbox keeps the latest row sticky. */
   const jumpToRow = useCallback(
@@ -3610,6 +4026,53 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
         return;
       }
+      if (showSlackTokenModalRef.current) {
+        if (isEscapeKey(key)) {
+          setShowSlackTokenModal(null);
+          setSlackTokenError(null);
+          return;
+        }
+        if (key.ctrl && key.name === "v") {
+          key.preventDefault();
+          const clip = readTextFromHostClipboard();
+          if (clip?.trim()) {
+            slackTokenInputRef.current?.insertText(clip.trim());
+            setSlackTokenError(null);
+          } else {
+            setSlackTokenError(CLIPBOARD_READ_HINT);
+          }
+          return;
+        }
+        if (key.name === "return") {
+          submitSlackToken();
+        }
+        return;
+      }
+      if (showSlackPanelRef.current) {
+        const rows = buildSlackPanelRows(loadUserSettings().slack, slackStatus);
+        if (isEscapeKey(key)) {
+          setShowSlackPanel(false);
+          setSlackConfirmKey(null);
+          return;
+        }
+        if (key.name === "up" || key.name === "k") {
+          setSlackPanelIndex((i) => (i - 1 + rows.length) % rows.length);
+          setSlackConfirmKey(null);
+          setSlackPanelNote(null);
+          return;
+        }
+        if (key.name === "down" || key.name === "j") {
+          setSlackPanelIndex((i) => (i + 1) % rows.length);
+          setSlackConfirmKey(null);
+          setSlackPanelNote(null);
+          return;
+        }
+        if (key.name === "return" || key.name === "space") {
+          const row = rows[slackPanelIndex];
+          if (row && !row.disabled) void activateSlackPanelRow(row.key);
+        }
+        return;
+      }
       if (showConnectModalRef.current) {
         if (isEscapeKey(key)) {
           setShowConnectModal(false);
@@ -3626,6 +4089,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         if (key.name === "return") {
           const ch = CONNECT_CHANNELS[connectModalIndex];
           if (ch?.id === "telegram") beginTelegramFromConnect();
+          if (ch?.id === "slack") beginSlackFromConnect();
           return;
         }
         return;
@@ -4131,6 +4595,11 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       agentsEditorField,
       agentsModalIndex,
       beginTelegramFromConnect,
+      beginSlackFromConnect,
+      activateSlackPanelRow,
+      slackStatus,
+      slackPanelIndex,
+      submitSlackToken,
       btwState,
       closeApiKeyModal,
       connectModalIndex,
@@ -4271,6 +4740,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         event.preventDefault();
         telegramTokenInputRef.current?.insertText(token);
         setTelegramTokenError(null);
+        return;
+      }
+      if (showSlackTokenModalRef.current) {
+        const token = text.trim();
+        if (!token) return;
+        event.preventDefault();
+        slackTokenInputRef.current?.insertText(token);
+        setSlackTokenError(null);
         return;
       }
       if (showProjectPicker) {
@@ -4476,9 +4953,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
               )}
               {/* Prompt */}
               <box flexShrink={0} flexDirection="column">
-                {todos.length > 0 && (isProcessing || todos.some((todo) => todo.status !== "completed")) ? (
-                  <TodoPanel t={t} todos={todos} />
-                ) : null}
+                {todos.length > 0 && hasUnfinishedTodos(todos) ? <TodoPanel t={t} todos={todos} /> : null}
                 {sessionRecap ? <RecapBanner t={t} recap={sessionRecap} /> : null}
                 {updateNotice ? <UpdateBanner t={t} notice={updateNotice} /> : null}
                 <PromptBox
@@ -4751,6 +5226,27 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           status={telegramStatus}
           index={telegramPanelIndex}
           note={telegramPanelNote}
+        />
+      )}
+      {showSlackTokenModal && (
+        <SlackTokenModal
+          t={t}
+          width={width}
+          height={height}
+          field={showSlackTokenModal}
+          inputRef={slackTokenInputRef}
+          error={slackTokenError}
+          onSubmit={submitSlackToken}
+        />
+      )}
+      {showSlackPanel && (
+        <SlackPanel
+          t={t}
+          width={width}
+          height={height}
+          status={slackStatus}
+          index={slackPanelIndex}
+          note={slackPanelNote}
         />
       )}
     </box>
@@ -5135,7 +5631,11 @@ const MessageView = memo(function MessageView({
       }
 
       if (name === "todo_write" && entry.toolResult?.success) {
-        return <TodoUpdateLine t={t} todos={todosFromToolArgs(entry.toolCall?.function.arguments ?? "") ?? []} />;
+        const written = todosFromToolArgs(entry.toolCall?.function.arguments ?? "") ?? [];
+        // Once every item is done the line is noise in history: the next
+        // prompt should not repeat "Tasks 9/9".
+        if (written.length === 0 || !hasUnfinishedTodos(written)) return null;
+        return <TodoUpdateLine t={t} todos={written} />;
       }
 
       if (name === "task" && entry.toolResult?.task) {
@@ -6063,6 +6563,194 @@ function TelegramPanel({
   );
 }
 
+function SlackTokenModal({
+  t,
+  width,
+  height,
+  field,
+  inputRef,
+  error,
+  onSubmit,
+}: {
+  t: Theme;
+  width: number;
+  height: number;
+  field: "bot" | "app";
+  inputRef: React.RefObject<TextareaRenderable | null>;
+  error: string | null;
+  onSubmit: () => void;
+}) {
+  const overlayBg = "#000000cc" as string;
+  const panelWidth = Math.min(68, width - 6);
+  const panelHeight = 14;
+  const top = bottomAlignedModalTop(height, panelHeight);
+  const bot = field === "bot";
+  return (
+    <box
+      position="absolute"
+      left={0}
+      top={0}
+      width={width}
+      height={height}
+      alignItems="center"
+      paddingTop={top}
+      backgroundColor={overlayBg}
+    >
+      <box
+        width={panelWidth}
+        height={panelHeight}
+        backgroundColor={t.backgroundPanel}
+        paddingTop={1}
+        paddingBottom={1}
+        flexDirection="column"
+      >
+        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
+          <text fg={t.primary}>
+            <b>{bot ? "Slack bot token" : "Slack app token"}</b>
+          </text>
+          <text fg={t.textMuted}>{"esc"}</text>
+        </box>
+        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
+          <text fg={t.text}>
+            {bot
+              ? "xoxb-… from OAuth & Permissions. Stored in ~/.cortex/cli/user-settings.json."
+              : "xapp-… from Basic Information → App-Level Tokens (connections:write)."}
+          </text>
+        </box>
+        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
+          <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1} width="100%">
+            <textarea
+              ref={inputRef}
+              onPaste={pasteHandlerFor(inputRef, true)}
+              focused={true}
+              placeholder={bot ? "xoxb-..." : "xapp-..."}
+              textColor={t.text}
+              backgroundColor={t.backgroundElement}
+              placeholderColor={t.textMuted}
+              minHeight={1}
+              maxHeight={3}
+              wrapMode="word"
+              keyBindings={TEXTAREA_KEYBINDINGS}
+              onSubmit={onSubmit as unknown as () => void}
+            />
+          </box>
+        </box>
+        <box flexGrow={1} minHeight={0} />
+        <box paddingLeft={2} paddingRight={2} paddingTop={2} paddingBottom={1} flexShrink={0}>
+          {error ? (
+            <text fg={t.diffRemovedFg}>{error}</text>
+          ) : (
+            <text>
+              <span style={{ fg: t.primary }}>{"enter "}</span>
+              <span style={{ fg: t.textMuted }}>{"save token  ·  "}</span>
+              <span style={{ fg: t.primary }}>{"ctrl+v "}</span>
+              <span style={{ fg: t.textMuted }}>{"paste  ·  "}</span>
+              <span style={{ fg: t.primary }}>{"esc "}</span>
+              <span style={{ fg: t.textMuted }}>{"close"}</span>
+            </text>
+          )}
+        </box>
+      </box>
+    </box>
+  );
+}
+
+function SlackPanel({
+  t,
+  width,
+  height,
+  status,
+  index,
+  note,
+}: {
+  t: Theme;
+  width: number;
+  height: number;
+  status: SlackBridgeStatus | null;
+  index: number;
+  note: string | null;
+}) {
+  const slack = loadUserSettings().slack;
+  const rows = buildSlackPanelRows(slack, status);
+  const selected = rows[index];
+  const panelWidth = Math.min(80, width - 4);
+  const valueWidth = 30;
+  const pairing = currentSlackPairingCode();
+  const panelHeight = Math.min(height - 2, rows.length + 13 + (pairing ? 2 : 0));
+  const top = bottomAlignedModalTop(height, panelHeight);
+  let lastSection = "";
+  return (
+    <box
+      position="absolute"
+      left={0}
+      top={0}
+      width={width}
+      height={height}
+      alignItems="center"
+      paddingTop={top}
+      backgroundColor={"#000000cc" as string}
+    >
+      <box
+        width={panelWidth}
+        height={panelHeight}
+        backgroundColor={t.backgroundPanel}
+        paddingTop={1}
+        paddingBottom={1}
+        flexDirection="column"
+      >
+        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
+          <text fg={t.primary}>
+            <b>{"Slack"}</b>
+          </text>
+          <text fg={t.textMuted}>{describeSlackStatus(status, Boolean(slack?.botToken && slack?.appToken))}</text>
+        </box>
+        {pairing ? (
+          <box paddingLeft={2} paddingRight={2} paddingTop={1} flexDirection="column" flexShrink={0}>
+            <text>
+              <span style={{ fg: t.textMuted }}>{"Send "}</span>
+              <span style={{ fg: t.primary }}>
+                <b>{`pair ${pairing.code}`}</b>
+              </span>
+              <span style={{ fg: t.textMuted }}>{" in a DM to the app."}</span>
+            </text>
+          </box>
+        ) : null}
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} flexGrow={1} minHeight={0}>
+          {rows.map((row, i) => {
+            const header = row.section !== lastSection ? row.section : null;
+            lastSection = row.section;
+            const isSel = i === index;
+            const fg = row.disabled ? t.textDim : row.kind === "danger" ? t.diffRemovedFg : t.text;
+            const valueFg = row.value === "On" ? t.planOptionCheck : t.textMuted;
+            return (
+              <box key={row.key} flexDirection="column" flexShrink={0}>
+                {header ? <text fg={t.textMuted}>{header.toUpperCase()}</text> : null}
+                <box flexDirection="row" backgroundColor={isSel ? t.selectedBg : undefined} paddingLeft={1}>
+                  <text fg={isSel ? t.selected : fg}>{row.label}</text>
+                  <box flexGrow={1} />
+                  <text fg={row.disabled ? t.textDim : valueFg}>{row.value.slice(0, valueWidth)}</text>
+                  <text> </text>
+                </box>
+              </box>
+            );
+          })}
+        </box>
+        <box paddingLeft={2} paddingRight={2} paddingTop={1} flexShrink={0} flexDirection="column">
+          <text fg={note ? t.planBorder : t.textMuted}>{note ?? selected?.description ?? ""}</text>
+          <text>
+            <span style={{ fg: t.primary }}>{"↑↓ "}</span>
+            <span style={{ fg: t.textMuted }}>{"move  ·  "}</span>
+            <span style={{ fg: t.primary }}>{"enter "}</span>
+            <span style={{ fg: t.textMuted }}>{"change  ·  "}</span>
+            <span style={{ fg: t.primary }}>{"esc "}</span>
+            <span style={{ fg: t.textMuted }}>{"close"}</span>
+          </text>
+        </box>
+      </box>
+    </box>
+  );
+}
+
 /* ── Model Picker ────────────────────────────────────────────── */
 
 interface PickerEntry {
@@ -6078,7 +6766,7 @@ function buildPickerEntries(_catalogVersion: number): PickerEntry[] {
   // Server-defined providers keep one key per provider, so look keys up per model there.
   const hasKey = (p: ProviderId, modelId: string) => {
     const cacheKey = p === "dynamic" ? (parseDynamicModelId(modelId)?.[0] ?? modelId) : p;
-    if (!keyed.has(cacheKey)) keyed.set(cacheKey, p === "custom" || Boolean(getModelApiKey(p, modelId)));
+    if (!keyed.has(cacheKey)) keyed.set(cacheKey, Boolean(getModelApiKey(p, modelId)));
     return keyed.get(cacheKey) as boolean;
   };
   return getModelGroups().flatMap((g) =>

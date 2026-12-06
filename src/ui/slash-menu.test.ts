@@ -35,6 +35,13 @@ describe("filterSlashMenuItems", () => {
     expect(filterSlashMenuItems(SLASH_MENU_ITEMS, "recap")[0]?.id).toBe("recaps");
   });
 
+  it("offers Slack beside Telegram in the remote-control group", () => {
+    expect(SLASH_MENU_ITEMS.some((item) => item.id === "slack")).toBe(true);
+    expect(filterSlashMenuItems(SLASH_MENU_ITEMS, "/slack")[0]?.id).toBe("slack");
+    expect(filterSlashMenuItems(SLASH_MENU_ITEMS, "slack")[0]?.id).toBe("slack");
+    expect(SLASH_MENU_ITEMS.find((item) => item.id === "slack")?.group).toBe("Account & remote");
+  });
+
   it("offers /compact to free up context", () => {
     expect(filterSlashMenuItems(SLASH_MENU_ITEMS, "compact")[0]?.id).toBe("compact");
   });

@@ -50,7 +50,7 @@ export function getKeyProviders(): KeyProviderRow[] {
             signupUrl: p.signupUrl,
           }),
         )
-      : PROVIDER_IDS.filter((id) => id !== "custom" && id !== "xai").map((id) => builtinRow(id));
+      : PROVIDER_IDS.map((id) => builtinRow(id));
 
   for (const spec of getDynamicProviders()) {
     const key = `dp:${spec.slug}`;

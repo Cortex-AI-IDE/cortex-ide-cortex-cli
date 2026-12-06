@@ -334,6 +334,20 @@ describe("downloadText", () => {
   });
 });
 
+describe("windowsRunningBinaryMismatch", () => {
+  it("is false for the same file and true for a different cortex.exe", async () => {
+    const im = await import("./install-manager");
+    const dir = createTempDir("cortex-bin-");
+    const installed = path.join(dir, "cortex.exe");
+    const other = path.join(dir, "cortex-other.exe");
+    fs.writeFileSync(installed, "x");
+    fs.writeFileSync(other, "x");
+
+    expect(im.windowsRunningBinaryMismatch(installed, installed)).toBe(false);
+    expect(im.windowsRunningBinaryMismatch(other, installed)).toBe(true);
+  });
+});
+
 describe("buildWindowsApplyScript", () => {
   it("replaces the binary, then deletes the temp dir it was downloaded into", async () => {
     const im = await import("./install-manager");
@@ -363,6 +377,7 @@ describe("buildWindowsApplyScript", () => {
     const script = im.buildWindowsApplyScript("C:\\tmp\\d\\cortex.exe", "C:\\bin\\cortex.exe", "C:\\tmp\\d");
 
     expect(script).toContain("apply-update.log");
+    expect(script).toContain("apply script started");
   });
 
   it("does not delete the temp dir when the swap failed, so the download is not lost", async () => {
@@ -381,6 +396,7 @@ describe("buildWindowsApplyScript", () => {
 
     expect(script).toContain("restored old binary after failed update");
     expect(script).toContain("FAILED to restore old binary");
+    expect(script).toContain("could not move new binary into place");
   });
 });
 
@@ -461,6 +477,26 @@ describe("pendingWindowsUpdate", () => {
     const found = im.findPendingWindowsUpdate(tempRoot, binaryPath, "cortex-windows-x64.exe");
     expect(found?.downloadedPath).toBe(path.join(leftover, "cortex-windows-x64.exe"));
     expect(found?.tempDir).toBe(leftover);
+  });
+
+  it("does not reuse a download left by a different version", async () => {
+    const im = await import("./install-manager");
+    const homeDir = createTempDir("cortex-pending-");
+    const tempRoot = createTempDir("cortex-temp-");
+    const installDir = im.getScriptInstallDir(homeDir);
+    fs.mkdirSync(installDir, { recursive: true });
+    const binaryPath = path.join(installDir, "cortex.exe");
+    fs.writeFileSync(binaryPath, "old");
+
+    const leftover = path.join(tempRoot, "cortex-update-older");
+    fs.mkdirSync(leftover, { recursive: true });
+    fs.writeFileSync(path.join(leftover, "cortex-windows-x64.exe"), "1.1.27 binary");
+    fs.writeFileSync(path.join(leftover, "apply-update.ps1"), "# swap");
+    fs.writeFileSync(path.join(leftover, "install.json.next"), JSON.stringify({ version: "1.1.27" }));
+
+    // 1.1.27's file would fail the 1.1.28 checksum, so it must not be reused.
+    expect(im.findPendingWindowsUpdate(tempRoot, binaryPath, "cortex-windows-x64.exe", "1.1.28")).toBeNull();
+    expect(im.findPendingWindowsUpdate(tempRoot, binaryPath, "cortex-windows-x64.exe", "1.1.27")).not.toBeNull();
   });
 
   it("ignores a leftover that has not finished downloading", async () => {

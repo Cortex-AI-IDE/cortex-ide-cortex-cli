@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { NormalizedLspSettings } from "../lsp/types";
+import type { ChatEntry, ToolCall } from "../types/index";
 import {
   buildSessionInfo,
   describeLsp,
+  extractMcpServerNames,
   formatCost,
   formatCwd,
   formatFullTokenCount,
@@ -53,14 +55,14 @@ describe("formatPercentUsed", () => {
 
 describe("describeLsp", () => {
   it("reports disabled when settings are missing or off", () => {
-    expect(describeLsp(null)).toBe("LSPs are disabled");
-    expect(describeLsp(lspOff)).toBe("LSPs are disabled");
+    expect(describeLsp(null)).toBe("disabled");
+    expect(describeLsp(lspOff)).toBe("disabled");
   });
 
   it("counts enabled built-ins and custom servers", () => {
-    expect(describeLsp(lspOn)).toBe("LSP enabled · 2 servers");
-    expect(describeLsp({ ...lspOn, builtins: {}, servers: [] })).toBe("LSP enabled · no servers");
-    expect(describeLsp({ ...lspOn, builtins: { typescript: {} } })).toBe("LSP enabled · 2 servers");
+    expect(describeLsp(lspOn)).toBe("enabled · 2 servers");
+    expect(describeLsp({ ...lspOn, builtins: {}, servers: [] })).toBe("enabled · no servers");
+    expect(describeLsp({ ...lspOn, builtins: { typescript: {} } })).toBe("enabled · 2 servers");
   });
 });
 
@@ -102,7 +104,7 @@ describe("buildSessionInfo", () => {
 
     expect(model.title).toBe("Greeting");
     expect(model.context.map((l) => l.value)).toEqual(["10,200 tokens", "1% used", "$0.00 spent"]);
-    expect(model.lsp[0]?.value).toBe("LSPs are disabled");
+    expect(model.lsp).toEqual([]);
     expect(model.footer.map((l) => l.value)).toEqual(["~/proj : main", "Cortex 1.1.26"]);
   });
 
@@ -119,5 +121,65 @@ describe("buildSessionInfo", () => {
     expect(model.title).toBe("Session");
     expect(model.context[0]?.value).toBe("unavailable");
     expect(model.footer[0]?.value).toBe("/x");
+  });
+});
+
+describe("extractMcpServerNames", () => {
+  const call = (name: string): ToolCall => ({
+    id: name,
+    type: "function",
+    function: { name, arguments: "{}" },
+  });
+
+  it("lists the servers of MCP tool names, once each, in order", () => {
+    const entries = [
+      { type: "tool_call", content: "", timestamp: new Date(), toolCalls: [call("mcp_github__list_issues")] },
+      { type: "tool_result", content: "", timestamp: new Date(), toolCall: call("mcp__context7__query_docs") },
+      { type: "tool_call", content: "", timestamp: new Date(), toolCalls: [call("mcp_github__create_issue")] },
+      { type: "tool_call", content: "", timestamp: new Date(), toolCalls: [call("mcp_tool_search")] },
+      { type: "tool_call", content: "", timestamp: new Date(), toolCalls: [call("bash")] },
+    ] as ChatEntry[];
+
+    expect(extractMcpServerNames(entries)).toEqual(["context7", "github"]);
+  });
+
+  it("returns nothing for an empty or non-MCP session", () => {
+    expect(extractMcpServerNames([])).toEqual([]);
+    expect(
+      extractMcpServerNames([
+        { type: "tool_call", content: "", timestamp: new Date(), toolCalls: [call("read_file")] },
+      ] as ChatEntry[]),
+    ).toEqual([]);
+  });
+});
+
+describe("session usage sections", () => {
+  const base = {
+    title: "Session",
+    context: null,
+    cost: null,
+    lsp: lspOn,
+    cwd: "/tmp/project",
+    branch: "main",
+    version: "1.1.28",
+  };
+
+  it("hides skills and MCP when the session is using none", () => {
+    const model = buildSessionInfo(base);
+    expect(model.skills).toEqual([]);
+    expect(model.mcp).toEqual([]);
+  });
+
+  it("shows each active skill and each used MCP server", () => {
+    const model = buildSessionInfo({ ...base, skills: ["tdd", "code-review"], mcp: ["github"] });
+    expect(model.skills).toEqual([
+      { label: "Skills", value: "2" },
+      { label: "", value: "· tdd" },
+      { label: "", value: "· code-review" },
+    ]);
+    expect(model.mcp).toEqual([
+      { label: "MCP", value: "1" },
+      { label: "", value: "· github" },
+    ]);
   });
 });

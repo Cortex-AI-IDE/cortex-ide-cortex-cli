@@ -266,13 +266,12 @@ describe("schedule daemon tools", () => {
 });
 
 describe("web tools", () => {
-  it("gives every provider web search and web fetch; X search stays xAI-only", () => {
-    const openrouter = createTools(new BashTool("/tmp"), {} as never, "agent", { providerId: "openrouter" });
-    expect(Object.keys(openrouter)).toEqual(expect.arrayContaining(["search_web", "web_fetch"]));
-    expect(openrouter).not.toHaveProperty("search_x");
-
-    const xai = createTools(new BashTool("/tmp"), {} as never, "agent", { providerId: "xai" });
-    expect(Object.keys(xai)).toEqual(expect.arrayContaining(["search_web", "web_fetch", "search_x"]));
+  it("gives every provider web search and web fetch; no X search tool exists", () => {
+    const tools = createTools(new BashTool("/tmp"), {} as never, "agent", { providerId: "openrouter" });
+    expect(Object.keys(tools)).toEqual(expect.arrayContaining(["search_web", "web_fetch"]));
+    expect(tools).not.toHaveProperty("search_x");
+    expect(tools).not.toHaveProperty("generate_image");
+    expect(tools).not.toHaveProperty("generate_video");
   });
 });
 

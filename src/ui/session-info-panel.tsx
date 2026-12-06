@@ -44,9 +44,23 @@ export function SessionInfoPanel({ t, model }: { t: Theme; model: SessionInfoMod
         <InfoLines t={t} lines={model.context} />
       </box>
 
-      <box flexShrink={0} paddingBottom={1}>
-        <InfoLines t={t} lines={model.lsp} />
-      </box>
+      {model.lsp.length > 0 ? (
+        <box flexShrink={0} paddingBottom={1}>
+          <InfoLines t={t} lines={model.lsp} />
+        </box>
+      ) : null}
+
+      {model.skills.length > 0 ? (
+        <box flexShrink={0} paddingBottom={1}>
+          <InfoLines t={t} lines={model.skills} />
+        </box>
+      ) : null}
+
+      {model.mcp.length > 0 ? (
+        <box flexShrink={0} paddingBottom={1}>
+          <InfoLines t={t} lines={model.mcp} />
+        </box>
+      ) : null}
 
       <box flexGrow={1} minHeight={0} />
 

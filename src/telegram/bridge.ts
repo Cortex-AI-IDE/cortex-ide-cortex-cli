@@ -3,6 +3,7 @@ import { checkAccess } from "../account/subscription";
 import type { Agent } from "../agent/agent";
 import type { ToolCall, ToolResult } from "../types/index";
 import { loadUserSettings, resolveTelegramStreamSettings, telegramPromptsAllowed } from "../utils/settings";
+import { acquireRemoteLock, ownsRemoteLock, releaseRemoteLock } from "../utils/shared-state";
 import { getTelegramAudioSource, transcribeTelegramAudioMessage } from "./audio-input";
 import { splitTelegramMessage, TELEGRAM_MAX_MESSAGE } from "./limits";
 import { looksLikePairingCode, redeemPairingCode } from "./pairing";
@@ -29,7 +30,14 @@ export interface TelegramBridgeOptions {
   onStatus?: (status: TelegramBridgeStatus) => void;
 }
 
-export type TelegramBridgeState = "starting" | "running" | "conflict" | "bad-token" | "locked" | "stopped";
+export type TelegramBridgeState =
+  | "starting"
+  | "running"
+  | "conflict"
+  | "bad-token"
+  | "locked"
+  | "owned-elsewhere"
+  | "stopped";
 
 export interface TelegramBridgeStatus {
   state: TelegramBridgeState;
@@ -70,6 +78,7 @@ export const PAIR_HINT = "Open Cortex CLI, type /telegram, choose Show pairing c
 export function createTelegramBridge(opts: TelegramBridgeOptions): TelegramBridgeHandle {
   const bot = new Bot(opts.token);
   let running = false;
+  let ownershipTimer: ReturnType<typeof setInterval> | null = null;
   const status: TelegramBridgeStatus = { state: "stopped" };
 
   const buildTurnKey = (ctx: { chat: { id: number }; message: { message_id: number } }) =>
@@ -335,6 +344,26 @@ export function createTelegramBridge(opts: TelegramBridgeOptions): TelegramBridg
     });
   };
 
+  const stopBridge = async (): Promise<void> => {
+    if (ownershipTimer) {
+      clearInterval(ownershipTimer);
+      ownershipTimer = null;
+    }
+    if (!running) {
+      releaseRemoteLock("telegram", "cli");
+      return;
+    }
+    try {
+      await bot.stop();
+    } catch {
+      /* already stopped */
+    }
+    running = false;
+    releaseRemoteLock("telegram", "cli");
+    status.state = "stopped";
+    opts.onStatus?.({ ...status });
+  };
+
   return {
     start() {
       if (running) return;
@@ -343,21 +372,40 @@ export function createTelegramBridge(opts: TelegramBridgeOptions): TelegramBridg
       status.lastError = undefined;
       // Telegram is a Cortex plan service, as in Desktop: check before polling.
       void checkAccess("Telegram").then((access) => {
-        if (access.ok) return startPolling();
-        running = false;
-        status.state = "locked";
-        status.lastError = access.message;
-        opts.onStatus?.({ ...status });
-        opts.onError?.(access.message);
+        if (!access.ok) {
+          running = false;
+          status.state = "locked";
+          status.lastError = access.message;
+          opts.onStatus?.({ ...status });
+          opts.onError?.(access.message);
+          return;
+        }
+        // Shared state v1: only one process may poll this bot. Telegram's
+        // getUpdates is per bot, so a second poller steals the first one's
+        // updates without an error; the lock makes that explicit.
+        const owner = acquireRemoteLock("telegram", "cli");
+        if (!owner.ok) {
+          running = false;
+          status.state = "owned-elsewhere";
+          status.lastError =
+            owner.holder.app === "desktop"
+              ? `Telegram is handled by Cortex Desktop (pid ${owner.holder.pid}). Take over in /telegram, or close Desktop.`
+              : `Telegram is handled by another Cortex client (pid ${owner.holder.pid}).`;
+          opts.onStatus?.({ ...status });
+          return;
+        }
+        startPolling();
+        ownershipTimer = setInterval(() => {
+          if (running && !ownsRemoteLock("telegram", "cli")) {
+            status.lastError = "Another Cortex client took over Telegram.";
+            void stopBridge();
+          }
+        }, 15_000);
       });
     },
 
     async stop() {
-      if (!running) return;
-      await bot.stop();
-      running = false;
-      status.state = "stopped";
-      opts.onStatus?.({ ...status });
+      await stopBridge();
     },
 
     async notify(text: string) {

@@ -106,6 +106,16 @@ export function todosFromToolArgs(rawArgs: string): TodoItem[] | null {
   }
 }
 
+/** The items that still need work; completed ones are history, not tasks. */
+export function remainingTodos(todos: TodoItem[]): TodoItem[] {
+  return todos.filter((todo) => todo.status !== "completed");
+}
+
+/** True while at least one item is pending or in progress. */
+export function hasUnfinishedTodos(todos: TodoItem[]): boolean {
+  return todos.some((todo) => todo.status !== "completed");
+}
+
 export function todoProgress(todos: TodoItem[]): { done: number; total: number; active?: TodoItem } {
   return {
     done: todos.filter((t) => t.status === "completed").length,

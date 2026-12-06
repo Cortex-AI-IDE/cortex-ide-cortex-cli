@@ -10,17 +10,15 @@ describe("parseSubAgentsRawList", () => {
   });
 
   it("keeps valid entries with known model ids", () => {
-    expect(
-      parseSubAgentsRawList([{ name: "docs", model: "grok-4.3", instruction: "Focus on documentation." }]),
-    ).toEqual([{ name: "docs", model: "grok-4.3", instruction: "Focus on documentation." }]);
+    expect(parseSubAgentsRawList([{ name: "docs", model: "gpt-5.4", instruction: "Focus on documentation." }])).toEqual(
+      [{ name: "docs", model: "gpt-5.4", instruction: "Focus on documentation." }],
+    );
   });
 
-  it("normalizes aliases to canonical ids", () => {
-    expect(
-      parseSubAgentsRawList([
-        { name: "research", model: "xai/grok-4.20-multi-agent-beta", instruction: "Focus on research." },
-      ]),
-    ).toEqual([{ name: "research", model: "grok-4.20-multi-agent-0309", instruction: "Focus on research." }]);
+  it("keeps a server-published model id as written", () => {
+    expect(parseSubAgentsRawList([{ name: "research", model: "gpt-5.4", instruction: "Focus on research." }])).toEqual([
+      { name: "research", model: "gpt-5.4", instruction: "Focus on research." },
+    ]);
   });
 
   it("skips unknown models", () => {
@@ -30,13 +28,13 @@ describe("parseSubAgentsRawList", () => {
   it("skips reserved and empty names", () => {
     expect(
       parseSubAgentsRawList([
-        { name: "general", model: "grok-4.3", instruction: "x" },
-        { name: "Explore", model: "grok-4.3", instruction: "x" },
-        { name: "vision", model: "grok-4.3", instruction: "x" },
-        { name: "Verify", model: "grok-4.3", instruction: "x" },
-        { name: "computer", model: "grok-4.3", instruction: "x" },
-        { name: "", model: "grok-4.3", instruction: "x" },
-        { name: "  ", model: "grok-4.3", instruction: "x" },
+        { name: "general", model: "gpt-5.4", instruction: "x" },
+        { name: "Explore", model: "gpt-5.4", instruction: "x" },
+        { name: "vision", model: "gpt-5.4", instruction: "x" },
+        { name: "Verify", model: "gpt-5.4", instruction: "x" },
+        { name: "computer", model: "gpt-5.4", instruction: "x" },
+        { name: "", model: "gpt-5.4", instruction: "x" },
+        { name: "  ", model: "gpt-5.4", instruction: "x" },
       ]),
     ).toEqual([]);
   });
@@ -44,15 +42,15 @@ describe("parseSubAgentsRawList", () => {
   it("dedupes by case-insensitive name with first entry winning", () => {
     expect(
       parseSubAgentsRawList([
-        { name: "Docs", model: "grok-4-1-fast", instruction: "first" },
-        { name: "docs", model: "grok-code-fast-1", instruction: "second" },
+        { name: "Docs", model: "gpt-5.4", instruction: "first" },
+        { name: "docs", model: "gpt-5.4", instruction: "second" },
       ]),
-    ).toEqual([{ name: "Docs", model: "grok-4.3", instruction: "first" }]);
+    ).toEqual([{ name: "Docs", model: "gpt-5.4", instruction: "first" }]);
   });
 
   it("ignores non-object rows", () => {
-    expect(parseSubAgentsRawList([null, "x", { name: "ok", model: "grok-3-mini", instruction: "" }])).toEqual([
-      { name: "ok", model: "grok-3-mini", instruction: "" },
+    expect(parseSubAgentsRawList([null, "x", { name: "ok", model: "gpt-5.4", instruction: "" }])).toEqual([
+      { name: "ok", model: "gpt-5.4", instruction: "" },
     ]);
   });
 });

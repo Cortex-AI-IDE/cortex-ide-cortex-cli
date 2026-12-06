@@ -2,16 +2,11 @@ import { describe, expect, it } from "vitest";
 import { buildSystemPrompt, pickSubagentModel } from "./agent";
 
 describe("pickSubagentModel", () => {
-  it("runs built-in sub-agents on the chat's model outside xAI", () => {
+  it("runs built-in sub-agents on the chat's model for every provider", () => {
     for (const agent of ["explore", "vision", "computer"]) {
       expect(pickSubagentModel(agent, "openrouter", "anthropic/claude-haiku-4.5")).toBe("anthropic/claude-haiku-4.5");
       expect(pickSubagentModel(agent, "anthropic", "claude-sonnet-5")).toBe("claude-sonnet-5");
     }
-  });
-
-  it("keeps xAI's own models for built-in sub-agents on xAI", () => {
-    expect(pickSubagentModel("explore", "xai", "grok-4.20-non-reasoning")).toBe("grok-4.3");
-    expect(pickSubagentModel("vision", "xai", "grok-3-mini")).toBe("grok-4.3");
   });
 
   it("uses a custom sub-agent's model, else the chat's", () => {

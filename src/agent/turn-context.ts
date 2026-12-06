@@ -112,6 +112,26 @@ export function todoReminder(todos: readonly TodoLike[], stepsSinceUpdate: numbe
   ].join(" ");
 }
 
+/**
+ * The reminder prepended to the first request of a prompt when the project's
+ * task list still has unfinished items from an interrupted run. Request-only:
+ * it is merged into the latest user message by withTurnContext and never
+ * stored, so the transcript and the provider prefix cache stay intact.
+ */
+export function resumeTodoReminder(todos: readonly TodoLike[]): string {
+  const remaining = todos.filter((todo) => todo.status !== "completed");
+  if (remaining.length === 0) return "";
+  const lines = remaining.map((todo) => {
+    const mark = todo.status === "in_progress" ? "in progress" : "pending";
+    return `- [${mark}] ${todo.content}`;
+  });
+  return [
+    "<reminder>This chat has unfinished tasks from an interrupted run:",
+    ...lines,
+    "Continue from the first unfinished item instead of starting over. Keep todo_write current.</reminder>",
+  ].join("\n");
+}
+
 /** Tool steps since the latest todo_write in this turn (all of them if there was none). */
 export function stepsSinceTodoWrite(steps: readonly { toolCalls?: readonly { toolName: string }[] }[]): number {
   for (let i = steps.length - 1; i >= 0; i--) {

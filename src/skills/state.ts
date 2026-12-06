@@ -6,8 +6,9 @@ import * as path from "node:path";
  * The set of skills the user has switched on. It persists across restarts so an
  * activated skill keeps shaping the conversation without being re-enabled.
  *
- * Stored beside the rest of the CLI user state (`~/.cortex/cli/`), versioned so
- * a future shape change can migrate instead of guessing at the old one.
+ * Stored at `~/.cortex/skills_state.json`, shared with Cortex Desktop (the
+ * same file that app has always used). The old CLI-only
+ * `~/.cortex/cli/skills-state.json` is migrated on first read.
  */
 
 export interface SkillsState {
@@ -16,6 +17,10 @@ export interface SkillsState {
 }
 
 export function skillsStatePath(homeDir: string = os.homedir()): string {
+  return path.join(homeDir, ".cortex", "skills_state.json");
+}
+
+function legacySkillsStatePath(homeDir: string): string {
   return path.join(homeDir, ".cortex", "cli", "skills-state.json");
 }
 
@@ -39,8 +44,24 @@ function normalizeNames(value: unknown): string[] {
  */
 export function loadActiveSkillNames(homeDir: string = os.homedir(), knownNames?: readonly string[]): string[] {
   let names: string[] = [];
+  let raw: string | null = null;
   try {
-    const raw = fs.readFileSync(skillsStatePath(homeDir), "utf8");
+    raw = fs.readFileSync(skillsStatePath(homeDir), "utf8");
+  } catch {
+    // First v1 run: take the old CLI-only state over to the shared file once.
+    try {
+      raw = fs.readFileSync(legacySkillsStatePath(homeDir), "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      const migrated =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? normalizeNames((parsed as { active?: unknown }).active)
+          : normalizeNames(parsed);
+      saveActiveSkillNames(migrated, homeDir);
+    } catch {
+      return [];
+    }
+  }
+  try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       names = normalizeNames((parsed as { active?: unknown }).active);

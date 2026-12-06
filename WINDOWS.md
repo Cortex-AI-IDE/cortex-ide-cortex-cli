@@ -138,7 +138,7 @@ adding a new feature that runs a command, use `getShell()` instead of spawning
 | Clipboard image | `src/utils/pasted-image.ts` | PowerShell `Clipboard.GetImage()` on win32 |
 | Installer | `install.ps1` | SHA256 check, user PATH update, `install.json` |
 | Update target | `src/utils/install-manager.ts:148` | Maps win32 to `cortex-windows-x64.exe` |
-| Self update | `src/utils/install-manager.ts:469` | Detached PowerShell script waits 2 seconds, then moves the new exe over the old one, because Windows locks a running executable |
+| Self update | `src/utils/install-manager.ts` | Detached PowerShell (`-EncodedCommand`, full path) waits 2 seconds, renames the old exe aside, retries the move, then records the version. `cortex update` refuses if `process.execPath` is not the binary `install.json` records, and only reuses a pending download whose version matches. Failures go to `apply-update.log`. |
 | Uninstall | `src/utils/install-manager.ts:318` | Removes the install directory from user PATH |
 | Release channel | `src/utils/update-check.ts:133` | Reports the `windows` channel |
 | Language servers | `src/lsp/builtins.ts:342` | Appends `.cmd` and tries `.exe`, `.bat` suffixes |
