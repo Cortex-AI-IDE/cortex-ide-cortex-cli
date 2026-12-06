@@ -137,6 +137,11 @@ describe("ownership lock", () => {
 });
 
 describe("provider API keys", () => {
+  it("ignores an implausibly short key", () => {
+    writeSharedProviderKey("google", "S");
+    expect(readSharedProviderKey("google")).toBeUndefined();
+  });
+
   it("shares a model-provider key under the Desktop provider name", () => {
     writeSharedProviderKey("qwen", "sk-qwen-test");
 

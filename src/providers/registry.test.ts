@@ -4,9 +4,11 @@ import {
   createSdkProvider,
   getDefaultModelForProvider,
   getProviderModels,
+  MIMO_TOKEN_PLAN_BASE_URL,
   PROVIDER_IDS,
   PROVIDER_REGISTRY,
   requireProviderId,
+  resolveProviderBaseUrl,
   resolveProviderId,
 } from "./registry";
 
@@ -62,5 +64,18 @@ describe("createProvider", () => {
     const provider = createProvider("test-key", undefined, "openai");
     expect(typeof provider).toBe("function");
     expect((provider("gpt-5.4") as unknown as { modelId: string }).modelId).toBe("gpt-5.4");
+  });
+});
+
+describe("MiMo key hosts", () => {
+  it("uses the token-plan host for tp- keys and the standard host for sk- keys", () => {
+    expect(resolveProviderBaseUrl("mimo", "tp-abc", "https://api.xiaomimimo.com/v1")).toBe(MIMO_TOKEN_PLAN_BASE_URL);
+    expect(resolveProviderBaseUrl("mimo", "sk-abc", "https://api.xiaomimimo.com/v1")).toBe(
+      "https://api.xiaomimimo.com/v1",
+    );
+  });
+
+  it("keeps an explicit base URL override", () => {
+    expect(resolveProviderBaseUrl("mimo", "tp-abc", "https://proxy.test/v1")).toBe("https://proxy.test/v1");
   });
 });

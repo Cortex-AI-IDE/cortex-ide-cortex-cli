@@ -198,9 +198,21 @@ export function getDefaultModelForProvider(id: ProviderId): string {
  * the OpenAI-compatible adapter (OpenRouter, DeepSeek, Qwen, MiMo, Google,
  * and the server-defined dynamic providers).
  */
-export function createSdkProvider(id: ProviderId, options: { apiKey: string; baseURL?: string }): unknown {
+/** MiMo serves token-plan (tp-*) keys from a different host than sk-* keys. */
+export const MIMO_TOKEN_PLAN_BASE_URL = "https://token-plan-sgp.xiaomimimo.com/v1";
+
+export function resolveProviderBaseUrl(id: ProviderId, apiKey: string, baseURL?: string): string | undefined {
   const def = PROVIDER_REGISTRY[id];
-  const baseURL = options.baseURL || def.defaultBaseUrl || undefined;
+  const chosen = baseURL || def.defaultBaseUrl || undefined;
+  // Only swap the registry default. An explicit MIMO_BASE_URL still wins.
+  if (id === "mimo" && apiKey.startsWith("tp-") && (!baseURL || baseURL === def.defaultBaseUrl)) {
+    return MIMO_TOKEN_PLAN_BASE_URL;
+  }
+  return chosen;
+}
+
+export function createSdkProvider(id: ProviderId, options: { apiKey: string; baseURL?: string }): unknown {
+  const baseURL = resolveProviderBaseUrl(id, options.apiKey, options.baseURL);
   switch (id) {
     case "openai": {
       const provider = createOpenAI({ apiKey: options.apiKey, baseURL });

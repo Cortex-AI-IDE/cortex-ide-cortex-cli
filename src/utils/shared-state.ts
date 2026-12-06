@@ -336,15 +336,17 @@ function providerSecrets(file: SharedSecretsFile): Record<string, string> {
 export function readSharedProviderKey(provider: string): string | undefined {
   const name = providerKeyName(provider);
   const fromKeyring = keyringGet(`${name}_api_key`);
-  if (fromKeyring) return fromKeyring;
+  if (fromKeyring && fromKeyring.length >= MIN_PROVIDER_KEY_LENGTH) return fromKeyring;
   const value = providerSecrets(readSharedSecrets())[name];
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+  return typeof value === "string" && value.trim().length >= MIN_PROVIDER_KEY_LENGTH ? value.trim() : undefined;
 }
+
+const MIN_PROVIDER_KEY_LENGTH = 8;
 
 export function writeSharedProviderKey(provider: string, apiKey: string): void {
   const name = providerKeyName(provider);
   const clean = apiKey.trim();
-  if (!clean) return;
+  if (clean.length < MIN_PROVIDER_KEY_LENGTH) return;
   const file = readSharedSecrets();
   const providers = { ...providerSecrets(file), [name]: clean };
   writeJsonAtomic(sharedPaths().secrets, { ...file, version: 1, providers });
