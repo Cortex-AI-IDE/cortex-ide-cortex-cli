@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.29] - 2026-12-06
+
 ### Fixed
 - MiMo token-plan keys (`tp-*`) now use `token-plan-sgp.xiaomimimo.com` instead of the pay-as-you-go host; `sk-*` keys keep `api.xiaomimimo.com`. An explicit `MIMO_BASE_URL` still wins.
 - Shared provider keys shorter than 8 characters are ignored, so a stale one-character vault entry is not treated as a key.
-
-### Fixed
 - Project memory is now re-read when `MEMORY.md` changes on disk. Cortex Desktop writes the same `<project>/.cortex/memory/MEMORY.md` while the CLI is running; the old one-time snapshot hid those notes until the CLI restarted.
 
 ## [1.1.28] - 2026-12-06
