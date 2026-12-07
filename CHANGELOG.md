@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.31] - 2026-12-07
+
+### Fixed
+- Starting the CLI no longer freezes on a locked or approval-gated OS keyring. Reading, writing and clearing a keyring entry ran `security` (macOS) or `secret-tool` (Linux) with no timeout, so a keychain that never answered blocked the process indefinitely. Every keyring call now has a two second budget and the `secrets.json` fallback takes over, which is what already happened when the tool was missing. `sysctl`, used for the boot id behind remote-lock ownership, is bounded the same way.
+- The macOS and Windows cross platform CI jobs now pass. macOS was hanging until GitHub cancelled it six hours later, leaving orphaned `security` processes, and Windows failed on a single assertion that expected POSIX mode `0600` from NTFS, which reports a fixed `0666` for every file. Unit tests also no longer touch the real keychain: `src/test/setup.ts` disables the keyring for the whole suite alongside the throwaway database it already provisions.
+
 ## [1.1.30] - 2026-12-07
 
 ### Added
