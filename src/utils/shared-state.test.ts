@@ -60,7 +60,11 @@ describe("remote.json", () => {
     expect(readSharedRemote().slack?.pairing).toBeUndefined();
   });
 
-  it("writes mode 0600", () => {
+  // NTFS has no POSIX permission bits. Windows reports a synthesized 0o666 for
+  // every regular file, so this asserts on the OS rather than on writeJsonAtomic
+  // (which already requests 0o600 and tolerates chmod failing). Skipped instead
+  // of relaxed: the real assertion still runs on Linux, where it means something.
+  it.skipIf(process.platform === "win32")("writes mode 0600", () => {
     updateSharedRemote("telegram", { enabled: true });
     const mode = fs.statSync(sharedPaths().remote).mode & 0o777;
     expect(mode).toBe(0o600);
