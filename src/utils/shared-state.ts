@@ -210,6 +210,16 @@ function keyringEnabled(): boolean {
   return process.env.CORTEX_DISABLE_KEYRING !== "1";
 }
 
+/**
+ * A keyring tool may never answer: `security` blocks on a locked or
+ * approval-gated macOS keychain, and `secret-tool` blocks with no D-Bus session.
+ * These calls were unbounded, so the CLI froze on start and the macOS CI job
+ * hung for six hours with orphaned `security` processes until GitHub cancelled
+ * it. The keyring is an optimisation over secrets.json, never a requirement, so
+ * a tool that misses this budget is treated exactly like one that failed.
+ */
+const KEYRING_TIMEOUT_MS = 2_000;
+
 function keyringGet(account: string): string | undefined {
   if (!keyringEnabled()) return undefined;
   try {
@@ -217,6 +227,7 @@ function keyringGet(account: string): string | undefined {
       const out = execFileSync("secret-tool", ["lookup", "service", "cortex", "username", account], {
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"],
+        timeout: KEYRING_TIMEOUT_MS,
       });
       return out.trim() || undefined;
     }
@@ -224,6 +235,7 @@ function keyringGet(account: string): string | undefined {
       const out = execFileSync("security", ["find-generic-password", "-s", "cortex", "-a", account, "-w"], {
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"],
+        timeout: KEYRING_TIMEOUT_MS,
       });
       return out.trim() || undefined;
     }
@@ -240,12 +252,14 @@ function keyringSet(account: string, value: string): boolean {
       execFileSync("secret-tool", ["store", "--label", `Cortex ${account}`, "service", "cortex", "username", account], {
         input: value,
         stdio: ["pipe", "ignore", "ignore"],
+        timeout: KEYRING_TIMEOUT_MS,
       });
       return true;
     }
     if (process.platform === "darwin") {
       execFileSync("security", ["add-generic-password", "-U", "-s", "cortex", "-a", account, "-w", value], {
         stdio: ["ignore", "ignore", "ignore"],
+        timeout: KEYRING_TIMEOUT_MS,
       });
       return true;
     }
@@ -261,10 +275,12 @@ function keyringDelete(account: string): void {
     if (process.platform === "linux") {
       execFileSync("secret-tool", ["clear", "service", "cortex", "username", account], {
         stdio: ["ignore", "ignore", "ignore"],
+        timeout: KEYRING_TIMEOUT_MS,
       });
     } else if (process.platform === "darwin") {
       execFileSync("security", ["delete-generic-password", "-s", "cortex", "-a", account], {
         stdio: ["ignore", "ignore", "ignore"],
+        timeout: KEYRING_TIMEOUT_MS,
       });
     }
   } catch {
@@ -374,7 +390,10 @@ function currentBootId(): string {
       return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf-8").trim();
     }
     if (process.platform === "darwin") {
-      return execFileSync("sysctl", ["-n", "kern.boottime"], { encoding: "utf-8" }).trim();
+      return execFileSync("sysctl", ["-n", "kern.boottime"], {
+        encoding: "utf-8",
+        timeout: KEYRING_TIMEOUT_MS,
+      }).trim();
     }
   } catch {
     /* unknown boot */
