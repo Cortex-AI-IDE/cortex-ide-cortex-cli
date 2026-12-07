@@ -41,6 +41,23 @@ export type TranscriptRowModel =
     }
   | { kind: "turn-footer"; endIndex: number; stats: TurnStats };
 
+/** A row that belongs to a continuous run of tool activity. */
+export function isToolRow(row: TranscriptRowModel): boolean {
+  if (row.kind === "group") return true;
+  if (row.kind !== "entry") return false;
+  return row.entry.type === "tool_call" || row.entry.type === "tool_result";
+}
+
+/**
+ * Blank lines above a row: none between consecutive tool rows, one everywhere
+ * else. A run of tool calls then reads as a single block, while prose and
+ * results keep the separation that makes them scannable.
+ */
+export function rowGap(previous: TranscriptRowModel | null, row: TranscriptRowModel): number {
+  if (!previous) return 0;
+  return isToolRow(previous) && isToolRow(row) ? 0 : 1;
+}
+
 const CATEGORY_BY_TOOL: Record<string, ToolCategory> = {
   bash: "commands",
   process_logs: "commands",

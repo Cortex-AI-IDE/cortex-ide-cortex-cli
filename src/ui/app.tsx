@@ -111,6 +111,7 @@ import { CodeBlock } from "./code-block";
 import { BtwOverlay, type BtwState } from "./components/btw-overlay.js";
 import { CortexSpinner } from "./components/cortex-spinner";
 import { formatTokenCount, PromptBox } from "./composer";
+import { keepTail, splitCommandOutput } from "./diff-detect";
 import { isBinaryPaste, sanitizePastedFieldText } from "./field-paste";
 import { pasteHandlerFor } from "./field-paste-handler";
 import { createFrameBatcher, STREAM_FRAME_MIN_MS, STREAM_FRAME_MS } from "./frame-batcher";
@@ -139,7 +140,7 @@ import {
 } from "./plan";
 import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } from "./project-picker";
 import { appendTag, buildTaggedPrompt, isTagsOnly, mcpTag, parsePromptTags, skillTag, tagPrefix } from "./prompt-tags";
-import { formatTurnStats, reduceRows, summarizeCounts, type TranscriptRowModel, type Verbosity } from "./rows";
+import { formatTurnStats, reduceRows, rowGap, summarizeCounts, type TranscriptRowModel, type Verbosity } from "./rows";
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
 import { buildSessionInfo, extractMcpServerNames } from "./session-info";
 import { SessionInfoPanel } from "./session-info-panel";
@@ -189,6 +190,7 @@ import {
   toolLabel,
   toolOutputBody,
   toolOutputIsExpandable,
+  toolRailTone,
   toolResultCount,
   truncateBlock,
   truncateLine,
@@ -5548,13 +5550,14 @@ function UserMessageContent({ content, t, expanded }: { content: string; t: Them
  * time, so a long chat cost several times more CPU per token than a new one.
  */
 /**
- * One row of the transcript. Every entry gets the same top margin here, so a
- * run of tool results reads as evenly spaced rows instead of touching lines.
- * Views below must not set their own marginTop for vertical rhythm.
+ * One row of the transcript. The gap above it comes from `rowGap`, which
+ * keeps a run of tool calls tight and separates everything else, so the
+ * rhythm is decided in one place and views below never set their own
+ * marginTop.
  */
-const TranscriptRow = memo(function TranscriptRow({ first, children }: { first: boolean; children: React.ReactNode }) {
+const TranscriptRow = memo(function TranscriptRow({ gap, children }: { gap: number; children: React.ReactNode }) {
   return (
-    <box marginTop={first ? 0 : 1} flexShrink={0} flexDirection="column">
+    <box marginTop={gap} flexShrink={0} flexDirection="column">
       {children}
     </box>
   );
@@ -5571,26 +5574,27 @@ const TranscriptRows = memo(function TranscriptRows({
   modeColor: string;
   expandedMessages: Set<number>;
 }) {
-  return rows.map((row, rowIdx) =>
-    row.kind === "turn-footer" ? (
-      <TranscriptRow key={`footer-${row.endIndex}`} first={rowIdx === 0}>
+  return rows.map((row, rowIdx) => {
+    const gap = rowGap(rowIdx > 0 ? rows[rowIdx - 1]! : null, row);
+    return row.kind === "turn-footer" ? (
+      <TranscriptRow key={`footer-${row.endIndex}`} gap={gap}>
         <box paddingLeft={3}>
           <text fg={t.textDim}>{formatTurnStats(row.stats)}</text>
         </box>
       </TranscriptRow>
     ) : row.kind === "group" ? (
-      <TranscriptRow key={`group-${row.startIndex}-${row.entries.length}`} first={rowIdx === 0}>
+      <TranscriptRow key={`group-${row.startIndex}-${row.entries.length}`} gap={gap}>
         <ToolGroupView t={t} modeColor={modeColor} group={row} expanded={expandedMessages.has(row.startIndex)} />
       </TranscriptRow>
     ) : (
       <TranscriptRow
         key={`${row.entry.timestamp.getTime()}-${row.entry.type}-${row.entry.remoteKey ?? ""}-${row.entry.content.slice(0, 24)}`}
-        first={rowIdx === 0}
+        gap={gap}
       >
         <MessageView entry={row.entry} t={t} modeColor={modeColor} expanded={expandedMessages.has(row.index)} />
       </TranscriptRow>
-    ),
-  );
+    );
+  });
 });
 
 const MessageView = memo(function MessageView({
@@ -5685,7 +5689,7 @@ const MessageView = memo(function MessageView({
         const lspPos = lspLine ? `:${lspLine}` : "";
         return (
           <box gap={0}>
-            <InlineTool t={t} pending={false} glyph={toolGlyph(name)}>
+            <InlineTool t={t} pending={false} toolName={name} glyph={toolGlyph(name)}>
               {`lsp ${lspOp} ${lspFile}${lspPos}`}
             </InlineTool>
             <LspResultView t={t} operation={lspOp} filePath={lspFile} position={lspPos} content={entry.content} />
@@ -5712,6 +5716,7 @@ const MessageView = memo(function MessageView({
             <InlineTool
               t={t}
               pending={false}
+              toolName={name}
               glyph={toolGlyph(name)}
               failed={failed}
               error={failed ? entry.toolResult?.error : undefined}
@@ -5766,14 +5771,14 @@ const MessageView = memo(function MessageView({
         const readPath = tryParseArg(entry.toolCall, "path") || args;
         const readLines = bodyLineCount(entry.content);
         return (
-          <InlineTool t={t} pending={false}>
+          <InlineTool t={t} pending={false} toolName={name} glyph={toolGlyph(name)}>
             {`Read ${readPath}${readLines > 0 ? ` · ${readLines} lines` : ""}`}
           </InlineTool>
         );
       }
       if (name === "search_web" || name === "search_x")
         return (
-          <InlineTool t={t} pending={false}>
+          <InlineTool t={t} pending={false} toolName={name} glyph={toolGlyph(name)}>
             {name === "search_web" ? "Web" : "X"}
             {` Search "${args}"`}
           </InlineTool>
@@ -5781,7 +5786,13 @@ const MessageView = memo(function MessageView({
 
       const genericCount = toolResultCount(name, entry.content);
       return (
-        <InlineTool t={t} pending={false} glyph={toolGlyph(name)} failed={entry.toolResult?.success === false}>
+        <InlineTool
+          t={t}
+          pending={false}
+          toolName={name}
+          glyph={toolGlyph(name)}
+          failed={entry.toolResult?.success === false}
+        >
           {withCount(name === "bash" ? args : `${name} ${args}`, genericCount)}
         </InlineTool>
       );
@@ -5843,16 +5854,17 @@ function InlineTool({
   error?: string;
   children: React.ReactNode;
 }) {
-  const icon = failed ? "✕" : (glyph ?? "→");
+  const icon = failed ? "✕" : (glyph ?? (toolName ? toolGlyph(toolName) : "→"));
+  const railColor = failed ? t.diffRemovedFg : toolRailColor(t, toolName);
   return (
     <box paddingLeft={3} flexDirection="column">
-      <text fg={failed ? t.diffRemovedFg : t.textMuted}>
+      <text fg={t.textMuted}>
         {pending && toolName ? (
           <>
             <CortexSpinner {...spinnerForTool(toolName)} background={t.background} />{" "}
           </>
         ) : (
-          `${icon} `
+          <span style={{ fg: railColor }}>{`${icon} `}</span>
         )}
         {children}
       </text>
@@ -6143,6 +6155,28 @@ function toneColor(t: Theme, tone: OutputTone): string {
 }
 
 /**
+ * The rail glyph takes a colour from the kind of work the tool did, so a
+ * transcript of tool rows can be scanned by activity before any label is
+ * read: reads are blue, edits orange, searches pink, agents teal.
+ */
+function toolRailColor(t: Theme, name: string | undefined): string {
+  switch (name ? toolRailTone(name) : "run") {
+    case "read":
+      return t.accent;
+    case "write":
+      return t.warning;
+    case "search":
+      return t.mdLinkText;
+    case "agent":
+      return t.subagentAccent;
+    case "plan":
+      return t.planTitle;
+    default:
+      return t.textMuted;
+  }
+}
+
+/**
  * A tool row plus its output. Collapsed: the last few lines with a ctrl+e
  * hint. Expanded (via the shared expandedMessages mechanism): everything.
  */
@@ -6162,28 +6196,57 @@ function ToolOutputView({
   expanded: boolean;
 }) {
   const body = toolOutputBody(content);
-  const lines = body ? body.split("\n") : [];
-  const isLong = lines.length > TOOL_OUTPUT_COLLAPSED_LINES;
-  const visible = !isLong || expanded ? body : lines.slice(-TOOL_OUTPUT_COLLAPSED_LINES).join("\n");
-  const hiddenCount = lines.length - TOOL_OUTPUT_COLLAPSED_LINES;
+  const segments = splitCommandOutput(body);
+  const totalLines = body ? body.split("\n").length : 0;
+  const overBudget = totalLines > TOOL_OUTPUT_COLLAPSED_LINES;
+  const { segments: shown, droppedLines } =
+    expanded || !overBudget ? { segments, droppedLines: 0 } : keepTail(segments, TOOL_OUTPUT_COLLAPSED_LINES);
+  // When the output carries a patch the patch is the subject: text around it
+  // drops its panel so the tinted rows are the only block on the screen.
+  const hasDiff = shown.some((segment) => segment.kind === "diff");
 
   return (
     <box gap={0}>
-      <InlineTool t={t} pending={false} glyph={toolGlyph("bash")} failed={failed} error={error}>
+      <InlineTool t={t} pending={false} toolName="bash" glyph={toolGlyph("bash")} failed={failed} error={error}>
         {label}
       </InlineTool>
       {body && !failed ? (
         <box paddingLeft={5} flexShrink={0} flexDirection="column">
-          {isLong && !expanded ? (
+          {droppedLines > 0 ? (
             <text fg={t.textDim}>
               {"ctrl+e "}
-              <span style={{ fg: t.textMuted }}>{`expand (${hiddenCount} earlier lines)`}</span>
+              <span style={{ fg: t.textMuted }}>{`expand (${droppedLines} earlier lines)`}</span>
             </text>
           ) : null}
-          <box backgroundColor={t.mdCodeBlockBg} paddingLeft={1} paddingRight={1}>
-            <ToneText t={t} text={visible} />
-          </box>
-          {isLong && expanded ? (
+          {shown.map((segment, index) =>
+            segment.kind === "diff" ? (
+              <DiffView
+                // biome-ignore lint/suspicious/noArrayIndexKey: output segments are positional and may repeat
+                key={`diff-${index}`}
+                t={t}
+                diff={{
+                  filePath: segment.filePath,
+                  patch: segment.patch,
+                  additions: segment.additions,
+                  removals: segment.removals,
+                  isNew: false,
+                }}
+                expanded={expanded}
+                paddingLeft={0}
+              />
+            ) : (
+              <box
+                // biome-ignore lint/suspicious/noArrayIndexKey: output segments are positional and may repeat
+                key={`text-${index}`}
+                backgroundColor={hasDiff ? undefined : t.mdCodeBlockBg}
+                paddingLeft={1}
+                paddingRight={1}
+              >
+                <ToneText t={t} text={segment.text} />
+              </box>
+            ),
+          )}
+          {overBudget && expanded ? (
             <text fg={t.textDim}>
               {"ctrl+e "}
               <span style={{ fg: t.textMuted }}>collapse</span>

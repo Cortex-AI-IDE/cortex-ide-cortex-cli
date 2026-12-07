@@ -13,10 +13,15 @@ export const dark = {
   selected: "#ffffff",
   selectedBg: "#2a2a2a",
   warning: "#f97316",
+  // Row tint vs content tint: the gutter that holds the sign and line number
+  // stays quiet, the code area is a step brighter, so a changed line reads as
+  // a solid block instead of a faint wash.
   diffAdded: "#1e3a1e",
+  diffAddedContent: "#2a522a",
   diffAddedFg: "#8adf8a",
   diffAddedLineNum: "#3a6a3a",
   diffRemoved: "#3a1e1e",
+  diffRemovedContent: "#522a2a",
   diffRemovedFg: "#df8a8a",
   diffRemovedLineNum: "#6a3a3a",
   // Sign column: brighter than the content colour so `+` / `-` read first,
@@ -24,6 +29,7 @@ export const dark = {
   diffSignAdded: "#b6f2b6",
   diffSignRemoved: "#f4b4b4",
   diffContext: "#161616",
+  diffContextContent: "#1b1b1b",
   diffContextFg: "#999999",
   diffLineNumber: "#555555",
   diffHeader: "#1c1c1c",
@@ -124,9 +130,11 @@ function fromPalette(p: Palette): Theme {
     selectedBg: p.selection,
     warning: p.orange,
     diffAdded: mixHex(p.green, p.bg, 0.18),
+    diffAddedContent: mixHex(p.green, p.bg, 0.34),
     diffAddedFg: p.green,
     diffAddedLineNum: mixHex(p.green, p.bg, 0.45),
     diffRemoved: mixHex(p.red, p.bg, 0.18),
+    diffRemovedContent: mixHex(p.red, p.bg, 0.34),
     diffRemovedFg: p.red,
     diffRemovedLineNum: mixHex(p.red, p.bg, 0.45),
     // Mixed toward the foreground, not the background: brighter on dark
@@ -134,6 +142,7 @@ function fromPalette(p: Palette): Theme {
     diffSignAdded: mixHex(p.green, p.fg, 0.35),
     diffSignRemoved: mixHex(p.red, p.fg, 0.35),
     diffContext: p.bgAlt,
+    diffContextContent: p.bgAlt,
     diffContextFg: p.fgDim,
     diffLineNumber: p.muted,
     diffHeader: p.surface2,

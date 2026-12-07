@@ -5,8 +5,11 @@ import {
   formatTurnStats,
   GROUP_MIN_SIZE,
   isQuietToolResult,
+  isToolRow,
   reduceRows,
+  rowGap,
   summarizeCounts,
+  type TranscriptRowModel,
 } from "./rows";
 
 function toolCall(name: string, args = "{}"): ToolCall {
@@ -202,5 +205,42 @@ describe("reduceRows", () => {
     const group = rows[1]!;
     if (group.kind !== "group") throw new Error("expected group");
     expect(group.entries.map((e) => e.index)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("rowGap", () => {
+  const entryRow = (type: ChatEntry["type"]): TranscriptRowModel => ({
+    kind: "entry",
+    index: 0,
+    entry: { type, content: "x", timestamp: new Date(0) },
+  });
+  const groupRow: TranscriptRowModel = {
+    kind: "group",
+    startIndex: 0,
+    entries: [],
+    counts: {},
+    durationMs: 0,
+  };
+
+  it("puts no gap above the first row", () => {
+    expect(rowGap(null, entryRow("assistant"))).toBe(0);
+  });
+
+  it("keeps consecutive tool rows tight", () => {
+    expect(rowGap(entryRow("tool_result"), entryRow("tool_result"))).toBe(0);
+    expect(rowGap(groupRow, entryRow("tool_call"))).toBe(0);
+    expect(rowGap(entryRow("tool_result"), groupRow)).toBe(0);
+  });
+
+  it("separates prose from tools and prose from prose", () => {
+    expect(rowGap(entryRow("assistant"), entryRow("tool_result"))).toBe(1);
+    expect(rowGap(entryRow("tool_result"), entryRow("assistant"))).toBe(1);
+    expect(rowGap(entryRow("user"), entryRow("assistant"))).toBe(1);
+  });
+
+  it("treats a grouped run as tool activity, not prose", () => {
+    expect(isToolRow(groupRow)).toBe(true);
+    expect(isToolRow(entryRow("assistant"))).toBe(false);
+    expect(isToolRow({ kind: "turn-footer", endIndex: 0, stats: { durationMs: 0, toolCount: 0 } })).toBe(false);
   });
 });

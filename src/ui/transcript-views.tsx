@@ -15,7 +15,17 @@ import { MAX_DIFF_ROWS, parsePatch, truncatePatch } from "./transcript-helpers";
 /** Below this width a side by side diff leaves both halves too narrow to read. */
 export const SPLIT_DIFF_MIN_WIDTH = 110;
 
-export function DiffView({ t, diff, expanded = false }: { t: Theme; diff: FileDiff; expanded?: boolean }) {
+export function DiffView({
+  t,
+  diff,
+  expanded = false,
+  paddingLeft = 5,
+}: {
+  t: Theme;
+  diff: FileDiff;
+  expanded?: boolean;
+  paddingLeft?: number;
+}) {
   const { width } = useTerminalDimensions();
   const rows = parsePatch(diff.patch);
   if (rows.length === 0) return null;
@@ -25,7 +35,7 @@ export function DiffView({ t, diff, expanded = false }: { t: Theme; diff: FileDi
   const split = width >= SPLIT_DIFF_MIN_WIDTH;
 
   return (
-    <box paddingLeft={5} marginTop={0} flexShrink={0}>
+    <box paddingLeft={paddingLeft} marginTop={0} flexShrink={0}>
       <box flexDirection="column">
         {/* Header: path, then the two counts in their sign colours */}
         <box backgroundColor={t.diffHeader} paddingLeft={1} paddingRight={1}>
@@ -53,6 +63,9 @@ export function DiffView({ t, diff, expanded = false }: { t: Theme; diff: FileDi
           addedBg={t.diffAdded}
           removedBg={t.diffRemoved}
           contextBg={t.diffContext}
+          addedContentBg={t.diffAddedContent}
+          removedContentBg={t.diffRemovedContent}
+          contextContentBg={t.diffContextContent}
           addedSignColor={t.diffSignAdded}
           removedSignColor={t.diffSignRemoved}
           lineNumberFg={t.diffLineNumber}

@@ -229,6 +229,39 @@ export function toolGlyph(name: string): string {
   return TOOL_GLYPHS[name] ?? "→";
 }
 
+/** What kind of work a tool does, so the rail can encode it in colour. */
+export type ToolRailTone = "read" | "write" | "run" | "search" | "agent" | "plan";
+
+const TOOL_RAIL_TONES: Record<string, ToolRailTone> = {
+  glob: "read",
+  grep: "read",
+  read_file: "read",
+  lsp: "read",
+  edit_file: "write",
+  write_file: "write",
+  generate_image: "write",
+  generate_video: "write",
+  bash: "run",
+  process_list: "run",
+  process_logs: "run",
+  process_stop: "run",
+  search_web: "search",
+  search_x: "search",
+  web_fetch: "search",
+  task: "agent",
+  delegate: "agent",
+  delegation_list: "agent",
+  delegation_read: "agent",
+  ask_user: "plan",
+  generate_plan: "plan",
+  skill: "plan",
+  todo_write: "plan",
+};
+
+export function toolRailTone(name: string): ToolRailTone {
+  return TOOL_RAIL_TONES[name] ?? "run";
+}
+
 /**
  * A finished tool's result, in a few words, so a collapsed row still reports
  * what happened: `grep pattern · 3 matches`, `glob src/** · 12 files`.

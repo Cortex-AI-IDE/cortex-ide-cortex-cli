@@ -12,6 +12,7 @@ import {
   toolLabel,
   toolOutputBody,
   toolOutputIsExpandable,
+  toolRailTone,
   toolResultCount,
   truncateBlock,
   truncateLine,
@@ -235,5 +236,22 @@ describe("text formatters", () => {
   it("flattens and truncates lines", () => {
     expect(truncateLine("a\tb\nc", 5)).toBe("a b c");
     expect(truncateLine("abcdefgh", 4)).toBe("abcd…");
+  });
+});
+
+describe("toolRailTone", () => {
+  it("groups tools by the kind of work they do", () => {
+    expect(toolRailTone("read_file")).toBe("read");
+    expect(toolRailTone("grep")).toBe("read");
+    expect(toolRailTone("edit_file")).toBe("write");
+    expect(toolRailTone("write_file")).toBe("write");
+    expect(toolRailTone("bash")).toBe("run");
+    expect(toolRailTone("web_fetch")).toBe("search");
+    expect(toolRailTone("task")).toBe("agent");
+    expect(toolRailTone("todo_write")).toBe("plan");
+  });
+
+  it("falls back to run for an unknown tool", () => {
+    expect(toolRailTone("some_future_tool")).toBe("run");
   });
 });
