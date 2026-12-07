@@ -19,6 +19,10 @@ export const dark = {
   diffRemoved: "#3a1e1e",
   diffRemovedFg: "#df8a8a",
   diffRemovedLineNum: "#6a3a3a",
+  // Sign column: brighter than the content colour so `+` / `-` read first,
+  // before the reader decodes a background tint.
+  diffSignAdded: "#b6f2b6",
+  diffSignRemoved: "#f4b4b4",
   diffContext: "#161616",
   diffContextFg: "#999999",
   diffLineNumber: "#555555",
@@ -125,6 +129,10 @@ function fromPalette(p: Palette): Theme {
     diffRemoved: mixHex(p.red, p.bg, 0.18),
     diffRemovedFg: p.red,
     diffRemovedLineNum: mixHex(p.red, p.bg, 0.45),
+    // Mixed toward the foreground, not the background: brighter on dark
+    // themes, darker on light themes, so the sign always has the most contrast.
+    diffSignAdded: mixHex(p.green, p.fg, 0.35),
+    diffSignRemoved: mixHex(p.red, p.fg, 0.35),
     diffContext: p.bgAlt,
     diffContextFg: p.fgDim,
     diffLineNumber: p.muted,

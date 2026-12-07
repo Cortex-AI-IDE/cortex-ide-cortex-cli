@@ -1,4 +1,5 @@
 import type { ChatEntry, ToolCall } from "../types/index";
+import { cleanToolOutput } from "./ansi";
 
 /**
  * Pure helpers shared by the transcript views. No React, no terminal: these
@@ -13,7 +14,6 @@ export type DiffRow =
   | { kind: "separator"; count: number };
 
 export const MAX_DIFF_ROWS = 20;
-export const LINE_NUM_WIDTH = 4;
 export const TOOL_OUTPUT_COLLAPSED_LINES = 8;
 
 export function parsePatch(patch: string): DiffRow[] {
@@ -65,9 +65,43 @@ export function diffIsExpandable(entry: ChatEntry): boolean {
   return parsePatch(patch).length > MAX_DIFF_ROWS;
 }
 
-/** Strip the bash tool's no-output placeholder; empty means nothing to show. */
+/**
+ * Trim a patch to its first `maxRows` body lines, keeping the file header and
+ * the first hunk header, so a long edit stays inside the transcript budget.
+ * A prefix like this still parses: the diff library reads lines rather than
+ * trusting the hunk counts. Multi hunk patches are cut at the first hunk,
+ * which is exactly what `hidden` reports.
+ */
+export function truncatePatch(patch: string, maxRows: number): { patch: string; hidden: number } {
+  const lines = patch.split("\n");
+  const kept: string[] = [];
+  let keptRows = 0;
+  let totalRows = 0;
+  let bodyStarted = false;
+
+  for (const line of lines) {
+    if (!bodyStarted) {
+      kept.push(line);
+      if (line.startsWith("@@")) bodyStarted = true;
+      continue;
+    }
+    const isBody = line.startsWith("+") || line.startsWith("-") || line.startsWith(" ");
+    if (!isBody) continue;
+    totalRows++;
+    if (keptRows < maxRows) {
+      kept.push(line);
+      keptRows++;
+    }
+  }
+
+  return { patch: kept.join("\n"), hidden: Math.max(0, totalRows - keptRows) };
+}
+
+/** Strip the bash tool's no-output placeholder; empty means nothing to show.
+ * Shell text is normalised first, so colour codes and overwritten progress
+ * lines never reach the transcript or skew the line count. */
 export function toolOutputBody(content: string): string {
-  const trimmed = content.trim();
+  const trimmed = cleanToolOutput(content).trim();
   if (!trimmed || trimmed === "Command executed successfully (no output)" || trimmed === "Success") return "";
   return trimmed;
 }
@@ -87,11 +121,23 @@ export function truncateBlock(text: string, maxLines: number): string {
   return [...lines.slice(0, maxLines), `… ${lines.length - maxLines} more lines`].join("\n");
 }
 
+/**
+ * Line count of a file body, ignoring shell noise and one trailing newline.
+ * Used for the inline `Read path · 148 lines` row, so a read reports its size
+ * without the body being rendered.
+ */
+export function bodyLineCount(content: string): number {
+  const lines = cleanToolOutput(content).split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.filter((line) => line.trim().length > 0).length;
+}
+
 export function toolArgs(tc?: ToolCall): string {
   if (!tc) return "";
   try {
     const a = JSON.parse(tc.function.arguments);
     if (tc.function.name === "bash") return a.command || "";
+    if (tc.function.name === "grep" || tc.function.name === "glob") return a.pattern || "";
     if (tc.function.name === "read_file" || tc.function.name === "write_file" || tc.function.name === "edit_file")
       return a.path || "";
     if (tc.function.name === "generate_image" || tc.function.name === "generate_video") return a.prompt || "";
@@ -147,6 +193,94 @@ export function toolLabel(tc: ToolCall): string {
   if (tc.function.name === "todo_write") return "Updating tasks";
   if (tc.function.name === "ask_user") return "Asking you a question";
   return `${tc.function.name} ${args}`.trim();
+}
+
+/**
+ * The glyph in a tool row's icon column. One character each, so labels in a
+ * long transcript share a left edge; the glyph says which kind of tool ran
+ * before the label is read.
+ */
+const TOOL_GLYPHS: Record<string, string> = {
+  ask_user: "?",
+  bash: "$",
+  delegate: "◆",
+  delegation_list: "◆",
+  delegation_read: "◆",
+  edit_file: "←",
+  generate_image: "▣",
+  generate_video: "▣",
+  glob: "✱",
+  grep: "✱",
+  lsp: "⌖",
+  process_list: "▤",
+  process_logs: "▤",
+  process_stop: "▤",
+  read_file: "→",
+  search_web: "✱",
+  search_x: "✱",
+  skill: "✦",
+  task: "◆",
+  todo_write: "≡",
+  web_fetch: "⇣",
+  write_file: "←",
+};
+
+export function toolGlyph(name: string): string {
+  return TOOL_GLYPHS[name] ?? "→";
+}
+
+/**
+ * A finished tool's result, in a few words, so a collapsed row still reports
+ * what happened: `grep pattern · 3 matches`, `glob src/** · 12 files`.
+ */
+export function toolResultCount(name: string, content: string): string {
+  const body = cleanToolOutput(content).trim();
+  if (!body) return "";
+
+  if (name === "grep") {
+    const found = body.match(/^Found (\d+) match(?:es)?/);
+    if (found) return `${found[1]} ${found[1] === "1" ? "match" : "matches"}`;
+    if (body.startsWith("No matches found")) return "0 matches";
+    return "";
+  }
+
+  if (name === "glob") {
+    if (body.startsWith("No files matched")) return "0 files";
+    const files = body.split("\n").filter((line) => line.trim().length > 0).length;
+    return `${files} ${files === 1 ? "file" : "files"}`;
+  }
+
+  if (name === "read_file") {
+    const lines = bodyLineCount(body);
+    return lines > 0 ? `${lines} lines` : "";
+  }
+
+  return "";
+}
+
+/** Append a result count to a label, keeping the row clean when there is none. */
+export function withCount(label: string, count: string): string {
+  return count ? `${label} · ${count}` : label;
+}
+
+/**
+ * One readable line out of a thinking block. Takes the first non-empty line,
+ * flattens its whitespace, and cuts at a word boundary: a plain character
+ * slice lands mid word and reads as broken text.
+ */
+export function reasoningSummary(text: string, maxChars = 110): string {
+  const firstLine = text.split("\n").find((line) => line.trim().length > 0) ?? "";
+  const flat = firstLine.replace(/\s+/g, " ").trim();
+  if (flat.length <= maxChars) return flat;
+  const cut = flat.slice(0, maxChars);
+  const lastSpace = cut.lastIndexOf(" ");
+  const body = lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut;
+  return `${body.trimEnd()}…`;
+}
+
+/** Non-empty lines in a thinking block, so the row can say how much is there. */
+export function reasoningLineCount(text: string): number {
+  return text.split("\n").filter((line) => line.trim().length > 0).length;
 }
 
 export function compactTaskLabel(label: string): string {

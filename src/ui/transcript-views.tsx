@@ -1,6 +1,10 @@
+import { useTerminalDimensions } from "@opentui/react";
 import type { FileDiff, ToolResult } from "../types/index";
+import { CodeBlock } from "./code-block";
+import { filetypeFor } from "./filetype";
+import { syntaxStyleFor } from "./syntax-style";
 import type { Theme } from "./theme";
-import { LINE_NUM_WIDTH, MAX_DIFF_ROWS, parsePatch } from "./transcript-helpers";
+import { MAX_DIFF_ROWS, parsePatch, truncatePatch } from "./transcript-helpers";
 
 /**
  * Rich transcript views extracted from app.tsx. Each view is self-contained:
@@ -8,73 +12,60 @@ import { LINE_NUM_WIDTH, MAX_DIFF_ROWS, parsePatch } from "./transcript-helpers"
  * rendering details.
  */
 
+/** Below this width a side by side diff leaves both halves too narrow to read. */
+export const SPLIT_DIFF_MIN_WIDTH = 110;
+
 export function DiffView({ t, diff, expanded = false }: { t: Theme; diff: FileDiff; expanded?: boolean }) {
+  const { width } = useTerminalDimensions();
   const rows = parsePatch(diff.patch);
   if (rows.length === 0) return null;
 
-  const truncated = rows.length > MAX_DIFF_ROWS && !expanded;
-  const visible = truncated ? rows.slice(0, MAX_DIFF_ROWS) : rows;
-
-  const pad = (n: number | undefined) =>
-    n !== undefined ? String(n).padStart(LINE_NUM_WIDTH) : " ".repeat(LINE_NUM_WIDTH);
+  const overBudget = rows.length > MAX_DIFF_ROWS && !expanded;
+  const shown = overBudget ? truncatePatch(diff.patch, MAX_DIFF_ROWS) : { patch: diff.patch, hidden: 0 };
+  const split = width >= SPLIT_DIFF_MIN_WIDTH;
 
   return (
     <box paddingLeft={5} marginTop={0} flexShrink={0}>
       <box flexDirection="column">
-        {/* Header */}
+        {/* Header: path, then the two counts in their sign colours */}
         <box backgroundColor={t.diffHeader} paddingLeft={1} paddingRight={1}>
           <text>
             <span style={{ fg: t.diffHeaderFg }}>{diff.filePath}</span>
             <span style={{ fg: t.textDim }}>{"  "}</span>
-            <span style={{ fg: t.diffRemovedFg }}>{`-${diff.removals}`}</span>
-            <span style={{ fg: t.textDim }}> </span>
-            <span style={{ fg: t.diffAddedFg }}>{`+${diff.additions}`}</span>
+            <span style={{ fg: t.diffSignRemoved }}>{diff.removals > 0 ? "-" : ""}</span>
+            <span style={{ fg: t.diffRemovedFg }}>{diff.removals > 0 ? String(diff.removals) : ""}</span>
+            <span style={{ fg: t.textDim }}>{diff.removals > 0 && diff.additions > 0 ? " " : ""}</span>
+            <span style={{ fg: t.diffSignAdded }}>{diff.additions > 0 ? "+" : ""}</span>
+            <span style={{ fg: t.diffAddedFg }}>{diff.additions > 0 ? String(diff.additions) : ""}</span>
           </text>
         </box>
 
-        {/* Rows */}
-        {visible.map((row, i) => {
-          if (row.kind === "separator") {
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: separator rows lack unique identifiers
-              <box key={`sep-${i}`} backgroundColor={t.diffSeparator} paddingLeft={1}>
-                <text fg={t.diffSeparatorFg}>
-                  {"⌃  "}
-                  {row.count}
-                  {" unmodified lines"}
-                </text>
-              </box>
-            );
-          }
-          if (row.kind === "removed") {
-            return (
-              <box key={`rm-${row.oldNum}`} backgroundColor={t.diffRemoved} flexDirection="row">
-                <text fg={t.diffRemovedLineNum}>{pad(row.oldNum)}</text>
-                <text fg={t.diffRemovedFg}>{` ${row.text}`}</text>
-              </box>
-            );
-          }
-          if (row.kind === "added") {
-            return (
-              <box key={`add-${row.newNum}`} backgroundColor={t.diffAdded} flexDirection="row">
-                <text fg={t.diffAddedLineNum}>{pad(row.newNum)}</text>
-                <text fg={t.diffAddedFg}>{` ${row.text}`}</text>
-              </box>
-            );
-          }
-          return (
-            <box key={`ctx-${row.oldNum}`} backgroundColor={t.diffContext} flexDirection="row">
-              <text fg={t.diffLineNumber}>{pad(row.oldNum)}</text>
-              <text fg={t.diffContextFg}>{` ${row.text}`}</text>
-            </box>
-          );
-        })}
+        {/* Body: the renderer owns the sign column, line numbers and highlighting */}
+        <diff
+          diff={shown.patch}
+          filetype={filetypeFor(diff.filePath)}
+          flexShrink={0}
+          fg={t.text}
+          syntaxStyle={syntaxStyleFor(t)}
+          view={split ? "split" : "unified"}
+          showLineNumbers={true}
+          wrapMode="word"
+          addedBg={t.diffAdded}
+          removedBg={t.diffRemoved}
+          contextBg={t.diffContext}
+          addedSignColor={t.diffSignAdded}
+          removedSignColor={t.diffSignRemoved}
+          lineNumberFg={t.diffLineNumber}
+          lineNumberBg={t.diffContext}
+          addedLineNumberBg={t.diffAddedLineNum}
+          removedLineNumberBg={t.diffRemovedLineNum}
+        />
 
-        {truncated && (
+        {shown.hidden > 0 && (
           <box backgroundColor={t.diffSeparator} paddingLeft={1}>
             <text fg={t.diffSeparatorFg}>
               {"⌃  "}
-              {rows.length - MAX_DIFF_ROWS}
+              {shown.hidden}
               {" more lines · "}
               <span style={{ fg: t.textDim }}>{"ctrl+e "}</span>
               {"expand"}
@@ -109,10 +100,6 @@ export function LspResultView({
   position: string;
   content: string;
 }) {
-  const body = content.trim();
-  const lines = body.split("\n");
-  const truncated = lines.length > MAX_LSP_RESULT_LINES;
-  const visible = truncated ? lines.slice(0, MAX_LSP_RESULT_LINES).join("\n") : body;
   const label = `${operation} ${filePath}${position}`;
 
   return (
@@ -125,18 +112,9 @@ export function LspResultView({
             <span style={{ fg: t.diffHeaderFg }}>{label}</span>
           </text>
         </box>
-        <box backgroundColor={t.mdCodeBlockBg} paddingLeft={1} paddingRight={1}>
-          <text fg={t.mdCodeBlockFg}>{visible}</text>
+        <box paddingLeft={1} paddingRight={1} flexShrink={0}>
+          <CodeBlock t={t} content={content} filePath={filePath} maxLines={MAX_LSP_RESULT_LINES} />
         </box>
-        {truncated && (
-          <box backgroundColor={t.diffSeparator} paddingLeft={1}>
-            <text fg={t.diffSeparatorFg}>
-              {"⌃  "}
-              {lines.length - MAX_LSP_RESULT_LINES}
-              {" more lines"}
-            </text>
-          </box>
-        )}
       </box>
     </box>
   );

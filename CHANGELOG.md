@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Diffs in the transcript are drawn by OpenTUI's diff renderer instead of hand-built text rows: side by side above 110 columns and unified below, with line numbers, a sign column and syntax highlighting picked from the file path. A patch that exceeds the transcript budget is cut after its first hunk and reports the exact number of hidden lines, so `ctrl+e` still expands the whole thing.
+- `src/ui/filetype.ts` maps a path to a language (`tsx`, `python`, `dockerfile`, `make`, …) and returns an empty string rather than guessing, so an unknown file renders as plain text.
+
+### Fixed
+- Shell output no longer leaks terminal control codes into the transcript. A command that prints colour (`ls --color`, `git --color`, `npm test`) used to leave raw escape sequences in the tool result, and a progress bar written with carriage returns showed every frame at once. Both are normalised before rendering and before any line count, so bash failures, process logs, markdown tool results and LSP results agree with what was on screen, and the collapse threshold is measured on clean text.
+- Diff counts with only one side changed no longer print an empty half (`-0` / `+0`); the zero is dropped and the two counts keep their sign colours.
+
+### Changed
+- Syntax highlighting styles are built once per theme and shared by markdown fences, diff bodies and code previews. Previously each markdown render allocated a fresh style object, so the same file could highlight differently depending on where it appeared.
+
 ## [1.1.29] - 2026-12-06
 
 ### Fixed

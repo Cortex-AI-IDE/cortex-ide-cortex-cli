@@ -106,6 +106,8 @@ import {
   SubagentEditorModal,
   SubagentsBrowserModal,
 } from "./agents-modal";
+import { cleanToolOutput } from "./ansi";
+import { CodeBlock } from "./code-block";
 import { BtwOverlay, type BtwState } from "./components/btw-overlay.js";
 import { CortexSpinner } from "./components/cortex-spinner";
 import { formatTokenCount, PromptBox } from "./composer";
@@ -125,6 +127,7 @@ import { Markdown, StreamingMarkdown } from "./markdown";
 import { buildMcpBrowseRows, McpBrowserModal, McpEditorModal } from "./mcp-modal";
 import { createEmptyMcpEditorDraft, type McpEditorDraft, type McpEditorField } from "./mcp-modal-types";
 import { anchorRowIndex, buildTurnAnchors, findInRows, nextMatchIndex } from "./navigation";
+import { classifyOutput, type OutputTone, toneIsWorthIt } from "./output-tone";
 import {
   askToPlanQuestions,
   formatPlanAnswers,
@@ -175,16 +178,22 @@ import { getCompactTuiSelectionText } from "./terminal-selection-text";
 import { DEFAULT_THEME_ID, isKnownThemeId, resolveTheme, THEME_OPTIONS, type Theme } from "./theme";
 import { AskAnswersView, TodoPanel, TodoUpdateLine } from "./todo-panel";
 import {
+  bodyLineCount,
   compactTaskLabel,
   diffIsExpandable,
+  reasoningLineCount,
+  reasoningSummary,
   TOOL_OUTPUT_COLLAPSED_LINES,
   toolArgs,
+  toolGlyph,
   toolLabel,
   toolOutputBody,
   toolOutputIsExpandable,
+  toolResultCount,
   truncateBlock,
   truncateLine,
   tryParseArg,
+  withCount,
 } from "./transcript-helpers";
 import { DiffView, LspDiagnosticsView, LspResultView } from "./transcript-views";
 
@@ -220,6 +229,9 @@ function HomeLockup({ t }: { t: Theme }) {
     </box>
   );
 }
+
+/** Below this width the session panel stays hidden unless the user asks for it. */
+const SESSION_PANEL_MIN_WIDTH = 110;
 
 const SPLIT = {
   topLeft: "",
@@ -700,8 +712,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findIndex, setFindIndex] = useState(-1);
-  /** Session info panel (ctrl+b): context, cost, LSP, cwd/branch and version. */
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  /**
+   * Session info panel (ctrl+b): context, cost, LSP, cwd/branch and version.
+   * `null` follows the terminal width, so the panel opens by itself on a wide
+   * terminal: a panel the user has to discover is one most users never see.
+   * The first ctrl+b pins an explicit choice and stops the auto behaviour.
+   */
+  const [panelChoice, setPanelChoice] = useState<boolean | null>(null);
   const [activeSubagent, setActiveSubagent] = useState<SubagentStatus | null>(null);
   const [pqs, setPqs] = useState<PlanQuestionsState>(initialPlanQuestionsState());
   const pasteCounterRef = useRef(0);
@@ -711,6 +728,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const inputRef = useRef<TextareaRenderable>(null);
   const scrollRef = useRef<ScrollBoxRenderable>(null);
   const { width, height } = useTerminalDimensions();
+  /** Wide enough to keep the transcript readable beside a 32 cell panel. */
+  const sidebarOpen = panelChoice ?? width >= SESSION_PANEL_MIN_WIDTH;
   const processedInitial = useRef(false);
   const contentAccRef = useRef("");
   const reasoningAccRef = useRef("");
@@ -4488,7 +4507,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       if (key.name === "b" && key.ctrl) {
         // Toggle the session info panel (context, cost, LSP, cwd/branch, version).
         key.preventDefault();
-        setSidebarOpen((open) => !open);
+        setPanelChoice(!sidebarOpen);
         return;
       }
       if (key.ctrl && (key.name === "up" || key.name === "down") && turnAnchors.length > 0) {
@@ -4692,6 +4711,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       turnAnchors,
       jumpToRow,
       messages,
+      sidebarOpen,
     ],
   );
   useKeyboard(handleKey);
@@ -4920,9 +4940,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                     flexShrink={0}
                     flexDirection="column"
                   >
-                    <text
-                      fg={t.textDim}
-                    >{`Thought: ${streamReasoning.slice(0, 120)}${streamReasoning.length > 120 ? "…" : ""}`}</text>
+                    <text>
+                      <span style={{ fg: t.textDim }}>{"Thinking  "}</span>
+                      <span style={{ fg: t.textMuted }}>{reasoningSummary(streamReasoning)}</span>
+                      {reasoningLineCount(streamReasoning) > 1 ? (
+                        <span style={{ fg: t.textDim }}>{`  ${reasoningLineCount(streamReasoning)} lines`}</span>
+                      ) : null}
+                    </text>
                   </box>
                 )}
                 {/* Streaming assistant content */}
@@ -5661,7 +5685,7 @@ const MessageView = memo(function MessageView({
         const lspPos = lspLine ? `:${lspLine}` : "";
         return (
           <box gap={0}>
-            <InlineTool t={t} pending={false}>
+            <InlineTool t={t} pending={false} glyph={toolGlyph(name)}>
               {`lsp ${lspOp} ${lspFile}${lspPos}`}
             </InlineTool>
             <LspResultView t={t} operation={lspOp} filePath={lspFile} position={lspPos} content={entry.content} />
@@ -5680,12 +5704,26 @@ const MessageView = memo(function MessageView({
         const filePath = diff?.filePath || tryParseArg(entry.toolCall, "path") || args;
         const label = name === "write_file" ? `Write ${filePath}` : `Edit ${filePath}`;
         const failed = entry.toolResult?.success === false;
+        // A new file already lists every line in the diff, so a code preview
+        // only appears when there is no diff to show.
+        const written = !diff && name === "write_file" ? tryParseArg(entry.toolCall, "content") : "";
         return (
           <box gap={0}>
-            <InlineTool t={t} pending={false} failed={failed} error={failed ? entry.toolResult?.error : undefined}>
+            <InlineTool
+              t={t}
+              pending={false}
+              glyph={toolGlyph(name)}
+              failed={failed}
+              error={failed ? entry.toolResult?.error : undefined}
+            >
               {label}
             </InlineTool>
             {diff && <DiffView t={t} diff={diff} expanded={expanded} />}
+            {written ? (
+              <box paddingLeft={5} marginTop={1} flexShrink={0}>
+                <CodeBlock t={t} content={written} filePath={filePath} expanded={expanded} />
+              </box>
+            ) : null}
             {(entry.toolResult?.lspDiagnostics?.length ?? 0) > 0 && (
               <LspDiagnosticsView t={t} diagnostics={entry.toolResult?.lspDiagnostics ?? []} />
             )}
@@ -5724,8 +5762,15 @@ const MessageView = memo(function MessageView({
         );
       }
 
-      if (name === "read_file")
-        return <InlineTool t={t} pending={false}>{`Read ${tryParseArg(entry.toolCall, "path") || args}`}</InlineTool>;
+      if (name === "read_file") {
+        const readPath = tryParseArg(entry.toolCall, "path") || args;
+        const readLines = bodyLineCount(entry.content);
+        return (
+          <InlineTool t={t} pending={false}>
+            {`Read ${readPath}${readLines > 0 ? ` · ${readLines} lines` : ""}`}
+          </InlineTool>
+        );
+      }
       if (name === "search_web" || name === "search_x")
         return (
           <InlineTool t={t} pending={false}>
@@ -5734,9 +5779,10 @@ const MessageView = memo(function MessageView({
           </InlineTool>
         );
 
+      const genericCount = toolResultCount(name, entry.content);
       return (
-        <InlineTool t={t} pending={false} failed={entry.toolResult?.success === false}>
-          {name === "bash" ? args : `${name} ${args}`}
+        <InlineTool t={t} pending={false} glyph={toolGlyph(name)} failed={entry.toolResult?.success === false}>
+          {withCount(name === "bash" ? args : `${name} ${args}`, genericCount)}
         </InlineTool>
       );
     }
@@ -5774,10 +5820,17 @@ function BusyIndicator({ t, startedAt }: { t: Theme; startedAt: number }) {
   return <ShimmerText t={t} text={label} />;
 }
 
+/**
+ * One tool row. The icon column is always two cells: a spinner while the tool
+ * runs, `✕` on failure, otherwise the tool's own glyph. A fixed column means a
+ * transcript of twenty calls has one left edge instead of a ragged one, and a
+ * row does not shift when it finishes.
+ */
 function InlineTool({
   t,
   pending,
   toolName,
+  glyph,
   failed,
   error,
   children,
@@ -5785,10 +5838,12 @@ function InlineTool({
   t: Theme;
   pending: boolean;
   toolName?: string;
+  glyph?: string;
   failed?: boolean;
   error?: string;
   children: React.ReactNode;
 }) {
+  const icon = failed ? "✕" : (glyph ?? "→");
   return (
     <box paddingLeft={3} flexDirection="column">
       <text fg={failed ? t.diffRemovedFg : t.textMuted}>
@@ -5796,16 +5851,14 @@ function InlineTool({
           <>
             <CortexSpinner {...spinnerForTool(toolName)} background={t.background} />{" "}
           </>
-        ) : failed ? (
-          "✕ "
         ) : (
-          "→ "
+          `${icon} `
         )}
         {children}
       </text>
       {failed && error ? (
         <box paddingLeft={2}>
-          <text fg={t.diffRemovedFg}>{error}</text>
+          <text fg={t.diffRemovedFg}>{cleanToolOutput(error)}</text>
         </box>
       ) : null}
     </box>
@@ -5980,7 +6033,7 @@ function formatScheduleDetails(schedule: StoredSchedule, daemonStatus: ScheduleD
 }
 
 function ProcessLogsView({ t, content }: { t: Theme; content: string }) {
-  const lines = content.split("\n");
+  const lines = cleanToolOutput(content).split("\n");
   const header = lines[0] || "";
   const body = lines.slice(1).join("\n").trim();
 
@@ -6047,6 +6100,49 @@ function ToolGroupView({
 }
 
 /**
+ * A command's output, coloured by what each line means: a passing test, a
+ * failed one, an added or removed diff line, a compiler complaint. Blocks over
+ * the tone budget render as one plain text node, so a huge output costs the
+ * same as before.
+ */
+function ToneText({ t, text }: { t: Theme; text: string }) {
+  const lines = text.split("\n");
+  if (!toneIsWorthIt(lines.length)) return <text fg={t.mdCodeBlockFg}>{text}</text>;
+  const tones = classifyOutput(text);
+
+  return (
+    <text>
+      {lines.map((line, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: output lines are positional and may repeat
+        <span key={i} style={{ fg: toneColor(t, tones[i] ?? "plain") }}>
+          {line}
+          {i < lines.length - 1 ? "\n" : ""}
+        </span>
+      ))}
+    </text>
+  );
+}
+
+function toneColor(t: Theme, tone: OutputTone): string {
+  switch (tone) {
+    case "added":
+    case "success":
+      return t.diffAddedFg;
+    case "removed":
+    case "failure":
+      return t.diffRemovedFg;
+    case "hunk":
+      return t.accent;
+    case "warning":
+      return t.warning;
+    case "info":
+      return t.textDim;
+    default:
+      return t.mdCodeBlockFg;
+  }
+}
+
+/**
  * A tool row plus its output. Collapsed: the last few lines with a ctrl+e
  * hint. Expanded (via the shared expandedMessages mechanism): everything.
  */
@@ -6073,7 +6169,7 @@ function ToolOutputView({
 
   return (
     <box gap={0}>
-      <InlineTool t={t} pending={false} failed={failed} error={error}>
+      <InlineTool t={t} pending={false} glyph={toolGlyph("bash")} failed={failed} error={error}>
         {label}
       </InlineTool>
       {body && !failed ? (
@@ -6085,7 +6181,7 @@ function ToolOutputView({
             </text>
           ) : null}
           <box backgroundColor={t.mdCodeBlockBg} paddingLeft={1} paddingRight={1}>
-            <text fg={t.mdCodeBlockFg}>{visible}</text>
+            <ToneText t={t} text={visible} />
           </box>
           {isLong && expanded ? (
             <text fg={t.textDim}>
@@ -6106,7 +6202,7 @@ function ToolTextOutputView({ t, label, content }: { t: Theme; label: string; co
         {label}
       </InlineTool>
       <box paddingLeft={5} marginTop={1} flexShrink={0}>
-        <Markdown content={content} t={t} />
+        <Markdown content={cleanToolOutput(content)} t={t} />
       </box>
     </box>
   );
@@ -6144,7 +6240,7 @@ function MediaToolResultView({ t, label, toolResult }: { t: Theme; label: string
       </InlineTool>
       {toolResult.output ? (
         <box paddingLeft={5} marginTop={1} flexShrink={0}>
-          <Markdown content={toolResult.output} t={t} />
+          <Markdown content={cleanToolOutput(toolResult.output)} t={t} />
         </box>
       ) : null}
       {media.length > 0 ? (
