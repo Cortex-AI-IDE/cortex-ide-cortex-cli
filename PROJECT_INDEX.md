@@ -2,7 +2,7 @@
 
 > Indexed: **2026-12-06** against the live tree. Previous pass 2026-12-02 at v1.1.12.
 > Workspace: `/mnt/cortex-hdd/cortex_linux/cortex/cortex_cli` (NTFS external HDD, writable)
-> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.29** (`package.json`), tag `cortex@1.1.29`
+> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.30** (`package.json`), tag `cortex@1.1.30`
 > VCS: git, branch **`main`**, HEAD `cc568f1` *"Release 1.1.27: brand title, session panel, radar spinners, faster startup and streaming"* (2026-12-06), **42 commits**, **1,322 tracked files**. Fifteen releases shipped since the last index (1.1.13 → 1.1.27); the Slack channel is added and uncommitted (12 paths).
 > Sibling projects: `../cortex-djnago-main/` (the Django server this CLI talks to), `../cortex_desktop_linux/cortex_desktop_linux/` (the desktop IDE it shares account state and project layout with)
 > Workspace level index: `../PROJECT_INDEX.md` covers all three halves and the wire contract between them
@@ -62,6 +62,7 @@ Largest single files: `src/ui/app.tsx` **6,610 L**, `src/agent/agent.ts` **3,445
 
 | Version | Date | What shipped |
 |---|---|---|
+| 1.1.30 | 2026-12-07 | Transcript diffs use OpenTUI's diff renderer (side by side above 110 columns), shell output that contains a patch is rendered as a diff, terminal control codes are stripped from tool output, tool rail glyphs are coloured by activity, and consecutive tool rows form one block |
 | 1.1.29 | 2026-12-06 | MiMo `tp-` token-plan keys use the token-plan host; shared provider keys under 8 characters are ignored; project memory is re-read when Desktop updates `MEMORY.md` |
 | 1.1.28 | 2026-12-06 | Shared state with Desktop (`remote.json`, `secrets.json`, `mcp.json`, `skills_state.json`, `preferences.json`), provider-key sharing, first-come bridge locks with Take over, MCP/skills parity, Slack channel and voice clips, and Skills/MCP rows in the Ctrl+B session panel; xAI/custom providers, xAI tools and the Batch API removed |
 | 1.1.27 | 2026-12-06 | Terminal title `Cortex CLI — <folder>`; right-hand session panel (context, cost, LSP, cwd, branch, version) toggled with Ctrl+B; `--debug` traces; radar-sweep tool spinners; background catalog refresh at startup; frame-batched streaming and memoised transcript rows |
