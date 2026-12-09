@@ -1,9 +1,9 @@
 # Cortex CLI: Project Index
 
-> Indexed: **2026-12-06** against the live tree. Previous pass 2026-12-02 at v1.1.12.
+> Indexed: **2026-12-09** against the live tree. Previous pass 2026-12-06 at v1.1.30.
 > Workspace: `/mnt/cortex-hdd/cortex_linux/cortex/cortex_cli` (NTFS external HDD, writable)
-> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.30** (`package.json`), tag `cortex@1.1.30`
-> VCS: git, branch **`main`**, HEAD `cc568f1` *"Release 1.1.27: brand title, session panel, radar spinners, faster startup and streaming"* (2026-12-06), **42 commits**, **1,322 tracked files**. Fifteen releases shipped since the last index (1.1.13 → 1.1.27); the Slack channel is added and uncommitted (12 paths).
+> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.32** (`package.json`), tag `cortex@1.1.32`
+> VCS: git, branch **`main`**, **1,3xx tracked files**. macOS and Linux only: Windows support was removed in 1.1.32.
 > Sibling projects: `../cortex-djnago-main/` (the Django server this CLI talks to), `../cortex_desktop_linux/cortex_desktop_linux/` (the desktop IDE it shares account state and project layout with)
 > Workspace level index: `../PROJECT_INDEX.md` covers all three halves and the wire contract between them
 
@@ -22,8 +22,8 @@ A terminal AI coding agent written in **TypeScript and React for the terminal**,
 | Keys | BYOK, one key per provider, saved in `~/.cortex/cli/user-settings.json`; dynamic providers use `CORTEX_DYN_<SLUG>_KEY`. Keys never leave the machine |
 | Account | Optional. `cortex login` writes `~/.cortex/auth.json` — the same file Cortex Desktop uses, so one sign-in covers both and they count as one device |
 | Plan | $5/month or $49/year. Gates only the hosted services: Telegram and Slack bridges, Telegram voice notes, web search and web fetch |
-| Distribution | Five binaries (linux x64/arm64, darwin arm64/x64, windows x64), npm `@cortex-ide/cli`, Homebrew tap, and `curl | bash` installers served by the Django server |
-| Tests | **127** vitest files under `src/` + 3 under `scripts/`, **1093** tests. CI runs the suite with v8 coverage on Ubuntu (floor: statements 59 / branches 49 / functions 63 / lines 60) and now blocks on macOS and Windows too |
+| Distribution | Four binaries (linux x64/arm64, darwin arm64/x64), npm `@cortex-ide/cli`, Homebrew tap, and the `curl | bash` installer served by the Django server |
+| Tests | **134** vitest files under `src/` + 3 under `scripts/`, **1135** tests. CI runs the suite with v8 coverage on Ubuntu (floor: statements 59 / branches 49 / functions 63 / lines 60) and now blocks on macOS too |
 | Licence | MIT |
 
 ### Code size (live count, 2026-12-06)
@@ -146,7 +146,7 @@ graph TD
         S3["/api/v1/auth/* and /billing/subscription/"]
         S4["/api/v1/proxy/chat/ (voice)"]
         S5["/api/v1/cli/version/"]
-        S6["/install, /install.ps1, /cli/download/*"]
+        S6["/install, /cli/download/*"]
     end
 
     BOOT --> CMD
@@ -195,7 +195,7 @@ src/
 │   ├── tools.ts                 # 1,058 L: every tool definition and its execute()
 │   ├── models.ts                # model metadata, reasoning effort, context windows
 ├── tools/
-│   ├── bash.ts + shell.ts       # 652 L: shell execution, background processes, Git Bash/PowerShell
+│   ├── bash.ts + shell.ts       # shell execution, background processes, /bin/sh resolution
 │   ├── file.ts                  # read_file / write_file / edit_file with diff output
 │   ├── tool-output.ts           # cap 2,000 lines / 50 KB, spill to ~/.cortex/cli/tool-output/
 │   ├── grep.ts, glob.ts         # ripgrep-backed search, gitignore-aware glob
@@ -347,8 +347,8 @@ Defined in `src/llm/tools.ts`. Provider-dependent entries are added or deleted f
 | `GET /api/v1/billing/subscription/` | bearer | `account/subscription.ts` | Plan refresh |
 | `POST /api/v1/proxy/chat/` (`service` = transcription) | licence key | `account/voice.ts` | Telegram voice notes → text (10 MB cap) |
 | `GET /api/v1/cli/version/?current=&os=&arch=&channel=` | none | `utils/update-check.ts` | Published CLI version, update command per channel, `/cli/` URL |
-| `GET /cli/download/<asset>?v=&via=` | none | `utils/install-manager.ts`, `install.sh`, `install.ps1`, Homebrew | Counted redirect to the GitHub asset; falls back to GitHub |
-| `GET /install`, `/install.ps1` | none | the install one-liners | Generated installer scripts |
+| `GET /cli/download/<asset>?v=&via=` | none | `utils/install-manager.ts`, `install.sh`, Homebrew | Counted redirect to the GitHub asset; falls back to GitHub |
+| `GET /install` | none | the install one-liner | Generated installer script |
 
 **Optional overrides:** `CORTEX_SERVER_URL` (catalogue, providers, account), `CORTEX_DOWNLOAD_BASE` (`off` = straight to GitHub), `CORTEX_CI=1` (mark a test download), `CORTEX_NO_UPDATE_CHECK=1`.
 
@@ -414,7 +414,7 @@ The first three project directories are created by `utils/cortex-dirs.ts` using 
 
 `app.tsx` (6,610 L) is the whole TUI: start screen, transcript with tool cards, prompt box, grouped slash menu and typeahead, Live Tasks panel, plan panel, right-hand session panel (Ctrl+B: context usage, session cost, LSP status, active skills, MCP servers used by the chat, cwd, branch, version), and modals for keys, providers, models, MCP, skills, agents, schedules, Telegram, Slack and theme. The Slack panel (`ui/slack-panel.ts`) has bot and app token rows, pairing, prompts, the same notification switches as Telegram, and a test message. Supporting files: `slash-menu.ts` (six groups: Session, Code, Model & settings, Extensions, Account & remote, Cortex), `session-info.ts`, `spinners.ts` / `spinner-draw.ts` / `spinner-radar.ts` (the spinner system), `plan.tsx`, `mcp-modal.tsx`, `components/SuggestionOverlay.tsx`, `hooks/useTypeahead.ts`, `text-width-rules.ts` (complex-script padding so Malayalam, Hindi, Tamil, Telugu and similar scripts do not overlap in VTE terminals; `CORTEX_NO_WIDTH_FIX=1` disables).
 
-Slash commands (source list; all reachable before a key exists): `/new`, `/clear`, `/compact`, `/btw`, `/project` (`/projects`, `/cd`), `/memory` (`/mem`), `/recaps` (`/recap`), `/review`, `/verify`, `/commit-push`, `/commit-pr`, `/key` (`/api-key`, `/apikey`), `/provider` (`/providers`), `/model` (`/models`), `/sandbox`, `/theme` (`/themes`, `/colors`), `/mcp` (`/mcps`), `/agents` (`/agent`), `/schedule` (`/schedules`), `/skills`, `/skill`, `/telegram`, `/slack`, `/remote-control`, `/login` (`/signin`), `/logout` (`/signout`), `/account`, `/update`, `/help`, `/quit` (`/exit`, `/q`).
+Slash commands (source list; all reachable before a key exists): `/new`, `/clear`, `/compact`, `/btw`, `/project` (`/projects`, `/cd`), `/memory` (`/mem`), `/recaps` (`/recap`), `/review`, `/verify`, `/commit-push`, `/commit-pr`, `/key` (`/api-key`, `/apikey`), `/provider` (`/providers`), `/model` (`/models`), `/sandbox`, `/browser`, `/theme` (`/themes`, `/colors`), `/mcp` (`/mcps`), `/agents` (`/agent`), `/schedule` (`/schedules`), `/skills`, `/skill`, `/telegram`, `/slack`, `/remote-control`, `/login` (`/signin`), `/logout` (`/signout`), `/account`, `/update`, `/help`, `/quit` (`/exit`, `/q`).
 
 **The `/` menu is grouped (1.1.19)** and serves commands plus switched-on skills and MCP servers. Selecting a skill or server adds a tag to the prompt (`/skill:tdd`, `/mcp:github`) instead of sending it alone; Enter sends tags and message together, for that message only. A bare `/` shows commands only.
 
@@ -427,12 +427,12 @@ Slash commands (source list; all reachable before a key exists): `/new`, `/clear
 | Dev | `bun run dev` (= `bun run src/index.ts`) |
 | Compile | `bun run build` (`tsc`) or `bun run build:binary` (single-file binary) |
 | Tests | `bun run test` (vitest, `bun:sqlite` shim), `bun run test:coverage` (v8 with a floor), `bun run typecheck`, `bun run lint` (Biome) |
-| Script install | `curl -fsSL https://cortex-ide.app/install \| bash` · `irm https://cortex-ide.app/install.ps1 \| iex` |
+| Script install | `curl -fsSL https://cortex-ide.app/install \| bash` |
 | npm / bun | `npm install -g @cortex-ide/cli` (five per-system packages + launcher, built by `scripts/build-npm-packages.ts`) |
 | Homebrew | `brew install Cortex-AI-IDE/tap/cortex` (formula built by `scripts/build-homebrew-formula.ts`) |
 | Self-update | `cortex update` → counted download → SHA-256 against the release's `checksums.txt` |
 
-Release workflow (`.github/workflows/release.yml`) triggers on tags `cortex@*`, builds on five runners (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-latest`, `macos-15-intel`, `windows-latest`), smoke-tests each binary, writes checksums, then publishes npm packages, the Homebrew tap and the GitHub release. `typecheck.yml` runs formatting, Biome, typecheck, `test:coverage` and a binary build on Ubuntu, plus a **blocking** macOS/Windows test matrix (it used to be `continue-on-error`); `security.yml` is the dependency/secret scan. A stuck dependency install is cut off after 4 minutes with one clean-cache retry, and every job has a 20-minute ceiling.
+Release workflow (`.github/workflows/release.yml`) triggers on tags `cortex@*`, builds on four runners (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-latest`, `macos-15-intel`), smoke-tests each binary, writes checksums, then publishes npm packages, the Homebrew tap and the GitHub release. `typecheck.yml` runs formatting, Biome, typecheck, `test:coverage` and a binary build on Ubuntu, plus a **blocking** macOS test job (it used to be `continue-on-error`); `security.yml` is the dependency/secret scan. A stuck dependency install is cut off after 4 minutes with one clean-cache retry, and every job has a 20-minute ceiling.
 
 ---
 
@@ -440,9 +440,9 @@ Release workflow (`.github/workflows/release.yml`) triggers on tags `cortex@*`, 
 
 **127** vitest files under `src/` (co-located `*.test.ts`, e.g. `tools/bash.test.ts`, `providers/catalog.test.ts`, `account/account.test.ts`, `verify/orchestrator.test.ts`, `ui/slash-menu.test.ts`, `ui/spinner-radar.test.ts`, `slack/api.test.ts`, `slack/socket-mode.test.ts`) plus 3 under `scripts/` (`install-sh.test.ts`, `build-homebrew-formula.test.ts`). **1079** tests (shared-state, MCP, skills and Slack suites added 50; xAI/custom and the dead Batch suite removed 29). Rendering is not unit tested; the TUI is exercised by running it.
 
-CI is a real gate: Ubuntu runs `test:coverage` with a v8 floor (statements 59 / branches 49 / functions 63 / lines 60), and macOS/Windows run the plain suite as a blocking matrix job. Tests isolate `HOME`/`USERPROFILE` through `src/test/fake-home.ts` and point every worker at a throwaway database, so a run never touches the real `~/.cortex` or `cortex.db`.
+CI is a real gate: Ubuntu runs `test:coverage` with a v8 floor (statements 59 / branches 49 / functions 63 / lines 60), and macOS runs the plain suite as a blocking job. Tests isolate `HOME` through `src/test/fake-home.ts` and point every worker at a throwaway database, so a run never touches the real `~/.cortex` or `cortex.db`.
 
-Platform seams are tested by injecting the platform rather than by running on that platform, so the same file proves both branches anywhere: `tools/shell.test.ts` (shell choice), `hooks/executor.test.ts` (`buildHookSpawn` for PowerShell, Git Bash and POSIX), `utils/open-media.test.ts`, `utils/process-control.test.ts` (`taskkill` plan), `utils/pasted-image.test.ts` (osascript and PowerShell readers) and `tools/computer.test.ts` (desktop helper resolution).
+Platform seams are tested by injecting the platform rather than by running on that platform, so the same file proves both branches anywhere: `tools/shell.test.ts` (shell choice), `hooks/executor.test.ts` (`buildHookSpawn`), `utils/open-media.test.ts`, `utils/process-control.test.ts` (`taskkill` plan), `utils/pasted-image.test.ts` (osascript reader) and `tools/computer.test.ts` (desktop helper resolution).
 
 ---
 
@@ -453,12 +453,12 @@ Platform seams are tested by injecting the platform rather than by running on th
 - **Tool output is capped on purpose.** Results are truncated to 2,000 lines / 50 KB with the full text under `~/.cortex/cli/tool-output/` for 7 days. Do not "fix" a truncated result by returning the whole file; page it with `start_line` or point at the spill path.
 - **Two server URLs.** `providers/catalog.ts`, `utils/update-check.ts` and `account/*` each default to `https://cortex-ide.app`; `CORTEX_SERVER_URL` overrides them, but the constant is duplicated in three files — change all three together.
 - **Plan gating fails closed.** `subscription.ts` treats a missing session, a revoked one or no plan as locked, and caches the answer for 10 minutes (call `resetSubscriptionCache()` after login/logout).
-- **Downloads are counted, never required.** If `cortex-ide.app` is down the install still succeeds from GitHub; keep that fallback when touching `install.sh`, `install.ps1` or `install-manager.ts`.
+- **Downloads are counted, never required.** If `cortex-ide.app` is down the install still succeeds from GitHub; keep that fallback when touching `install.sh` or `install-manager.ts`.
 - **`.cortex/` belongs to the IDE.** The CLI must not write outside `.cortex/cli/`, `.cortex/memory/`, `.cortex/shots/` and `.cortex/experiments/` in a project.
-- **Windows shell selection** is Git Bash → PowerShell → `CORTEX_SHELL` (WSL's `System32\bash.exe` deliberately skipped). The system prompt names the shell so the model writes the right syntax.
-- **One shell seam, everywhere.** `getShell()` in `tools/shell.ts` is the only place that decides a shell. The bash tool and the command hook runner both take it from there. Spawning `sh`, `bash` or `cmd` directly, or running `find` through `execSync`, is how the Windows gaps in section 5 of `WINDOWS.md` happened; do not reintroduce either.
-- **Platform seams are pure functions.** `utils/process-control.ts` (`killTreeCommand`), `utils/open-media.ts` (`mediaOpenerFor`), `utils/workspace-trust.ts` (`isShuruSandboxSupported`) and `tools/shell.ts` (`resolveShell`) all take the platform as a parameter, so a Windows or macOS branch is unit tested on Linux.
-- **Every spawn passes `windowsHide`.** A detached child without it opens a console window on Windows. This covers the schedule daemon, headless runs, the update helper, background delegations, language servers, the checkpoint runner and the browser opener.
+- **The shell is `/bin/sh`** unless `CORTEX_SHELL` names another one. The system prompt names the shell so the model writes the right syntax.
+- **One shell seam, everywhere.** `getShell()` in `tools/shell.ts` is the only place that decides a shell. The bash tool and the command hook runner both take it from there. Spawning a shell directly, or running `find` through `execSync`, is how the earlier platform gaps happened; do not reintroduce either.
+- **Platform seams are pure functions.** `utils/process-control.ts` (`killTreeCommand`), `utils/open-media.ts` (`mediaOpenerFor`), `utils/workspace-trust.ts` (`isShuruSandboxSupported`) and `tools/shell.ts` (`resolveShell`) all take the platform as a parameter, so a macOS or Linux branch is unit tested without that machine.
+- **Every detached spawn is registered with `child-registry`.** It covers the schedule daemon, headless runs, the update helper, background delegations, language servers, the checkpoint runner and the browser opener, so none of them outlive the CLI.
 - **The desktop helper is not always local.** `tools/computer.ts` uses the checked out `agent-desktop` only when `process.execPath` is node or bun; in a compiled build that path cannot run a `.js` file, so it falls back to the `agent-desktop` binary on `PATH`.
 - **Model ids are provider-routed.** `-m` without `-P` looks the model up in the catalogue and switches provider; a `dp/` id needs the dynamic provider cached.
 - **Upstream is grok-cli.** A rebase from upstream will collide in `index.ts`, `agent/` and `ui/`; the Cortex-specific layer is `account/`, `providers/`, `memory/`, `telegram/` and `utils/cortex-dirs.ts`.
@@ -506,9 +506,8 @@ bun run lint
 | Session storage, transcript, usage | `src/storage/` |
 | Memory and compaction | `src/memory/project-memory.ts`, `src/agent/compaction.ts` |
 | Telegram behaviour | `src/telegram/` |
-| Install, update, uninstall | `install.sh`, `install.ps1`, `src/utils/install-manager.ts`, `src/utils/update-check.ts` |
+| Install, update, uninstall | `install.sh`, `src/utils/install-manager.ts`, `src/utils/update-check.ts` |
 | CI, release matrix | `.github/workflows/` |
-| The old Windows handover notes | `WINDOWS.md` |
 
 ---
 
@@ -517,8 +516,7 @@ bun run lint
 | File | Purpose |
 |---|---|
 | `README.md` | Full user documentation: install, providers, account, slash commands, configuration, tools, skills |
-| `CHANGELOG.md` | Keep-a-Changelog history, newest first, 1.1.27 at the top (1.1.25 has a tag but no changelog section) |
-| `WINDOWS.md` | Windows handover: install paths, dev loop, shell choice, platform branches by file, every gap found with the fix that closed it, the original diagnosis kept for the record, release matrix, testing status |
+| `CHANGELOG.md` | Keep-a-Changelog history, newest first, 1.1.32 at the top |
 | `CLAUDE.md`, `AGENTS.md` | Instructions for AI agents working in this repo |
 | `docs/plans/` | Design notes: `cortex-port-plan.md`, `cli-version-notice.md`, `cli-download-tracking-plan.md`, `cortex-spinners-v2-plan.md`; plus `cortex-spinners-demo.gif` in `docs/` |
 | `LICENSE` | MIT, with the grok-cli attribution |

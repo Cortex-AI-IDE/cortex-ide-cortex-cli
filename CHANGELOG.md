@@ -5,7 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.32] - 2026-12-09
+
+### Fixed
+- Telegram and Slack tokens are no longer written into `~/.cortex/cli/user-settings.json`. `saveUserSettings` copied the token into the shared store and then wrote the original object to the local 0600 file anyway, so every install kept a plaintext second copy of the bot token and both Slack tokens. The token now goes to the OS keyring or `secrets.json` only, and an existing plaintext copy is removed the next time the token is read, whether it was adopted into the store or was already there.
+- Compaction now measures the request it is about to send. The estimate left out the tool schemas entirely (sixty of them with three MCP servers connected), used a flat 5% margin that is smaller than that error on a 1M window, and was never corrected against the provider's own count. A conversation that summarized correctly at an estimated 950k tokens reached the provider at 1,091,213 and was rejected. The estimate now counts the tool schemas, scales the margin with the window (80,000 tokens of cushion at 1M), and is calibrated from the `inputTokens` the provider reports, so the trigger compares like with like.
+- A failed compaction no longer retries with the identical request. When nothing could be summarized the recovery re-sent the same oversized bytes and the provider's error reached the screen. The transcript is now forced under the trigger after compacting: old tool results are cleared and every tool result, including the newest, is shortened until it fits.
+
+### Added
+- `/browser` chooses which Chrome the AI's browser tools drive: `My Chrome (signed in)` starts chrome-devtools-mcp with `--autoConnect`, so its tools work in the window the user is already signed in to, and `Separate test browser` (the default) keeps the empty automated profile. The choice is stored in `~/.cortex/settings.json` as `browser.ai_browser`, the same key Cortex Desktop reads, with the CLI's `preferences.json` as the copy for a machine where Desktop never ran, and switching it reconnects chrome-devtools on the next turn because the browser mode is part of the MCP pool's connection key.
+- In `My Chrome` mode a Playwright MCP call is refused with an explanation instead of run. Playwright always launches its own browser, so the agent would silently see the signed-out version of a page the user is looking at signed in.
+- The MCP catalog lists `chrome-devtools` and `playwright`, and the picker tells the user when remote debugging is off and points at `chrome://inspect/#remote-debugging`. Chrome, Chromium, the beta and unstable channels, the snap package and the two Flatpak builds are all checked for `DevToolsActivePort`, so a second install or a sandboxed build is detected too.
+
+### Security
+- Provider API keys are no longer written into `~/.cortex/cli/user-settings.json`. A key was saved twice, once in the OS store and once in plaintext in that file, so replacing it with `/key` left the old key readable there for good. Keys now go to the keyring, then the 0600 `secrets.json`, and the settings file keeps only the non-secret fields (`baseURL`, `model`). A key an older build left in the settings file is adopted into the store on first read and the plaintext copy deleted. Server-defined providers use `dyn_<slug>` in the shared `providers` map.
+- Credentials are redacted by shape, not only by field name. The logger replaced a field called `apiKey` but wrote any secret hiding inside a string value verbatim, and Telegram puts its bot token in the URL path, so a failed `getMe` logged `https://api.telegram.org/bot<id>:<token>/getMe` in full. `src/utils/scrub.ts` now removes Telegram bot tokens, Slack `xox*` and `xapp-` tokens, `sk-` provider keys, GitHub and AWS keys, JWTs, `Bearer` values, credential headers and `?api_key=`-style query parameters, and both the logger and `logger.fatal`'s message and stack go through it.
+
+### Removed
+- Windows support is gone from this repository. `install.ps1`, `WINDOWS.md`, the PowerShell and `cmd` launchers, the `taskkill` plan, the Git Bash and WSL shell resolution, the `win32` release targets and the Windows clipboard and image readers have all been deleted. `install.sh` now refuses anything that is not macOS or Linux instead of trying to build a `windows-x64` target, and the release matrix builds four binaries instead of five.
+- `USERPROFILE` is no longer set beside `HOME` in the tests. It existed only because `os.homedir()` reads it on Windows, so `src/test/fake-home.ts` now sets `HOME` alone.
+
+### Changed
+- The shell tool runs `/bin/sh` unless `CORTEX_SHELL` names another shell, with no platform detection in between. `getShell()` stays the only place that decides, so the bash tool and the command hook runner still agree.
+- The platform seams that remain (`process-control`, `open-media`, `pasted-image`, `workspace-trust`, `intent`) keep their injected-platform shape and are unit tested without that machine.
 
 ## [1.1.31] - 2026-12-07
 
