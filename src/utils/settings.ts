@@ -316,11 +316,10 @@ function readJson<T>(filePath: string): T | null {
  *
  * `loadUserSettings()` is called dozens of times per turn (provider, key, model,
  * theme, telegram, mcp, hooks...), and each call did a synchronous `stat` plus
- * `readFileSync` of the same JSON file. On Windows a sync stat of a file under
- * the user profile is noticeably slower than on Linux, and this ran on the
- * render path, so it showed up as input lag. The cache is keyed on the file's
- * mtime and size, so an edit made by another process (or by hand) is still
- * picked up on the next read.
+ * `readFileSync` of the same JSON file. A sync stat under the home directory is
+ * slow enough to show as input lag on the render path, so the cache exists. It
+ * is keyed on the file's mtime and size, so an edit made by another process (or
+ * by hand) is still picked up on the next read.
  */
 let settingsCache: { mtimeMs: number; size: number; value: UserSettings } | null = null;
 
@@ -345,8 +344,8 @@ function readUserSettingsFile(): UserSettings {
 function writeJson(filePath: string, data: unknown): void {
   ensureDir(path.dirname(filePath));
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
-  // Windows mtime granularity can make a same-tick rewrite look unchanged, so
-  // drop the cache whenever the settings file itself is written.
+  // File timestamps can be coarse enough to make a same-tick rewrite look
+  // unchanged, so drop the cache whenever the settings file itself is written.
   if (filePath === USER_SETTINGS_PATH) settingsCache = null;
 }
 
@@ -525,12 +524,19 @@ function syncRemoteToShared(partial: Partial<UserSettings>, next: UserSettings):
     if (explicit === undefined) continue;
     try {
       const section = { ...((next[channel] as Record<string, unknown> | undefined) ?? {}) };
+      const local = { ...((next[channel] as Record<string, unknown> | undefined) ?? {}) };
       for (const key of ["botToken", "appToken"] as const) {
         const value = explicit[key];
         if (typeof value === "string" && value.trim()) writeSharedSecret(channel, key, value);
         else if (value !== undefined) clearSharedSecret(channel, key);
         delete section[key];
+        // The token now lives in the OS store (or secrets.json when there is no
+        // store), so the 0600 settings file must not keep a second plaintext copy.
+        // Only dropped after the write above: if it threw, the copy stays put and
+        // the next read still finds the token.
+        delete local[key];
       }
+      (next as unknown as Record<string, unknown>)[channel] = local;
       if (channel === "telegram") {
         const approved = section.approvedUserIds;
         if (Array.isArray(approved) && approved[0] !== undefined) section.primaryChatId = String(approved[0]);
@@ -575,21 +581,93 @@ export function saveProjectSettings(partial: Partial<ProjectSettings>): void {
 }
 
 /**
+ * Move one provider key into the shared secret store and verify it landed.
+ *
+ * The store is the OS keyring, with the 0600 `~/.cortex/secrets.json` as the
+ * fallback. `user-settings.json` used to keep a copy of the same key next to
+ * the store, so the key existed in two files and the plaintext one outlived
+ * every rotation (a key replaced with `/key` stayed readable in settings).
+ * Returning whether the store took the key lets the caller decide: while it
+ * holds, no plaintext copy is written at all.
+ */
+function storeProviderKey(name: string, apiKey: string): boolean {
+  try {
+    writeSharedProviderKey(name, apiKey);
+    return readSharedProviderKey(name) === apiKey;
+  } catch {
+    return false;
+  }
+}
+
+/** Drop `providers.<id>.apiKey` from the settings file, keeping baseURL and model. */
+function forgetProviderKeyInSettings(providerId: ProviderId): void {
+  const raw = readUserSettingsFile();
+  const entry = raw.providers?.[providerId];
+  if (!entry?.apiKey) return;
+  const { apiKey: _removed, ...rest } = entry;
+  const providers = { ...raw.providers };
+  if (Object.keys(rest).length === 0) delete providers[providerId];
+  else providers[providerId] = rest;
+  writeJson(USER_SETTINGS_PATH, { ...raw, providers });
+}
+
+/** Drop `dynamicProviders.<slug>.apiKey` from the settings file. */
+function forgetDynamicKeyInSettings(slug: string): void {
+  const raw = readUserSettingsFile();
+  const entry = raw.dynamicProviders?.[slug];
+  if (!entry?.apiKey) return;
+  const dynamicProviders = { ...raw.dynamicProviders };
+  delete dynamicProviders[slug];
+  writeJson(USER_SETTINGS_PATH, { ...raw, dynamicProviders });
+}
+
+type ChannelName = "telegram" | "slack";
+type ChannelTokenKind = "botToken" | "appToken";
+
+/** Drop a channel token from the 0600 settings file; the store keeps the value. */
+function forgetChannelTokenInSettings(channel: ChannelName, kind: ChannelTokenKind): void {
+  const raw = readUserSettingsFile();
+  const section = raw[channel] as Record<string, unknown> | undefined;
+  if (!section || section[kind] === undefined) return;
+  const nextSection = { ...section };
+  delete nextSection[kind];
+  writeJson(USER_SETTINGS_PATH, { ...raw, [channel]: nextSection });
+}
+
+/**
+ * Move a token an older build left in the settings file into the store.
+ *
+ * The plaintext copy is only deleted after the store accepted the write, so a
+ * failed write leaves the token where it was instead of losing the pairing.
+ */
+function adoptChannelToken(channel: ChannelName, kind: ChannelTokenKind, token: string): void {
+  try {
+    writeSharedSecret(channel, kind, token);
+    forgetChannelTokenInSettings(channel, kind);
+  } catch {
+    /* keep the plaintext copy rather than lose the token */
+  }
+}
+
+/**
  * Store an API key for a single provider without disturbing the keys saved
  * for the other providers. `getApiKey()` reads `providers.<id>.apiKey` (the
  * legacy top-level `apiKey` field is only read as an xAI fallback).
+ *
+ * The key goes to the OS store only. The 0600 settings file is written just
+ * when that store is unavailable (a read-only home, say), because losing the
+ * key outright is worse than one plaintext copy.
  */
 export function saveProviderApiKey(providerId: ProviderId, apiKey: string): void {
+  const clean = apiKey.trim();
+  if (storeProviderKey(providerId, clean)) {
+    forgetProviderKeyInSettings(providerId);
+    return;
+  }
   const current = loadUserSettings();
   saveUserSettings({
-    providers: { ...current.providers, [providerId]: { ...current.providers?.[providerId], apiKey } },
+    providers: { ...current.providers, [providerId]: { ...current.providers?.[providerId], apiKey: clean } },
   });
-  // Shared state v1: the same keyring entry Desktop reads, plus the 0600 file.
-  try {
-    writeSharedProviderKey(providerId, apiKey);
-  } catch {
-    /* never block a local save */
-  }
 }
 
 export function getProviderId(): ProviderId {
@@ -620,7 +698,12 @@ function readProviderApiKey(providerId: ProviderId): string | undefined {
   }
   const user = loadUserSettings();
   const stored = user.providers?.[providerId]?.apiKey;
-  if (stored) return stored;
+  if (stored) {
+    // Saved by an older build that kept the key in this file: adopt it into
+    // the store and delete the plaintext copy so it stops accumulating.
+    if (storeProviderKey(providerId, stored.trim())) forgetProviderKeyInSettings(providerId);
+    return stored;
+  }
   return undefined;
 }
 
@@ -634,14 +717,37 @@ export function getProviderApiKey(providerId: ProviderId): string | undefined {
   return readProviderApiKey(providerId);
 }
 
-/** Key for a server-defined provider: CORTEX_DYN_<SLUG>_KEY, then saved settings (Desktop's order). */
+/** Secret name for a server-defined provider, matching Desktop's `dyn_<slug>`. */
+function dynamicSecretName(slug: string): string {
+  return `dyn_${slug}`;
+}
+
+/** Key for a server-defined provider: CORTEX_DYN_<SLUG>_KEY, then the store (Desktop's order). */
 export function getDynamicKey(slug: string): string | undefined {
-  return process.env[dynamicKeyEnvName(slug)] || loadUserSettings().dynamicProviders?.[slug]?.apiKey || undefined;
+  const fromEnv = process.env[dynamicKeyEnvName(slug)];
+  if (fromEnv) return fromEnv;
+  try {
+    const shared = readSharedProviderKey(dynamicSecretName(slug));
+    if (shared) return shared;
+  } catch {
+    /* fall through to the legacy field */
+  }
+  const legacy = loadUserSettings().dynamicProviders?.[slug]?.apiKey;
+  if (legacy) {
+    if (storeProviderKey(dynamicSecretName(slug), legacy.trim())) forgetDynamicKeyInSettings(slug);
+    return legacy;
+  }
+  return undefined;
 }
 
 export function saveDynamicKey(slug: string, apiKey: string): void {
+  const clean = apiKey.trim();
+  if (storeProviderKey(dynamicSecretName(slug), clean)) {
+    forgetDynamicKeyInSettings(slug);
+    return;
+  }
   const current = loadUserSettings();
-  saveUserSettings({ dynamicProviders: { ...current.dynamicProviders, [slug]: { apiKey } } });
+  saveUserSettings({ dynamicProviders: { ...current.dynamicProviders, [slug]: { apiKey: clean } } });
 }
 
 /**
@@ -965,7 +1071,7 @@ export function getCurrentSandboxMode(): SandboxMode {
   const project = loadProjectSettings();
   const user = loadUserSettings();
   const saved = normalizeSandboxMode(project.sandboxMode ?? user.sandboxMode);
-  // A saved "shuru" on Windows/Linux made every Bash call fail with "requires macOS".
+  // A saved "shuru" outside macOS made every Bash call fail with "requires macOS".
   return saved === "shuru" && !isShuruSandboxSupported() ? "off" : saved;
 }
 
@@ -1015,11 +1121,18 @@ export function getTelegramBotToken(): string | undefined {
   if (env) return env;
   try {
     const shared = readSharedSecret("telegram", "botToken");
-    if (shared) return shared;
+    if (shared) {
+      // An older build kept a second, plaintext copy in the settings file; the
+      // store is authoritative, so drop it rather than leave it lying there.
+      forgetChannelTokenInSettings("telegram", "botToken");
+      return shared;
+    }
   } catch {
     /* fall through to the legacy field */
   }
-  return loadUserSettings().telegram?.botToken?.trim();
+  const legacy = loadUserSettings().telegram?.botToken?.trim();
+  if (legacy) adoptChannelToken("telegram", "botToken", legacy);
+  return legacy;
 }
 
 export function saveApprovedTelegramUserId(userId: number): void {
@@ -1092,11 +1205,16 @@ export function getSlackBotToken(): string | undefined {
   if (env) return env;
   try {
     const shared = readSharedSecret("slack", "botToken");
-    if (shared) return shared;
+    if (shared) {
+      forgetChannelTokenInSettings("slack", "botToken");
+      return shared;
+    }
   } catch {
     /* fall through */
   }
-  return loadUserSettings().slack?.botToken?.trim();
+  const legacy = loadUserSettings().slack?.botToken?.trim();
+  if (legacy) adoptChannelToken("slack", "botToken", legacy);
+  return legacy;
 }
 
 /** Slack app token (`xapp-…`): opens the Socket Mode connection only. */
@@ -1105,11 +1223,16 @@ export function getSlackAppToken(): string | undefined {
   if (env) return env;
   try {
     const shared = readSharedSecret("slack", "appToken");
-    if (shared) return shared;
+    if (shared) {
+      forgetChannelTokenInSettings("slack", "appToken");
+      return shared;
+    }
   } catch {
     /* fall through */
   }
-  return loadUserSettings().slack?.appToken?.trim();
+  const legacy = loadUserSettings().slack?.appToken?.trim();
+  if (legacy) adoptChannelToken("slack", "appToken", legacy);
+  return legacy;
 }
 
 /** Both tokens are needed before the channel can start. */

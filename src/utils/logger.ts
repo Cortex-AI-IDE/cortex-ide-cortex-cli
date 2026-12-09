@@ -16,6 +16,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { scrubSecrets } from "./scrub";
 
 export type LogLevel = "error" | "warn" | "info" | "debug";
 
@@ -53,9 +54,19 @@ export function defaultLogFilePath(homeDir: string = os.homedir()): string {
   return path.join(homeDir, ".cortex", "cli", "logs", "cortex.log");
 }
 
+/**
+ * Redact an event before it is serialized.
+ *
+ * Two passes, because a secret can arrive either way: a field *named* like a
+ * credential is replaced whole, and every remaining string is scrubbed for the
+ * shapes that hide inside one (a Telegram token in a URL path, an `sk-` key in
+ * a provider error, a token in a query string). Without the second pass a log
+ * line like `{ url: "https://api.telegram.org/bot123:AA.../getMe" }` was
+ * written verbatim, since the field name `url` says nothing.
+ */
 function redact(value: unknown, depth = 0): unknown {
   if (depth > 4) return "[truncated]";
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return scrubSecrets(value);
   if (Array.isArray(value)) return value.slice(0, 20).map((item) => redact(item, depth + 1));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
@@ -68,12 +79,13 @@ function redact(value: unknown, depth = 0): unknown {
 }
 
 function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
+  if (err instanceof Error) return scrubSecrets(err.message);
+  return scrubSecrets(String(err));
 }
 
 function errorStack(err: unknown): string | undefined {
-  return err instanceof Error && err.stack ? err.stack.split("\n").slice(0, 10).join("\n") : undefined;
+  if (!(err instanceof Error) || !err.stack) return undefined;
+  return scrubSecrets(err.stack.split("\n").slice(0, 10).join("\n"));
 }
 
 function safeSerialize(event: LogEvent, level: LogLevel, sessionId: string): string {

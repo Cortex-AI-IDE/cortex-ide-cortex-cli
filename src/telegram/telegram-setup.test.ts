@@ -20,7 +20,6 @@ async function load() {
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-telegram-"));
   vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
 });
 
 afterEach(() => {
@@ -61,7 +60,8 @@ describe("pairing, in Desktop's direction", () => {
     const t = settings.loadUserSettings().telegram;
     expect(t?.approvedUserIds).toEqual([]);
     expect(t?.pairing).toBeUndefined();
-    expect(t?.botToken).toBe("123:abc");
+    // The token is kept, but in the store rather than in the settings file.
+    expect(settings.getTelegramBotToken()).toBe("123:abc");
   });
 
   it("a never-expiring code works years later, until Unpair closes it", async () => {

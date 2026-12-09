@@ -74,6 +74,8 @@ export function sharedPaths() {
     mcp: path.join(home, "mcp.json"),
     skillsState: path.join(home, "skills_state.json"),
     preferences: path.join(home, "preferences.json"),
+    /** Desktop's settings.json; the CLI reads and writes a few nested keys. */
+    settings: path.join(home, "settings.json"),
     locks: path.join(home, "locks"),
   };
 }
@@ -101,7 +103,8 @@ function writeJsonAtomic(file: string, value: unknown): void {
   try {
     fs.chmodSync(file, 0o600);
   } catch {
-    /* Windows ignores POSIX modes */
+    /* the rename already placed the file; a filesystem without POSIX modes
+       still holds the content, and the mode is best effort */
   }
 }
 
@@ -345,8 +348,8 @@ function providerSecrets(file: SharedSecretsFile): Record<string, string> {
 /**
  * Read a model-provider key the other client may have saved.
  *
- * Keyring first (Desktop writes there), then the 0600 shared file (Windows and
- * keyring-less installs). Only provider names are touched; remote-channel and
+ * Keyring first (Desktop writes there), then the 0600 shared file for installs
+ * with no keyring available. Only provider names are touched; remote-channel and
  * internal secrets stay separate.
  */
 export function readSharedProviderKey(provider: string): string | undefined {

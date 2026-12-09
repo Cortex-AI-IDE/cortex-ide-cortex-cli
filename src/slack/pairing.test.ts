@@ -19,7 +19,6 @@ async function load() {
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-slack-"));
   vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
 });
 
 afterEach(() => {
@@ -79,8 +78,9 @@ describe("Slack pairing", () => {
     expect(saved?.approvedUserIds).toEqual([]);
     expect(saved?.dmByUserId).toEqual({});
     expect(saved?.pairing).toBeUndefined();
-    expect(saved?.botToken).toBe("xoxb-token");
-    expect(saved?.appToken).toBe("xapp-token");
+    // Both tokens are kept, but in the store rather than in the settings file.
+    expect(settings.getSlackBotToken()).toBe("xoxb-token");
+    expect(settings.getSlackAppToken()).toBe("xapp-token");
   });
 
   it("recognises only an eight-character code as a bare pairing attempt", async () => {

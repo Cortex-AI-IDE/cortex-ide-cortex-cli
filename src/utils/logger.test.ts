@@ -13,14 +13,10 @@ describe("logger", () => {
   beforeEach(() => {
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-log-test-"));
     const previousHome = process.env.HOME;
-    const previousUserProfile = process.env.USERPROFILE;
     process.env.HOME = homeDir;
-    process.env.USERPROFILE = homeDir;
     restoreHome = () => {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
-      if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = previousUserProfile;
       fs.rmSync(homeDir, { recursive: true, force: true });
     };
     logFile = path.join(homeDir, ".cortex", "cli", "logs", "cortex.log");
@@ -72,6 +68,27 @@ describe("logger", () => {
     expect(entry.apiKey).toBe("[redacted]");
     expect(entry.nested.token).toBe("[redacted]");
     expect(entry.nested.safe).toBe("ok");
+  });
+
+  it("redacts a credential that arrives inside an ordinary string value", () => {
+    logger = createLogger();
+    // The field name says nothing, which is exactly the case key-name
+    // redaction missed: the Telegram token rides in the URL path.
+    logger.warn({
+      event: "telegram_getMe_failed",
+      url: "https://api.telegram.org/bot8123456789:AAH4kQx9LmN0pQrStUvWxYz12345abcdE/getMe",
+    });
+    const entry = lines().at(-1);
+    expect(String(entry.url)).not.toContain("AAH4kQx9LmN0pQrStUvWxYz12345abcdE");
+    expect(String(entry.url)).toContain("bot[redacted]");
+  });
+
+  it("redacts a credential quoted in a fatal error message", () => {
+    logger = createLogger();
+    logger.fatal("provider_failed", new Error("401 for key sk-abcdefghijklmnopqrstuvwxyz012345"));
+    const entry = lines().at(-1);
+    expect(String(entry.message)).not.toContain("sk-abcdefghijklmnopqrstuvwxyz012345");
+    expect(String(entry.message)).toContain("[redacted]");
   });
 
   it("skips debug events unless debug is enabled", () => {
