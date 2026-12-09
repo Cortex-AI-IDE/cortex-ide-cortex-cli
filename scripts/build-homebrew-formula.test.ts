@@ -7,14 +7,13 @@ const CHECKSUMS = [
   `${sha("b")}  cortex-darwin-x64`,
   `${sha("c")}  cortex-linux-arm64`,
   `${sha("d")} *cortex-linux-x64`,
-  `${sha("e")}  cortex-windows-x64.exe`,
 ].join("\n");
 
 describe("buildHomebrewFormula", () => {
   it("parses sha256sum and shasum lines", () => {
     const sums = parseChecksums(CHECKSUMS);
     expect(sums.get("cortex-linux-x64")).toBe(sha("d"));
-    expect(sums.size).toBe(5);
+    expect(sums.size).toBe(4);
   });
 
   it("pins every macOS and Linux binary to its release URL and checksum", () => {

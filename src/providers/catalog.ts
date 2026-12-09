@@ -255,7 +255,7 @@ export async function refreshCatalog(options: { force?: boolean; clientVersion?:
     const headers: Record<string, string> = {
       Accept: "application/json",
       "X-Cortex-Client": "cli",
-      "X-Cortex-Platform": process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux",
+      "X-Cortex-Platform": process.platform === "darwin" ? "macos" : "linux",
       "User-Agent": `cortex-cli/${options.clientVersion ?? "dev"}`,
     };
     // Omitting ide_version returns every active row; the CLI's own version is

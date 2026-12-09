@@ -2,128 +2,30 @@ import { describe, expect, it } from "vitest";
 import { copyTextToHostClipboard, readTextFromHostClipboard } from "./host-clipboard";
 import type { PlatformContext } from "./platform-bridge";
 
-const WSL_VERSION = "Linux version 5.15.90.1-microsoft-standard-WSL2";
+const mac: PlatformContext = { platform: "darwin", env: {} };
+const x11: PlatformContext = { platform: "linux", env: {} };
+const wayland: PlatformContext = { platform: "linux", env: { WAYLAND_DISPLAY: "wayland-0" } };
 
-const wsl: PlatformContext = { platform: "linux", env: { WSL_DISTRO_NAME: "Ubuntu" }, procVersion: WSL_VERSION };
-const plainLinux: PlatformContext = { platform: "linux", env: {}, procVersion: "Linux version 6.1 generic" };
-const wayland: PlatformContext = {
-  platform: "linux",
-  env: { WAYLAND_DISPLAY: "wayland-0" },
-  procVersion: "Linux version 6.1 generic",
-};
-const win: PlatformContext = { platform: "win32", env: {}, procVersion: "" };
-const mac: PlatformContext = { platform: "darwin", env: {}, procVersion: "" };
-
-/** Text that clip.exe mangles: accented Latin, CJK, and Malayalam. */
-const UNICODE_TEXT = "café 中文 മലയാളം";
+/** Text a code-page-limited clipboard would mangle: accents, CJK, Malayalam. */
+const UNICODE_TEXT = "caf\u00e9 \u4e2d\u6587 \u0d2e\u0d32\u0d2f\u0d3e\u0d33\u0d02";
 
 describe("copyTextToHostClipboard", () => {
-  it("writes through PowerShell Set-Clipboard on native Windows", () => {
-    const calls: string[] = [];
-
-    const copied = copyTextToHostClipboard("hello", {
-      ctx: win,
-      run: (file) => {
-        calls.push(file);
-        return { status: 0 };
-      },
-      withTempFile: (_contents, use) => use("C:\\Temp\\clipboard.txt"),
-    });
-
-    expect(copied).toBe(true);
-    expect(calls).toEqual(["powershell.exe"]);
+  it("uses pbcopy on macOS", () => {
+    expect(copyTextToHostClipboard("hello", { ctx: mac, run: () => ({ status: 0 }) })).toBe(true);
   });
 
-  it("hands Windows a UTF-8 temp file instead of piping through clip.exe", () => {
-    let written: string | undefined;
-    let script = "";
+  it("hands the text over on stdin, byte for byte", () => {
+    let received: string | undefined;
 
     copyTextToHostClipboard(UNICODE_TEXT, {
-      ctx: win,
-      run: (_file, args) => {
-        const encoded = args[args.indexOf("-EncodedCommand") + 1] ?? "";
-        script = Buffer.from(encoded, "base64").toString("utf16le");
-        return { status: 0 };
-      },
-      withTempFile: (contents, use) => {
-        written = contents;
-        return use("C:\\Temp\\clipboard.txt");
-      },
-    });
-
-    // The exact text is what reaches the file, not an OEM-code-page encoding.
-    expect(written).toBe(UNICODE_TEXT);
-    expect(script).toContain("Set-Clipboard");
-    expect(script).toContain("-Encoding UTF8");
-    expect(script).toContain("C:\\Temp\\clipboard.txt");
-  });
-
-  it("falls back to clip.exe when PowerShell cannot take the text", () => {
-    const calls: string[] = [];
-
-    const copied = copyTextToHostClipboard("hello", {
-      ctx: win,
-      run: (file) => {
-        calls.push(file);
-        return { status: file === "powershell.exe" ? 1 : 0 };
-      },
-      withTempFile: (_contents, use) => use("C:\\Temp\\clipboard.txt"),
-    });
-
-    expect(copied).toBe(true);
-    expect(calls).toEqual(["powershell.exe", "clip.exe"]);
-  });
-
-  it("writes through PowerShell first under WSL and reports success", () => {
-    const calls: string[] = [];
-
-    const copied = copyTextToHostClipboard("hello", {
-      ctx: wsl,
-      run: (file) => {
-        calls.push(file);
-        return { status: file === "powershell.exe" ? 0 : 1 };
-      },
-      withTempFile: (_contents, use) => use("C:\\Temp\\clipboard.txt"),
-    });
-
-    expect(copied).toBe(true);
-    expect(calls).toEqual(["powershell.exe"]);
-  });
-
-  it("falls through to xclip when the Windows bridge is unavailable", () => {
-    const calls: string[] = [];
-
-    const copied = copyTextToHostClipboard("hello", {
-      ctx: wsl,
-      run: (file) => {
-        calls.push(file);
-        return { status: file === "xclip" ? 0 : 1 };
-      },
-      withTempFile: (_contents, use) => use("C:\\Temp\\clipboard.txt"),
-    });
-
-    expect(copied).toBe(true);
-    expect(calls).toEqual(["powershell.exe", "clip.exe", "wl-copy", "xclip"]);
-  });
-
-  it("returns false when no clipboard tool exists, so the caller can say so", () => {
-    const copied = copyTextToHostClipboard("hello", { ctx: plainLinux, run: () => ({ status: 1 }) });
-
-    expect(copied).toBe(false);
-  });
-
-  it("uses pbcopy on macOS", () => {
-    const calls: string[] = [];
-
-    copyTextToHostClipboard("hello", {
       ctx: mac,
-      run: (file) => {
-        calls.push(file);
+      run: (_file, _args, input) => {
+        received = input;
         return { status: 0 };
       },
     });
 
-    expect(calls).toEqual(["pbcopy"]);
+    expect(received).toBe(UNICODE_TEXT);
   });
 
   it("prefers wl-copy on Wayland and falls back to xclip", () => {
@@ -140,70 +42,100 @@ describe("copyTextToHostClipboard", () => {
     expect(calls).toEqual(["wl-copy", "xclip"]);
   });
 
-  it("removes the temp file even when the write fails", () => {
-    let cleaned = false;
+  it("leads with xclip on X11 and falls back to xsel", () => {
+    const calls: string[] = [];
 
     copyTextToHostClipboard("hello", {
-      ctx: win,
-      run: () => ({ status: 1 }),
-      withTempFile: (_contents, use) => {
-        cleaned = true;
-        return use("C:\\Temp\\clipboard.txt");
+      ctx: x11,
+      run: (file) => {
+        calls.push(file);
+        return { status: file === "xsel" ? 0 : 1 };
       },
     });
 
-    expect(cleaned).toBe(true);
+    expect(calls).toEqual(["xclip", "xsel"]);
+  });
+
+  it("stops at the first writer that works", () => {
+    const calls: string[] = [];
+
+    copyTextToHostClipboard("hello", {
+      ctx: x11,
+      run: (file) => {
+        calls.push(file);
+        return { status: 0 };
+      },
+    });
+
+    expect(calls).toEqual(["xclip"]);
+  });
+
+  it("returns false when no clipboard tool exists, so the caller can say so", () => {
+    expect(copyTextToHostClipboard("hello", { ctx: x11, run: () => ({ status: 1 }) })).toBe(false);
+  });
+
+  it("keeps trying when a writer throws instead of returning", () => {
+    const calls: string[] = [];
+
+    const copied = copyTextToHostClipboard("hello", {
+      ctx: x11,
+      run: (file) => {
+        calls.push(file);
+        if (file === "xclip") throw new Error("spawn xclip ENOENT");
+        return { status: 0 };
+      },
+    });
+
+    expect(copied).toBe(true);
+    expect(calls).toEqual(["xclip", "xsel"]);
   });
 });
 
 describe("readTextFromHostClipboard", () => {
-  it("reads through Windows PowerShell under WSL", () => {
-    const calls: string[] = [];
-
-    const text = readTextFromHostClipboard({
-      ctx: wsl,
-      run: (file) => {
-        calls.push(file);
-        return { status: 0, stdout: "pasted text" };
-      },
-    });
-
-    expect(text).toBe("pasted text");
-    expect(calls).toEqual(["powershell.exe"]);
+  it("uses pbpaste on macOS", () => {
+    expect(readTextFromHostClipboard({ ctx: mac, run: () => ({ status: 0, stdout: "mac text" }) })).toBe("mac text");
   });
 
-  it("asks PowerShell for UTF-8 output so non-ASCII survives the round trip", () => {
-    let script = "";
-
-    const text = readTextFromHostClipboard({
-      ctx: win,
-      run: (_file, args) => {
-        const encoded = args[args.indexOf("-EncodedCommand") + 1] ?? "";
-        script = Buffer.from(encoded, "base64").toString("utf16le");
-        return { status: 0, stdout: UNICODE_TEXT };
-      },
-    });
+  it("keeps non-ASCII intact", () => {
+    const text = readTextFromHostClipboard({ ctx: x11, run: () => ({ status: 0, stdout: UNICODE_TEXT }) });
 
     expect(text).toBe(UNICODE_TEXT);
-    expect(script).toContain("OutputEncoding");
-    expect(script).toContain("Get-Clipboard");
   });
 
-  it("returns null when every reader fails", () => {
-    expect(readTextFromHostClipboard({ ctx: plainLinux, run: () => ({ status: 1 }) })).toBeNull();
-  });
-
-  it("keeps pbpaste on macOS", () => {
+  it("reads through wl-paste on Wayland", () => {
     const calls: string[] = [];
 
     readTextFromHostClipboard({
-      ctx: mac,
+      ctx: wayland,
       run: (file) => {
         calls.push(file);
-        return { status: 0, stdout: "mac text" };
+        return { status: 0, stdout: "text" };
       },
     });
 
-    expect(calls).toEqual(["pbpaste"]);
+    expect(calls).toEqual(["wl-paste"]);
+  });
+
+  it("falls through to xclip when wl-paste fails", () => {
+    const calls: string[] = [];
+
+    const text = readTextFromHostClipboard({
+      ctx: wayland,
+      run: (file) => {
+        calls.push(file);
+        return file === "wl-paste" ? { status: 1 } : { status: 0, stdout: "from xclip" };
+      },
+    });
+
+    expect(text).toBe("from xclip");
+    expect(calls).toEqual(["wl-paste", "xclip"]);
+  });
+
+  it("returns null when every reader fails", () => {
+    expect(readTextFromHostClipboard({ ctx: x11, run: () => ({ status: 1 }) })).toBeNull();
+  });
+
+  it("returns null rather than an empty string when a reader prints nothing", () => {
+    expect(readTextFromHostClipboard({ ctx: x11, run: () => ({ status: 0, stdout: undefined }) })).toBeNull();
   });
 });

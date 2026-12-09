@@ -27,7 +27,6 @@ const SESSION = { access_token: "a1", refresh_token: "r1", expires_at: null, use
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-account-"));
   vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("CORTEX_SERVER_URL", "https://server.test");
 });
 
@@ -46,11 +45,8 @@ describe("auth-store (shared with Cortex Desktop)", () => {
     store.saveSession(SESSION);
     const file = path.join(home, ".cortex", "auth.json");
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(SESSION);
-    // Windows has no POSIX mode bits, and fs reports a synthetic value there, so
-    // the "private to the user" half of this test only means anything on POSIX.
-    if (process.platform !== "win32") {
-      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    }
+    // "Private to the user": auth.json carries the session, so its mode matters.
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     expect(store.loadSession()).toEqual(SESSION);
     store.clearSession();
     expect(store.loadSession()).toBeNull();

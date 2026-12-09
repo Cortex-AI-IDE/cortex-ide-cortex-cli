@@ -219,9 +219,7 @@ describe("fetchServerUpdate", () => {
     const url = new URL(fetchMock.mock.calls[0][0] as string);
     expect(url.origin + url.pathname).toBe("https://server.test/api/v1/cli/version/");
     expect(url.searchParams.get("current")).toBe("1.1.8");
-    expect(url.searchParams.get("os")).toBe(
-      process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux",
-    );
+    expect(url.searchParams.get("os")).toBe(process.platform === "darwin" ? "macos" : "linux");
     expect(url.searchParams.get("channel")).toBe("script");
     expect(answer).toEqual({
       reachable: true,

@@ -48,15 +48,15 @@ CI (`.github/workflows/typecheck.yml`) runs format → lint → typecheck → bi
 
 ## Release and packaging
 
-- Tag `cortex@X.Y.Z` (a `-` in the version makes it a prerelease and npm `next`) runs `.github/workflows/release.yml`: five native-runner `bun build --compile` binaries, installer smoke tests, a GitHub Release with the binaries, `checksums.txt`, `install.sh`, `install.ps1`.
+- Tag `cortex@X.Y.Z` (a `-` in the version makes it a prerelease and npm `next`) runs `.github/workflows/release.yml`: four native-runner `bun build --compile` binaries, installer smoke tests, a GitHub Release with the binaries, `checksums.txt` and `install.sh`.
 - npm: `scripts/build-npm-packages.ts` makes `@cortex-ide/cli-<system>` (one binary each, `os`/`cpu` set) plus `@cortex-ide/cli` (launcher `scripts/npm/launcher.cjs`, optionalDependencies, no postinstall). Needs secret `NPM_TOKEN`.
 - Homebrew: `scripts/build-homebrew-formula.ts` writes `Formula/cortex.rb` into the tap. Needs secret `HOMEBREW_TAP_TOKEN` and variable `HOMEBREW_TAP_REPO`.
-- `https://cortex-ide.app/install` and `/install.ps1` are redirects in the Django server (`cortex/cli_install.py`, setting `CORTEX_CLI_RELEASES_REPO`).
-- Shell selection (sh / Git Bash / PowerShell) lives in `src/tools/shell.ts`.
+- `https://cortex-ide.app/install` is a redirect in the Django server (`cortex/cli_install.py`, setting `CORTEX_CLI_RELEASES_REPO`).
+- Shell selection (`/bin/sh`, or `CORTEX_SHELL`) lives in `src/tools/shell.ts`.
 
 ## Gotchas
 
 - Complex scripts: OpenTUI sizes text by grapheme cluster, most terminals (VTE, xterm) by codepoint, so Indic text drifted. `ui/text-width.ts` probes the terminal at startup (cursor position reports, rules in `utils/text-width-rules.ts`) and pads short clusters with invisible U+1160 *before* the cluster (OpenTUI re-places the cursor after multi-codepoint graphemes). Padding is stripped in `terminal-selection-text.ts`; the prompt's EditBuffer is not padded. Off switch: `CORTEX_NO_WIDTH_FIX=1`.
 
-- Release repo (Cortex-AI-IDE/cortex-ide-cortex-cli) is set in three places: `DEFAULT_RELEASES_REPO` in `src/utils/install-manager.ts`, `DEFAULT_REPO` in `install.sh` and `install.ps1`; env `CORTEX_RELEASES_REPO` overrides all three.
+- Release repo (Cortex-AI-IDE/cortex-ide-cortex-cli) is set in two places: `DEFAULT_RELEASES_REPO` in `src/utils/install-manager.ts` and `DEFAULT_REPO` in `install.sh`; env `CORTEX_RELEASES_REPO` overrides both.
 - Branding rule: Cortex names belong to the app only (name, logo, tagline, `CORTEX_PROVIDER`/`CORTEX_MODEL`/`CORTEX_*` app settings). Provider settings carry the provider's name (`XAI_API_KEY`, `OPENAI_BASE_URL`, ...), and `grok-*` appears only as xAI model ids. Logo rows live in `src/ui/intro.ts`.

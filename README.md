@@ -21,13 +21,8 @@ One command, no installer to click:
 curl -fsSL https://cortex-ide.app/install | bash
 ```
 
-```powershell
-# Windows (PowerShell)
-irm https://cortex-ide.app/install.ps1 | iex
-```
-
 ```bash
-# Any OS (Bun must be on PATH: https://bun.sh)
+# macOS, Linux (Bun must be on PATH: https://bun.sh)
 npm install -g @cortex-ide/cli
 bun install -g @cortex-ide/cli
 ```
@@ -37,13 +32,15 @@ bun install -g @cortex-ide/cli
 brew install Cortex-AI-IDE/tap/cortex
 ```
 
-Then run `cortex`. Each release ships a standalone binary for macOS (Apple Silicon and Intel), Linux (x64 and arm64) and Windows (x64; Windows on ARM runs it through emulation). Every channel installs that same binary; the script installers check its SHA256 against the release's `checksums.txt`. `cortex uninstall` removes a script install.
+Then run `cortex`. Each release ships a standalone binary for macOS (Apple Silicon and Intel) and Linux (x64 and arm64). Every channel installs that same binary; the script installer checks its SHA256 against the release's `checksums.txt`. `cortex uninstall` removes a script install.
+
+Cortex CLI runs on macOS and Linux. This repository has no Windows build, installer or platform code.
 
 Downloads from the install scripts, `cortex update` and Homebrew go through `cortex-ide.app`, which counts them by OS and version — no IP address, account or device id is stored. Set `CORTEX_DOWNLOAD_BASE=off` to have those fetch straight from GitHub instead; `CORTEX_CI=1` marks a test download the server does not count.
 
 Once a day `cortex` asks the Cortex server for the published CLI version and, when there is a newer one, shows `↑ Cortex CLI <version> is available · run cortex update` above the prompt with the command for how you installed it and the `https://cortex-ide.app/cli/` page. `CORTEX_NO_UPDATE_CHECK=1` turns the check off.
 
-On Windows the agent runs commands in Git Bash when it is installed and in PowerShell otherwise (`CORTEX_SHELL` overrides).
+The agent runs commands in `/bin/sh`. Set `CORTEX_SHELL` to use your own shell (bash, zsh, fish).
 
 ### From source
 
@@ -131,6 +128,7 @@ The dialog is provider aware. `up` and `down` switch provider, the input placeho
 | `/new` | | Start a new session |
 | `/clear` | | Clear the current conversation |
 | `/sandbox` | | Select the shell sandbox mode |
+| `/browser` | | Choose the Chrome the AI's browser tools drive: your signed-in Chrome, or a separate test browser |
 | `/recaps` | `/recap`, `/summary` | Turn session recaps on or off |
 | `/mcp` | `/mcps` | Manage MCP servers |
 | `/agents` | `/agent` | Manage custom sub-agents |
@@ -275,8 +273,6 @@ bun run build      # compile to dist/
 ```
 
 Tests run under Node through vitest; a small shim maps `bun:sqlite` to `node:sqlite` for the test runner only, while the CLI itself runs on Bun.
-
-On Windows, see [WINDOWS.md](./WINDOWS.md) for the installer, the shell it picks, and the parts that still need work.
 
 ## License and attribution
 

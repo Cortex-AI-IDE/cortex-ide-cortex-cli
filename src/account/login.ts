@@ -142,10 +142,8 @@ export async function loginWithBrowser(
     );
     const authUrl = typeof login.auth_url === "string" ? login.auth_url : "";
     if (!authUrl) throw new CortexApiError("The Cortex server did not return a sign-in link.", 500);
-    // Put the link on the clipboard before opening anything: in WSL there is
-    // no X or Wayland clipboard server, and the Windows one is one interop
-    // call away. This is also the path that saves the user when no browser
-    // opens at all.
+    // Put the link on the clipboard as well as opening the browser: this is
+    // the path that saves the user when no browser opens at all.
     const opened = await openInBrowser(authUrl);
     const copied = copyTextToHostClipboard(authUrl);
     for (const line of loginPromptLines(authUrl, { opened, copied, clickable: options.clickable })) say(line);

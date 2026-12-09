@@ -8,7 +8,7 @@
  *
  *   bun scripts/build-npm-packages.ts --version 1.2.0 --assets release-assets --out npm-dist
  *
- * --assets is searched recursively for cortex-<system>[.exe] (the layout
+ * --assets is searched recursively for cortex-<system> (the layout
  * actions/download-artifact produces).
  */
 
@@ -23,7 +23,6 @@ const SYSTEMS = [
   { key: "darwin-x64", os: "darwin", cpu: "x64" },
   { key: "linux-x64", os: "linux", cpu: "x64" },
   { key: "linux-arm64", os: "linux", cpu: "arm64" },
-  { key: "windows-x64", os: "win32", cpu: "x64" },
 ] as const;
 
 const COMMON = {
@@ -54,12 +53,11 @@ export function buildNpmPackages(version: string, assetsDir: string, outDir: str
   const built: string[] = [];
 
   for (const system of SYSTEMS) {
-    const windows = system.os === "win32";
-    const asset = findFile(assetsDir, `cortex-${system.key}${windows ? ".exe" : ""}`);
+    const asset = findFile(assetsDir, `cortex-${system.key}`);
     if (!asset) throw new Error(`Missing release binary for ${system.key} under ${assetsDir}`);
     const dir = path.join(outDir, `cli-${system.key}`);
     fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
-    const binary = path.join(dir, "bin", windows ? "cortex.exe" : "cortex");
+    const binary = path.join(dir, "bin", "cortex");
     fs.copyFileSync(asset, binary);
     fs.chmodSync(binary, 0o755);
     writeJson(path.join(dir, "package.json"), {

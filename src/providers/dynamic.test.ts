@@ -26,7 +26,6 @@ async function importWithHome() {
   // os.homedir() reads HOME on Linux; setting it too keeps the real
   // ~/.cortex out even if the module mock is not applied.
   vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
   vi.resetModules();
   vi.doMock("os", async () => {
     const actual = await vi.importActual<typeof import("os")>("os");

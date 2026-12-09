@@ -30,8 +30,7 @@ describe("executeGlob", () => {
     const cwd = makeTree();
     const result = await executeGlob({ pattern: "**/*.ts" }, cwd);
     expect(result.success).toBe(true);
-    // The tool prints paths as the OS spells them (`src\index.ts` on Windows), and
-    // it should: the user copies those into a shell. Compare in one spelling.
+    // Compare in one spelling: a caller copies these paths into a shell.
     const lines = (result.output ?? "").split("\n").map(toPosix);
     expect(lines).toContain("src/index.ts");
     expect(lines).toContain("src/index.test.ts");

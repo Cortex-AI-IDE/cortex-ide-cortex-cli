@@ -92,16 +92,6 @@ describe("buildVisionUserMessages", () => {
 });
 
 describe("extractImageSourcesFromPrompt", () => {
-  it("recognizes a Windows drive-letter path, which POSIX-only matching used to drop", () => {
-    expect(extractImageSourcesFromPrompt("look at C:\\Users\\me\\shots\\screen.png please")).toEqual([
-      "C:\\Users\\me\\shots\\screen.png",
-    ]);
-  });
-
-  it("recognizes a UNC path", () => {
-    expect(extractImageSourcesFromPrompt("open \\\\server\\share\\a.jpg")).toEqual(["\\\\server\\share\\a.jpg"]);
-  });
-
   it("still recognizes POSIX, file and http sources", () => {
     expect(extractImageSourcesFromPrompt("/tmp/a.png")).toEqual(["/tmp/a.png"]);
     expect(extractImageSourcesFromPrompt("file:///tmp/a.gif")).toEqual(["file:///tmp/a.gif"]);

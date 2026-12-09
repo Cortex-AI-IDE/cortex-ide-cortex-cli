@@ -1,22 +1,44 @@
-import { describe, expect, it } from "vitest";
-import { killTreeCommand } from "./process-control";
+import { describe, expect, it, vi } from "vitest";
+import { killTree } from "./process-control";
 
-describe("killTreeCommand", () => {
-  it("uses taskkill with /T and /F on Windows so grandchildren die too", () => {
-    const command = killTreeCommand("win32", 4242);
+function fakeChild(pid: number | undefined) {
+  return { pid, kill: vi.fn() } as unknown as Parameters<typeof killTree>[0];
+}
 
-    // Plain child.kill on Windows terminates the shell only, which is how a dev
-    // server used to keep the port after a timeout.
-    expect(command).toEqual({ file: "taskkill", args: ["/pid", "4242", "/T", "/F"] });
+describe("killTree", () => {
+  it("signals the child's process group", () => {
+    const child = fakeChild(4242);
+
+    killTree(child, "SIGTERM");
+
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
   });
 
-  it("returns null on POSIX so the caller sends a normal signal", () => {
-    expect(killTreeCommand("linux", 4242)).toBeNull();
-    expect(killTreeCommand("darwin", 4242)).toBeNull();
+  it("passes SIGKILL through", () => {
+    const child = fakeChild(4242);
+
+    killTree(child, "SIGKILL");
+
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
   });
 
-  it("falls back to a signal when the pid is unknown", () => {
-    expect(killTreeCommand("win32", undefined)).toBeNull();
-    expect(killTreeCommand("win32", 0)).toBeNull();
+  it("does not throw when the child is already gone", () => {
+    const child = {
+      pid: 4242,
+      kill: () => {
+        throw new Error("ESRCH");
+      },
+    } as unknown as Parameters<typeof killTree>[0];
+
+    expect(() => killTree(child)).not.toThrow();
+  });
+
+  it("never reaches for a Windows killer", () => {
+    // taskkill was removed with Windows support: the only move left is a signal.
+    const child = fakeChild(4242);
+
+    killTree(child);
+
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 });

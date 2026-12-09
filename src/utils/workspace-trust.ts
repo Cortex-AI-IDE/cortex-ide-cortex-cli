@@ -26,8 +26,7 @@ export function isShuruSandboxSupported(platform = process.platform, arch = proc
 }
 
 export function describePlatform(platform: string, arch: string): string {
-  const name =
-    platform === "darwin" ? "macOS" : platform === "win32" ? "Windows" : platform === "linux" ? "Linux" : platform;
+  const name = platform === "darwin" ? "macOS" : platform === "linux" ? "Linux" : platform;
   return `${name} (${arch})`;
 }
 

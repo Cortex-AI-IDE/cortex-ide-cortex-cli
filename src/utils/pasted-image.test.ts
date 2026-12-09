@@ -7,10 +7,8 @@ import {
   imageFromText,
   macClipboardScript,
   readMacClipboardImage,
-  readWindowsClipboardImage,
   savePastedImage,
   sniffImageFormat,
-  windowsClipboardScript,
 } from "./pasted-image";
 
 /** Minimal but real-enough headers so magic-byte sniffing has something to read. */
@@ -178,30 +176,6 @@ describe("macOS clipboard reader", () => {
   });
 });
 
-describe("Windows clipboard reader", () => {
-  it("saves the clipboard image with PowerShell and reads it back", () => {
-    const { runner, calls } = recordingRunner((cmd) => (cmd === "powershell.exe" ? "OK" : null));
-
-    const result = readWindowsClipboardImage(runner, () => Buffer.from(PNG_BYTES));
-
-    expect(result?.mediaType).toBe("image/png");
-    expect(Array.from(result?.data ?? [])).toEqual(Array.from(PNG_BYTES));
-    expect(calls).toEqual(["powershell.exe"]);
-  });
-
-  it("returns null when the clipboard holds no image", () => {
-    const { runner } = recordingRunner(() => "NO_IMAGE");
-
-    expect(readWindowsClipboardImage(runner, () => Buffer.from(PNG_BYTES))).toBeNull();
-  });
-
-  it("returns null when PowerShell is unavailable", () => {
-    const { runner } = recordingRunner(() => null);
-
-    expect(readWindowsClipboardImage(runner, () => Buffer.from(PNG_BYTES))).toBeNull();
-  });
-});
-
 describe("clipboard helper scripts", () => {
   it("asks AppleScript for a PNG and names the target file", () => {
     const script = macClipboardScript("/tmp/shot.png");
@@ -209,13 +183,5 @@ describe("clipboard helper scripts", () => {
     expect(script).toContain("\u00abclass PNGf\u00bb");
     expect(script).toContain("NO_IMAGE");
     expect(script).toContain("POSIX file");
-  });
-
-  it("asks PowerShell for the clipboard image and names the target file", () => {
-    const script = windowsClipboardScript("shot.png");
-
-    expect(script).toContain("System.Windows.Forms.Clipboard]::GetImage()");
-    expect(script).toContain("shot.png");
-    expect(script).toContain("NO_IMAGE");
   });
 });

@@ -41,22 +41,14 @@ jobs:
       run: bun run build:binary
 
   # The suite above runs on Linux only. Shell resolution, clipboard readers and
-  # process control all branch on process.platform, so the branches that only
-  # run on macOS and Windows were never executed by CI at all.
+  # process control all branch on process.platform, so the macOS-only branches
+  # were never executed by CI at all.
   #
-  # Both platforms gate now. This job used to be continue-on-error, and it earned
-  # that: the first Windows run had eleven failures, all of them real (the image
-  # path matcher never recognized `C:\`, and four tests pointed HOME at a temp
-  # directory while os.homedir() reads USERPROFILE on Windows). Fixing those was
-  # the price of making the job honest, so a Windows-only regression now fails the
-  # PR instead of nothing. If a failure here is environmental rather than ours,
-  # fix or skip that test - do not put continue-on-error back.
+  # macOS gates: a macOS-only regression fails the PR instead of nothing. If a
+  # failure here is environmental rather than ours, fix or skip that test - do
+  # not put continue-on-error back.
   cross-platform-tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ macos-latest, windows-latest ]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
 
     steps:
     - uses: actions/checkout@v4

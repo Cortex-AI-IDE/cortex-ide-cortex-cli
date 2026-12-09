@@ -4,14 +4,11 @@ import { killPidTreeSync, killTreeSync } from "./process-control";
 /**
  * Every long-lived child this process starts, so none of them outlive it.
  *
- * On Windows `child.kill()` terminates the shell only; the `node.exe` or
- * `npx.cmd` grandchild keeps running. Nothing reaps it when the CLI exits, so
- * each session left a few orphaned node processes behind. After a day of use
- * that is dozens of idle processes holding memory and waking the CPU, which is
- * what made Chrome and Start-menu search feel slow on the machines where this
- * was reported. POSIX is less affected because the shell leads a process group
- * that dies with it, but an orphan there is just as real when the parent is
- * killed with SIGKILL.
+ * When the CLI is a process group leader the children die with it, but a parent
+ * killed with SIGKILL gets no chance to ask: the shell's own children keep
+ * running, holding memory and waking the CPU. After a day of use that is dozens
+ * of idle processes, which is what made the machine feel slow where this was
+ * reported.
  *
  * The registry is a safety net, not the primary cleanup: normal shutdown paths
  * still close their own children. It only matters when the process exits

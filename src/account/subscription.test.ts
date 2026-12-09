@@ -25,7 +25,6 @@ const SESSION = { access_token: "a1", refresh_token: "r1", expires_at: null, use
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-sub-"));
   vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("CORTEX_SERVER_URL", "https://server.test");
 });
 

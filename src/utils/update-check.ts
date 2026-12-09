@@ -138,10 +138,7 @@ export async function runSelfUpdate(
   onProgress?: (progress: DownloadProgress) => void,
 ): Promise<SelfUpdateResult> {
   if (channel === "source") {
-    const install =
-      process.platform === "win32"
-        ? "irm https://cortex-ide.app/install.ps1 | iex"
-        : "curl -fsSL https://cortex-ide.app/install | bash";
+    const install = "curl -fsSL https://cortex-ide.app/install | bash";
     return {
       success: false,
       message: `This copy of cortex was not installed by the install script, so it cannot update itself. Install the latest release with:\n  ${install}`,
@@ -154,9 +151,8 @@ export async function runSelfUpdate(
     };
   }
   // Ask the installed binary what it really is. install.json can claim a
-  // version whose swap never happened (the Windows apply script used to fail
-  // silently), and comparing against that re-downloaded the same release on
-  // every attempt.
+  // version whose swap never happened, and comparing against that
+  // re-downloaded the same release on every attempt.
   const result = await runScriptManagedUpdate(currentVersion, {
     onProgress,
     resolveVersion: () => resolveInstalledVersion(),
@@ -172,7 +168,6 @@ function onDefaultReleasesRepo(env: NodeJS.ProcessEnv): boolean {
 }
 
 function serverPlatform(): string {
-  if (process.platform === "win32") return "windows";
   if (process.platform === "darwin") return "macos";
   return "linux";
 }

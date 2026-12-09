@@ -10,11 +10,8 @@ const BLOCKING_EXIT_CODE = 2;
 /**
  * The command and arguments used to run a hook.
  *
- * Hooks used to hardcode `sh -c`, which does not exist on a Windows machine
- * without Git Bash: the spawn failed, the hook was recorded as a non blocking
- * error, and hook authors saw nothing run and nothing explain it. The shell is
- * now the same one the bash tool uses, so a hook and a command the agent runs
- * behave alike on every platform.
+ * The shell is the same one the bash tool uses, so a hook and a command the
+ * agent runs behave alike.
  */
 export function buildHookSpawn(command: string, shell: ShellSpec = getShell()): { file: string; args: string[] } {
   return { file: shell.file, args: shell.args(command) };
@@ -60,11 +57,10 @@ export function execCommandHook(
     const child = spawn(hookSpawn.file, hookSpawn.args, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
       env: { ...process.env, CORTEX_HOOK_EVENT: input.hook_event_name },
     });
-    // A hook is a shell command, so it can start its own children. On Windows
-    // killing the shell left those behind on every timeout and abort.
+    // A hook is a shell command, so it can start its own children. Killing the
+    // shell alone left those behind on timeout and abort.
     trackChild(child);
 
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -135,8 +131,7 @@ export function execCommandHook(
     }
 
     const timeoutTimer = setTimeout(() => {
-      // killTree walks the whole tree on Windows, where child.kill only ends
-      // the shell and leaves the hook's own children running.
+      // killTree ends the shell and the hook's own children with it.
       killTree(child, "SIGTERM");
       killTimer = setTimeout(() => {
         killTree(child, "SIGKILL");

@@ -1,87 +1,38 @@
 /**
  * Which shell runs the agent's commands.
  *
- * macOS and Linux always have /bin/sh. A normal Windows machine has neither
- * sh nor bash, so commands that called `sh -c` failed there (and Node's exec()
- * quietly used cmd.exe instead). On Windows the order is: CORTEX_SHELL if set,
- * then Git Bash, then PowerShell 7 (pwsh), then Windows PowerShell.
- * C:\Windows\System32\bash.exe is skipped: it launches WSL, which runs in a
- * different filesystem from the project.
+ * Linux and macOS both ship /bin/sh, so that is the default and there is nothing
+ * to search for. CORTEX_SHELL overrides it for someone who wants their own shell
+ * (bash, zsh, fish): every POSIX shell takes a command string after `-c`.
  */
 
-import * as fs from "fs";
-import * as path from "path";
-
-export type ShellKind = "sh" | "bash" | "powershell";
+import path from "node:path";
 
 export interface ShellSpec {
-  kind: ShellKind;
   /** Executable to run. */
   file: string;
   /** Arguments that make the shell run `command` and exit. */
   args: (command: string) => string[];
-  /** Short name for the model and the tool description, e.g. "PowerShell". */
+  /** Short name for the model and the tool description, e.g. "zsh". */
   label: string;
 }
 
 interface ResolveOptions {
-  platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
-  /** Whether a file exists (injected in tests). */
-  exists?: (file: string) => boolean;
 }
 
-const posixShell = (file: string, kind: ShellKind = "sh"): ShellSpec => ({
-  kind,
+const posixShell = (file: string, label: string): ShellSpec => ({
   file,
   args: (command) => ["-c", command],
-  label: kind === "bash" ? "bash" : "sh",
-});
-
-const powerShell = (file: string, label: string): ShellSpec => ({
-  kind: "powershell",
-  file,
-  args: (command) => ["-NoProfile", "-NonInteractive", "-Command", command],
   label,
 });
 
-function isWslLauncher(file: string, env: NodeJS.ProcessEnv): boolean {
-  const systemRoot = (env.SystemRoot || env.SYSTEMROOT || "C:\\Windows").toLowerCase();
-  return path.win32.normalize(file).toLowerCase().startsWith(path.win32.join(systemRoot, "system32").toLowerCase());
-}
-
-/** First match for `name` on PATH (Windows rules: `;`-separated, try each PATHEXT). */
-function whichWindows(name: string, env: NodeJS.ProcessEnv, exists: (file: string) => boolean): string[] {
-  const dirs = (env.Path || env.PATH || "").split(";").filter(Boolean);
-  return dirs.map((dir) => path.win32.join(dir, name)).filter((file) => exists(file));
-}
-
 export function resolveShell(options: ResolveOptions = {}): ShellSpec {
-  const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
-  const exists = options.exists ?? ((file: string) => fs.existsSync(file));
+  const override = (options.env ?? process.env).CORTEX_SHELL?.trim();
+  if (!override) return posixShell("/bin/sh", "sh");
 
-  if (platform !== "win32") return posixShell("/bin/sh");
-
-  const override = env.CORTEX_SHELL?.trim();
-  if (override) {
-    const base = path.win32.basename(override).toLowerCase();
-    if (base.startsWith("pwsh") || base.startsWith("powershell")) return powerShell(override, "PowerShell");
-    return { ...posixShell(override, "bash"), label: "bash" };
-  }
-
-  const gitBashCandidates = [
-    ...[env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA, "Programs")]
-      .filter((dir): dir is string => Boolean(dir))
-      .map((dir) => path.win32.join(dir, "Git", "bin", "bash.exe")),
-    ...whichWindows("bash.exe", env, exists),
-  ];
-  const gitBash = gitBashCandidates.find((file) => exists(file) && !isWslLauncher(file, env));
-  if (gitBash) return { ...posixShell(gitBash, "bash"), label: "Git Bash" };
-
-  const pwsh = whichWindows("pwsh.exe", env, exists)[0];
-  if (pwsh) return powerShell(pwsh, "PowerShell");
-  return powerShell("powershell.exe", "Windows PowerShell");
+  const label = path.basename(override) || override;
+  return posixShell(override, label);
 }
 
 let cached: ShellSpec | undefined;
@@ -92,11 +43,10 @@ export function getShell(): ShellSpec {
   return cached;
 }
 
-const OS_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: "macOS", linux: "Linux", win32: "Windows" };
+const OS_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: "macOS", linux: "Linux" };
 
 /** One line for the system prompt, so the model writes commands for the right shell. */
 export function describePlatform(platform: NodeJS.Platform = process.platform, shell: ShellSpec = getShell()): string {
   const os = OS_NAMES[platform] ?? platform;
-  const hint = shell.kind === "powershell" ? "; write PowerShell commands, not bash" : "";
-  return `Platform: ${os} (commands run in ${shell.label}${hint})`;
+  return `Platform: ${os} (commands run in ${shell.label})`;
 }

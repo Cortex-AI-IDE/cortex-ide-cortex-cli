@@ -2,11 +2,13 @@ name: Release
 
 # One tag, every install channel:
 #   curl -fsSL https://cortex-ide.app/install | bash      (macOS, Linux)
-#   irm https://cortex-ide.app/install.ps1 | iex          (Windows)
 #   npm install -g @cortex-ide/cli | bun install -g @cortex-ide/cli
 #   brew install Cortex-AI-IDE/tap/cortex
 # Each build runs on its own OS/CPU so OpenTUI's native package for that
 # system is the one compiled into the binary.
+#
+# Windows is not built here: it is a separate product distributed through the
+# Microsoft Store.
 
 on:
   push:
@@ -39,9 +41,6 @@ jobs:
           - runner: macos-15-intel
             build_output: cortex
             asset_name: cortex-darwin-x64
-          - runner: windows-latest
-            build_output: cortex.exe
-            asset_name: cortex-windows-x64.exe
 
     runs-on: ${{ matrix.runner }}
     # A build takes under 2 minutes; without a limit a hung step held the
@@ -85,22 +84,12 @@ jobs:
         shell: bash
         run: ./release/${{ matrix.build_output }} --version
 
-      - name: Compute checksum (unix)
-        if: runner.os != 'Windows'
+      - name: Compute checksum
         shell: bash
         working-directory: release
         run: |
           cp "${{ matrix.build_output }}" "${{ matrix.asset_name }}"
           shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256"
-
-      - name: Compute checksum (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: release
-        run: |
-          Copy-Item "${{ matrix.build_output }}" "${{ matrix.asset_name }}"
-          $hash = (Get-FileHash "${{ matrix.asset_name }}" -Algorithm SHA256).Hash.ToLower()
-          "$hash  ${{ matrix.asset_name }}" | Out-File -Encoding ascii "${{ matrix.asset_name }}.sha256"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -117,7 +106,7 @@ jobs:
             release/${{ matrix.asset_name }}.sha256
 
   installer-smoke:
-    # Run the real installers against the files just built, on Linux and Windows.
+    # Run the real installer against the files just built, on Linux and macOS.
     needs: build
     strategy:
       fail-fast: false
@@ -125,8 +114,8 @@ jobs:
         include:
           - runner: ubuntu-latest
             asset_name: cortex-linux-x64
-          - runner: windows-latest
-            asset_name: cortex-windows-x64.exe
+          - runner: macos-latest
+            asset_name: cortex-darwin-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -138,23 +127,12 @@ jobs:
           path: built
 
       - name: install.sh from the local binary
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           chmod +x "built/${{ matrix.asset_name }}"
           HOME="$RUNNER_TEMP/home" bash install.sh --binary "built/${{ matrix.asset_name }}" --no-modify-path
           "$RUNNER_TEMP/home/.cortex/cli/bin/cortex" --version
           test -f "$RUNNER_TEMP/home/.cortex/cli/install.json"
-
-      - name: install.ps1 from the local binary
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP "home"
-          New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
-          ./install.ps1 -Binary "built/${{ matrix.asset_name }}" -NoModifyPath
-          & (Join-Path $env:USERPROFILE ".cortex/cli/bin/cortex.exe") --version
-          if (-not (Test-Path (Join-Path $env:USERPROFILE ".cortex/cli/install.json"))) { throw "install.json missing" }
 
   publish:
     needs: [build, installer-smoke]
@@ -204,13 +182,11 @@ jobs:
             release-assets/**/cortex-linux-arm64
             release-assets/**/cortex-darwin-arm64
             release-assets/**/cortex-darwin-x64
-            release-assets/**/cortex-windows-x64.exe
             release-assets/checksums.txt
             install.sh
-            install.ps1
 
   npm:
-    # npm install -g @cortex-ide/cli: five per-system packages plus a launcher.
+    # npm install -g @cortex-ide/cli: four per-system packages plus a launcher.
     # Skipped until the NPM_TOKEN secret exists.
     needs: publish
     runs-on: ubuntu-latest

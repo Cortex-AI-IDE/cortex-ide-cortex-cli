@@ -16,13 +16,11 @@ const { spawnSync } = require("child_process");
 function packageFor(platform, arch) {
   if (platform === "darwin" && (arch === "arm64" || arch === "x64")) return `@cortex-ide/cli-darwin-${arch}`;
   if (platform === "linux" && (arch === "arm64" || arch === "x64")) return `@cortex-ide/cli-linux-${arch}`;
-  // Windows on ARM runs the x64 build through Windows' own emulation.
-  if (platform === "win32" && (arch === "x64" || arch === "arm64")) return "@cortex-ide/cli-windows-x64";
   return null;
 }
 
-function binaryName(platform) {
-  return platform === "win32" ? "cortex.exe" : "cortex";
+function binaryName() {
+  return "cortex";
 }
 
 function main() {
@@ -33,7 +31,7 @@ function main() {
   }
   let binary;
   try {
-    binary = path.join(path.dirname(require.resolve(`${pkg}/package.json`)), "bin", binaryName(process.platform));
+    binary = path.join(path.dirname(require.resolve(`${pkg}/package.json`)), "bin", binaryName());
   } catch {
     console.error(
       `Cortex CLI's binary package ${pkg} is missing. Reinstall with optional dependencies enabled:\n` +

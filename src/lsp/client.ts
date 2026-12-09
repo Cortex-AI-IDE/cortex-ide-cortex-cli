@@ -129,8 +129,8 @@ export async function createLspClientSession(options: LspClientOptions): Promise
     await connection.sendNotification("initialized", {});
   } catch (error) {
     connection.dispose();
-    // The language server is a shell wrapper (npx.cmd on Windows), so killing
-    // the shell alone leaves the real server running.
+    // The language server is a shell wrapper, so killing the shell alone
+    // leaves the real server running.
     killTree(childProcess, "SIGTERM");
     untrackChild(childProcess);
     throw error;
@@ -264,7 +264,6 @@ function createConnection(process: ChildProcessWithoutNullStreams): MessageConne
 async function spawnProcess(launch: LspLaunchSpec, cwd: string): Promise<ChildProcessWithoutNullStreams> {
   const child = spawn(launch.command, launch.args ?? [], {
     cwd,
-    windowsHide: true,
     env: {
       ...globalThis.process.env,
       ...launch.env,

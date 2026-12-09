@@ -7,7 +7,7 @@ import { buildNpmPackages } from "../build-npm-packages";
 // The launcher ships as plain CommonJS inside @cortex-ide/cli.
 const { packageFor, binaryName } = (await import("./launcher.cjs")) as {
   packageFor: (platform: string, arch: string) => string | null;
-  binaryName: (platform: string) => string;
+  binaryName: () => string;
 };
 
 describe("npm launcher", () => {
@@ -16,27 +16,24 @@ describe("npm launcher", () => {
     expect(packageFor("darwin", "x64")).toBe("@cortex-ide/cli-darwin-x64");
     expect(packageFor("linux", "x64")).toBe("@cortex-ide/cli-linux-x64");
     expect(packageFor("linux", "arm64")).toBe("@cortex-ide/cli-linux-arm64");
-    expect(packageFor("win32", "x64")).toBe("@cortex-ide/cli-windows-x64");
-    expect(packageFor("win32", "arm64")).toBe("@cortex-ide/cli-windows-x64");
     expect(packageFor("linux", "ia32")).toBeNull();
-    expect(binaryName("win32")).toBe("cortex.exe");
-    expect(binaryName("linux")).toBe("cortex");
+    // Windows has no npm package any more: it is a separate product.
+    expect(packageFor("win32", "x64")).toBeNull();
+    expect(binaryName()).toBe("cortex");
   });
 });
 
 describe("buildNpmPackages", () => {
-  it("builds five per-system packages and the launcher package", () => {
+  it("builds four per-system packages and the launcher package", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-npm-"));
     const assets = path.join(root, "assets");
     for (const key of ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"]) {
       fs.mkdirSync(path.join(assets, `cortex-${key}`), { recursive: true });
       fs.writeFileSync(path.join(assets, `cortex-${key}`, `cortex-${key}`), `bin-${key}`);
     }
-    fs.mkdirSync(path.join(assets, "win"), { recursive: true });
-    fs.writeFileSync(path.join(assets, "win", "cortex-windows-x64.exe"), "bin-win");
 
     const out = path.join(root, "out");
-    expect(buildNpmPackages("2.0.0", assets, out)).toHaveLength(6);
+    expect(buildNpmPackages("2.0.0", assets, out)).toHaveLength(5);
 
     const linux = JSON.parse(fs.readFileSync(path.join(out, "cli-linux-arm64", "package.json"), "utf8"));
     expect(linux).toMatchObject({
@@ -45,12 +42,12 @@ describe("buildNpmPackages", () => {
       os: ["linux"],
       cpu: ["arm64"],
     });
-    expect(fs.readFileSync(path.join(out, "cli-windows-x64", "bin", "cortex.exe"), "utf8")).toBe("bin-win");
+    expect(fs.readFileSync(path.join(out, "cli-darwin-arm64", "bin", "cortex"), "utf8")).toBe("bin-darwin-arm64");
 
     const main = JSON.parse(fs.readFileSync(path.join(out, "cli", "package.json"), "utf8"));
     expect(main.name).toBe("@cortex-ide/cli");
     expect(main.bin).toEqual({ cortex: "bin/cortex.js" });
-    expect(Object.keys(main.optionalDependencies)).toHaveLength(5);
+    expect(Object.keys(main.optionalDependencies)).toHaveLength(4);
     expect(main.scripts).toBeUndefined(); // no postinstall: bun install -g needs no --trust
     fs.rmSync(root, { recursive: true, force: true });
   });

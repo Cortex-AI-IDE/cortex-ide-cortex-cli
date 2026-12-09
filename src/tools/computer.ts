@@ -561,7 +561,6 @@ async function runAgentDesktop(args: string[], cwd: string, abortSignal?: AbortS
         [...invoker.prefixArgs, ...args],
         {
           cwd,
-          windowsHide: true,
           env: buildAgentDesktopEnv(),
           maxBuffer: 10 * 1024 * 1024,
         },
@@ -635,9 +634,7 @@ export function buildAgentDesktopEnv(source: NodeJS.ProcessEnv = process.env): N
  * `cortex agent-desktop.js`, which cannot work.
  */
 export function isJavaScriptRuntime(execPath: string): boolean {
-  // Split on both separators: a Windows path is still a Windows path when the
-  // check runs in a test on Linux.
-  const base = (execPath.split(/[\\/]/).pop() ?? execPath).toLowerCase().replace(/\.exe$/, "");
+  const base = (execPath.split("/").pop() ?? execPath).toLowerCase();
   return base === "node" || base === "nodejs" || base === "bun" || base === "bun-debug";
 }
 

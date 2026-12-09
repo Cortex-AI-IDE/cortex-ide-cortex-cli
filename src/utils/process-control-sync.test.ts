@@ -3,8 +3,7 @@ import { killPidTreeSync, killTreeSync } from "./process-control";
 
 /**
  * `killTreeSync` and `killPidTreeSync` run from `process.on("exit")`, so they
- * must be synchronous and must never throw. These tests use a fake platform so
- * they assert the Windows path on every CI runner.
+ * must be synchronous and must never throw.
  */
 
 function fakeChild(pid: number | undefined) {
@@ -12,10 +11,10 @@ function fakeChild(pid: number | undefined) {
 }
 
 describe("killTreeSync", () => {
-  it("sends a plain signal on POSIX", () => {
+  it("sends a plain signal", () => {
     const child = fakeChild(1234);
 
-    killTreeSync(child, "linux");
+    killTreeSync(child);
 
     expect(child.kill).toHaveBeenCalledTimes(1);
   });
@@ -28,19 +27,19 @@ describe("killTreeSync", () => {
       },
     } as unknown as Parameters<typeof killTreeSync>[0];
 
-    expect(() => killTreeSync(child, "linux")).not.toThrow();
+    expect(() => killTreeSync(child)).not.toThrow();
   });
 });
 
 describe("killPidTreeSync", () => {
   it("is a no-op for a missing pid", () => {
-    expect(() => killPidTreeSync(undefined, "win32")).not.toThrow();
-    expect(() => killPidTreeSync(0, "linux")).not.toThrow();
+    expect(() => killPidTreeSync(undefined)).not.toThrow();
+    expect(() => killPidTreeSync(0)).not.toThrow();
   });
 
   it("does not throw for a pid that is already gone", () => {
     // A pid that cannot exist: process.kill reports ESRCH, which must be
     // swallowed because this runs at exit.
-    expect(() => killPidTreeSync(2_147_483_646, "linux")).not.toThrow();
+    expect(() => killPidTreeSync(2_147_483_646)).not.toThrow();
   });
 });

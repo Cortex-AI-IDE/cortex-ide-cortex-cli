@@ -201,9 +201,8 @@ resolve_target() {
   case "$raw_os" in
     Darwin*) OS="darwin" ;;
     Linux*)  OS="linux" ;;
-    MINGW*|MSYS*|CYGWIN*) OS="windows" ;;
     *)
-      echo "Unsupported OS: ${raw_os}" >&2
+      echo "Unsupported OS: ${raw_os}. Cortex CLI installs on macOS and Linux; the Windows build is a separate product." >&2
       exit 1
       ;;
   esac
@@ -218,11 +217,8 @@ resolve_target() {
       ;;
   esac
 
-  # Windows on ARM runs the x64 build through Windows' own emulation.
-  if [[ "$OS" == "windows" ]]; then ARCH="x64"; fi
-
   case "${OS}-${ARCH}" in
-    darwin-arm64|darwin-x64|linux-x64|linux-arm64|windows-x64) ;;
+    darwin-arm64|darwin-x64|linux-x64|linux-arm64) ;;
     *)
       echo "Unsupported platform: ${OS}-${ARCH}" >&2
       exit 1
@@ -230,13 +226,8 @@ resolve_target() {
   esac
 
   TARGET="${OS}-${ARCH}"
-  if [[ "$TARGET" == windows-* ]]; then
-    ASSET_NAME="cortex-${TARGET}.exe"
-    BINARY_NAME="cortex.exe"
-  else
-    ASSET_NAME="cortex-${TARGET}"
-    BINARY_NAME="cortex"
-  fi
+  ASSET_NAME="cortex-${TARGET}"
+  BINARY_NAME="cortex"
 }
 
 json_escape() {
@@ -454,8 +445,7 @@ install_downloaded_release() {
   verify_checksum "$binary_file" "$checksum_file"
 
   cp "$binary_file" "${INSTALL_DIR}/${BINARY_NAME}"
-  # if, not &&: a false test as the function's last command made set -e exit on Windows.
-  if [[ "$TARGET" != windows-* ]]; then chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"; fi
+  chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
 }
 
 install_local_binary() {
@@ -463,8 +453,7 @@ install_local_binary() {
     die "Binary not found at ${binary_path}"
   fi
   cp "$binary_path" "${INSTALL_DIR}/${BINARY_NAME}"
-  # if, not &&: a false test as the function's last command made set -e exit on Windows.
-  if [[ "$TARGET" != windows-* ]]; then chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"; fi
+  chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
 }
 
 resolve_installed_version() {

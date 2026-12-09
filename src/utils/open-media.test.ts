@@ -2,22 +2,6 @@ import { describe, expect, it } from "vitest";
 import { mediaOpenerFor } from "./open-media";
 
 describe("mediaOpenerFor", () => {
-  it("uses rundll32 on Windows so no shell re-parses the path", () => {
-    const opener = mediaOpenerFor("win32", "C:\\Users\\me\\.cortex\\shot.png");
-
-    // cmd.exe would treat `&` and `^` in a path as syntax; rundll32 takes the
-    // path as one argument and never lets a command interpreter near it.
-    expect(opener.file).toBe("rundll32.exe");
-    expect(opener.args).toEqual(["url.dll,FileProtocolHandler", "C:\\Users\\me\\.cortex\\shot.png"]);
-  });
-
-  it("uses wslview under WSL, where xdg-open does not exist", () => {
-    expect(mediaOpenerFor("linux", "/home/me/.cortex/shot.png", true)).toEqual({
-      file: "wslview",
-      args: ["/home/me/.cortex/shot.png"],
-    });
-  });
-
   it("uses open on macOS", () => {
     expect(mediaOpenerFor("darwin", "/tmp/shot.png")).toEqual({ file: "open", args: ["/tmp/shot.png"] });
   });
@@ -31,5 +15,11 @@ describe("mediaOpenerFor", () => {
     const opener = mediaOpenerFor("darwin", "/Users/me/My Pictures/shot one.png");
 
     expect(opener.args).toEqual(["/Users/me/My Pictures/shot one.png"]);
+  });
+
+  it("never reaches for a Windows launcher", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(mediaOpenerFor(platform, "/tmp/shot.png").file).not.toMatch(/rundll32|powershell|wslview/i);
+    }
   });
 });

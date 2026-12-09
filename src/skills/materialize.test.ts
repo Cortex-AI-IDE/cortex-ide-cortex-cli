@@ -93,11 +93,10 @@ describe("ensureBundledSkills", () => {
   });
 
   it("returns null instead of throwing when the home directory cannot be written", () => {
-    // A chmod'd read-only directory is a POSIX-only way to say "unwritable":
-    // Windows ignores the mode bits, and root ignores them everywhere, so the
-    // test either passed without testing anything or failed for the wrong
-    // reason. Pointing "home" at a regular file makes every mkdir under it fail
-    // the same way on all three platforms, for every user.
+    // A chmod'd read-only directory is not a reliable way to say "unwritable":
+    // root ignores the mode bits, so the test passed without testing anything.
+    // Pointing "home" at a regular file makes every mkdir under it fail, for
+    // every user.
     const homeFile = path.join(makeHome(), "not-a-directory");
     fs.writeFileSync(homeFile, "");
 

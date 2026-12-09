@@ -112,7 +112,7 @@ function install(sandbox: Sandbox, env: NodeJS.ProcessEnv) {
   return { result, log, binaryPath: path.join(sandbox.home, ".cortex/cli/bin/cortex") };
 }
 
-describe.skipIf(process.platform === "win32")("install.sh counted download", () => {
+describe("install.sh counted download", () => {
   it("falls back to GitHub when the counted URL is unreachable", () => {
     const sandbox = makeSandbox();
     const { result, log, binaryPath } = install(sandbox, {

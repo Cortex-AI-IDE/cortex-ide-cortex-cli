@@ -7,11 +7,7 @@ const CACHE_ROOT = path.join(os.homedir(), ".cortex", "cli", "cache", "lsp");
 const locks = new Map<string, Promise<unknown>>();
 
 function packageDir(pkg: string): string {
-  const sanitized =
-    process.platform === "win32"
-      ? Array.from(pkg, (ch) => (/[<>:"|?*]/.test(ch) || ch.charCodeAt(0) < 32 ? "_" : ch)).join("")
-      : pkg;
-  return path.join(CACHE_ROOT, sanitized);
+  return path.join(CACHE_ROOT, pkg);
 }
 
 export async function lspNpmWhich(pkg: string): Promise<string | null> {

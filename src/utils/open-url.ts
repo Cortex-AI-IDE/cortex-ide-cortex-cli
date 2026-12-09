@@ -33,7 +33,7 @@ export interface OpenUrlDeps {
 }
 
 function launch(candidate: Launcher): ChildProcess {
-  return spawn(candidate.file, candidate.args, { stdio: "ignore", detached: true, windowsHide: true });
+  return spawn(candidate.file, candidate.args, { stdio: "ignore", detached: true });
 }
 
 function tryLaunch(

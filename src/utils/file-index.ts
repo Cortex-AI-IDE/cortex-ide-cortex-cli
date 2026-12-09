@@ -88,7 +88,7 @@ function isBinaryPath(filePath: string): boolean {
   return BINARY_EXTENSIONS.has(filePath.slice(ext).toLowerCase());
 }
 
-/** Normalise to forward slashes so a Windows run and a Linux run agree. */
+/** Normalise to forward slashes so every caller compares in one spelling. */
 function toPosix(filePath: string): string {
   return sep === "/" ? filePath : filePath.split(sep).join("/");
 }
@@ -96,10 +96,9 @@ function toPosix(filePath: string): string {
 /**
  * Recursively list files under `root`, relative and forward slashed.
  *
- * This replaces `find . -type f ... | head -5000` run through a shell. That
- * command was wrong on Windows, where `find` is a text search tool and not a
- * file finder, so the fallback silently produced an empty list and filename
- * search stopped working in any folder that was not a git repository.
+ * This replaces `find . -type f ... | head -5000` run through a shell, which
+ * spawned a process for every refresh and silently produced an empty list
+ * wherever the shell could not be reached.
  */
 export function walkFiles(
   root: string,
@@ -152,16 +151,15 @@ export function walkFiles(
  *
  * Async on purpose: this ran as `execSync` on the render path, so every 30s
  * refresh (and the first keystroke after it) blocked the UI for as long as git
- * took. On Windows, where process creation is far more expensive, that was a
- * visible stall in the prompt. The walk fallback below stays synchronous
- * because it is pure filesystem reads with no process to wait on.
+ * took. The walk fallback below stays synchronous because it is pure
+ * filesystem reads with no process to wait on.
  */
 function listGitFiles(gitRoot: string): Promise<string[]> {
   return new Promise<string[]>((resolvePromise, rejectPromise) => {
     execFile(
       "git",
       ["ls-files", "--cached", "--others", "--exclude-standard"],
-      { cwd: gitRoot, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024, timeout: 5000, windowsHide: true },
+      { cwd: gitRoot, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024, timeout: 5000 },
       (err, stdout) => {
         if (err) {
           // git missing or the repo is in a bad state: reject so the caller

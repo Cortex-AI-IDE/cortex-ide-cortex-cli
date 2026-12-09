@@ -113,7 +113,6 @@ export class BashTool {
           {
             cwd: this.cwd,
             timeout,
-            windowsHide: true,
             maxBuffer: 10 * 1024 * 1024,
             env: { ...process.env, FORCE_COLOR: "0" },
           },
@@ -194,7 +193,6 @@ export class BashTool {
       const child = spawn(shell.file, shell.args(prepared.command), {
         cwd: this.cwd,
         detached: false,
-        windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, FORCE_COLOR: "0" },
       });
@@ -227,8 +225,8 @@ export class BashTool {
         logStream.end();
       });
 
-      // A background dev server is the classic Windows orphan: the shell dies
-      // with the CLI and the node.exe under it keeps the port and the CPU.
+      // A background dev server outlives the shell that started it: the shell
+      // dies with the CLI and the process under it keeps the port and the CPU.
       trackChild(child);
 
       this.bgProcesses.set(id, entry);
@@ -432,12 +430,7 @@ export class BashTool {
       return `Execute a bash command inside a Shuru sandbox. Use for find, ls, git inspection, build tools, test runners, and other shell commands that should stay isolated. For content search, prefer the dedicated grep tool. The current workspace is mounted inside the sandbox at /workspace, ${netStatus}, and shell-side workspace file changes do not persist back to the host in this version, so prefer the dedicated file tools for durable edits.${hostBrowserNote} Set background=true for long-running processes like dev servers or watchers.`;
     }
     const shell = getShell();
-    const runsIn =
-      shell.kind === "powershell"
-        ? `Execute a command in ${shell.label} (this is Windows: write PowerShell, not bash).`
-        : shell.label === "Git Bash"
-          ? "Execute a bash command (Git Bash on Windows)."
-          : "Execute a bash command.";
+    const runsIn = `Execute a command in ${shell.label}.`;
     return `${runsIn} Use for find, ls, git, build tools, package managers, running tests, and any other shell command. For content search, prefer the dedicated grep tool. Set background=true for long-running processes like dev servers, watchers, or anything that should keep running while you continue working. For file read/write/edit, prefer the dedicated file tools instead.`;
   }
 

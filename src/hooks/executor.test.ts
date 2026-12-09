@@ -9,38 +9,22 @@ const sessionStart: HookInput = {
   cwd: process.cwd(),
 };
 
-// Every command below is written so it means the same thing in sh and in
-// PowerShell, because the suite also runs on Windows.
+// Every command below is POSIX: hooks run through /bin/sh.
 const SUCCEEDS = "echo hello";
 const BLOCKS = "exit 2";
 
 describe("buildHookSpawn", () => {
-  it("uses PowerShell on Windows when Git Bash is absent", () => {
-    // A plain Windows machine: no Git installed, nothing extra on PATH.
-    const shell = resolveShell({ platform: "win32", env: { Path: "C:\\Windows" }, exists: () => false });
+  it("runs the hook through CORTEX_SHELL when the user sets one", () => {
+    const shell = resolveShell({ env: { CORTEX_SHELL: "/opt/homebrew/bin/zsh" } });
 
     const spawn = buildHookSpawn("echo hi", shell);
 
-    expect(spawn.file).toBe("powershell.exe");
-    expect(spawn.args).toEqual(["-NoProfile", "-NonInteractive", "-Command", "echo hi"]);
-  });
-
-  it("uses Git Bash on Windows when the user points CORTEX_SHELL at it", () => {
-    const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe";
-    const shell = resolveShell({
-      platform: "win32",
-      env: { CORTEX_SHELL: gitBash },
-      exists: () => true,
-    });
-
-    const spawn = buildHookSpawn("echo hi", shell);
-
-    expect(spawn.file).toBe(gitBash);
+    expect(spawn.file).toBe("/opt/homebrew/bin/zsh");
     expect(spawn.args).toEqual(["-c", "echo hi"]);
   });
 
   it("passes the command through unchanged on POSIX", () => {
-    const shell = resolveShell({ platform: "linux", env: {} });
+    const shell = resolveShell({ env: {} });
     const command = "node scripts/check.js --strict && echo done";
 
     const spawn = buildHookSpawn(command, shell);

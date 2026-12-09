@@ -45,9 +45,8 @@ function home(files: Record<string, unknown>): string {
 let restoreHome: (() => void) | null = null;
 
 /**
- * The provider catalogs are read from `os.homedir()` when the module loads.
- * Setting HOME alone is a POSIX assumption: on Windows os.homedir() reads
- * USERPROFILE, so the temp home was ignored and the real one was read.
+ * The provider catalogs are read from `os.homedir()` when the module loads, so
+ * the temp home has to be set before the import.
  */
 async function importWithHome(dir: string) {
   restoreHome?.();

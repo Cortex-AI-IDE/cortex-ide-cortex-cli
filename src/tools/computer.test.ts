@@ -192,14 +192,13 @@ describe("isJavaScriptRuntime", () => {
   it("recognises the runtimes that can execute a script", () => {
     expect(isJavaScriptRuntime("/usr/local/bin/node")).toBe(true);
     expect(isJavaScriptRuntime("/opt/homebrew/bin/bun")).toBe(true);
-    expect(isJavaScriptRuntime("C:\\Program Files\\nodejs\\node.exe")).toBe(true);
     expect(isJavaScriptRuntime("/usr/bin/nodejs")).toBe(true);
   });
 
   it("rejects a compiled cortex binary", () => {
     // `cortex agent-desktop.js` starts the CLI, it does not run the script.
     expect(isJavaScriptRuntime("/usr/local/bin/cortex")).toBe(false);
-    expect(isJavaScriptRuntime("C:\\Users\\me\\.cortex\\bin\\cortex.exe")).toBe(false);
+    expect(isJavaScriptRuntime("/home/me/.cortex/bin/cortex")).toBe(false);
   });
 });
 

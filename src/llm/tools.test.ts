@@ -280,7 +280,6 @@ describe("desktop control tools", () => {
     const { isDesktopControlSupported } = await import("../tools/computer");
     expect(isDesktopControlSupported("darwin")).toBe(true);
     expect(isDesktopControlSupported("linux")).toBe(false);
-    expect(isDesktopControlSupported("win32")).toBe(false);
 
     const tools = createTools(new BashTool("/tmp"), {} as never, "agent", {
       providerId: "openrouter",

@@ -22,8 +22,8 @@ describe("SessionStore recap persistence", () => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-session-tests-"));
     tempHome = fs.mkdtempSync(path.join(tempRoot, "home-"));
     tempCwd = fs.mkdtempSync(path.join(tempRoot, "cwd-"));
-    // HOME alone is not enough: os.homedir() reads USERPROFILE on Windows, and
-    // the database path is derived from it.
+    // The database path is derived from the home directory, so point it at the
+    // temp one before anything opens the database.
     restoreHome = pointHomeAt(tempHome);
     vi.spyOn(os, "homedir").mockReturnValue(tempHome);
     // Its own file, not the one the setup file handed out: these tests assert on

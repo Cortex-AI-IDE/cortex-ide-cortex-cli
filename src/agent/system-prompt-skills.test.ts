@@ -29,9 +29,7 @@ describe("system prompt skills", () => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-skills-prompt-"));
     tempHome = fs.mkdtempSync(path.join(tempRoot, "home-"));
     tempCwd = fs.mkdtempSync(path.join(tempRoot, "cwd-"));
-    // Both names, because os.homedir() reads USERPROFILE on Windows and HOME
-    // everywhere else: saving the active-skill state under one and loading it
-    // from the other is how this test failed on the Windows runner.
+    // The active-skill state is saved under the temp home and read back from it.
     restoreHome = pointHomeAt(tempHome);
     closeDatabase();
     process.chdir(tempCwd);

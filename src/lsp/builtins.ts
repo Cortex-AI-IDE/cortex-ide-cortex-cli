@@ -333,8 +333,7 @@ async function resolveTypeScriptServer(root: string): Promise<string | null> {
 }
 
 async function findLocalBinary(root: string, binary: string): Promise<string | null> {
-  const ext = process.platform === "win32" ? ".cmd" : "";
-  const candidate = path.join(root, "node_modules", ".bin", `${binary}${ext}`);
+  const candidate = path.join(root, "node_modules", ".bin", binary);
   return (await pathExists(candidate)) ? candidate : null;
 }
 
@@ -364,7 +363,7 @@ async function findCommandOnPath(binary: string): Promise<string | null> {
   const pathValue = process.env.PATH;
   if (!pathValue) return null;
 
-  const suffixes = process.platform === "win32" ? [".cmd", ".exe", ".bat", ""] : [""];
+  const suffixes = [""];
   for (const segment of pathValue.split(path.delimiter)) {
     for (const suffix of suffixes) {
       const candidate = path.join(segment, `${binary}${suffix}`);

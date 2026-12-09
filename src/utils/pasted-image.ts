@@ -228,31 +228,6 @@ export function macClipboardScript(targetPath: string): string {
   ].join("\n");
 }
 
-/** The PowerShell that saves the clipboard image to `targetPath`. */
-export function windowsClipboardScript(targetPath: string): string {
-  return [
-    "Add-Type -AssemblyName System.Windows.Forms",
-    "$img = [System.Windows.Forms.Clipboard]::GetImage()",
-    "if ($img -eq $null) { 'NO_IMAGE'; exit 0 }",
-    `$img.Save('${targetPath}', [System.Drawing.Imaging.ImageFormat]::Png)`,
-    "'OK'",
-  ].join("; ");
-}
-
-export function readWindowsClipboardImage(
-  runTool: Runner = run,
-  readImageFile: ReadImageFile = readFileSync,
-): ClipboardRead {
-  // Windows has no clipboard image reader on the command line, and PowerShell
-  // is on every Windows machine, so this needs no extra install.
-  return readClipboardImageViaFile(runTool, readImageFile, "win", "powershell.exe", (targetPath) => [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    windowsClipboardScript(targetPath),
-  ]);
-}
-
 /**
  * Run a helper that writes the clipboard image to a temp file, then read and
  * delete that file. Returns null for "no image" and for "helper missing",
@@ -298,7 +273,6 @@ export function readImageFromHostClipboard(platform: NodeJS.Platform = os.platfo
   let raw: ClipboardRead = null;
   if (platform === "linux") raw = readLinuxClipboardImage();
   else if (platform === "darwin") raw = readMacClipboardImage();
-  else if (platform === "win32") raw = readWindowsClipboardImage();
 
   if (!raw) return null;
 

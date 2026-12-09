@@ -24,8 +24,7 @@ process.env.CORTEX_DB_PATH = path.join(dbDir, "cortex.db");
  * enabled. On macOS that means an `execFileSync("security", ...)`, which on a CI
  * runner sits behind a keychain the process cannot unlock: the call blocked, the
  * `Test` step stopped dead, and GitHub cancelled the job six hours later with
- * orphaned `security` processes still running. Windows hid the same bug because
- * the keyring path is skipped there entirely.
+ * orphaned `security` processes still running.
  *
  * The keyring is now bounded by a timeout, but a test should never depend on the
  * machine's keychain at all: these are unit tests for file behaviour, and a

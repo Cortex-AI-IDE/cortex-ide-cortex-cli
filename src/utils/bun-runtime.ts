@@ -29,7 +29,7 @@ export function bunRequiredMessage(): string {
     "and the runtime APIs that ship with it.",
     "",
     "  Install Bun:  curl -fsSL https://bun.sh/install | bash",
-    `                (Windows: irm https://bun.sh/install.ps1 | iex)   Bun ${REQUIRED_BUN_VERSION}+`,
+    `                Bun ${REQUIRED_BUN_VERSION}+`,
     "  Then run:     bunx @cortex-ide/cli",
     "  Or install a prebuilt binary:",
     "                curl -fsSL https://cortex-ide.app/install | bash",

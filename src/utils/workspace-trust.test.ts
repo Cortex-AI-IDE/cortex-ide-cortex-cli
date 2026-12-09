@@ -33,7 +33,6 @@ describe("workspace trust settings", () => {
     expect(isShuruSandboxSupported("darwin", "arm64")).toBe(true);
     expect(isShuruSandboxSupported("darwin", "x64")).toBe(false);
     expect(isShuruSandboxSupported("linux", "arm64")).toBe(false);
-    expect(isShuruSandboxSupported("win32", "x64")).toBe(false);
   });
 
   it("only disables supported sandbox mode on explicit no answers", () => {
@@ -109,12 +108,12 @@ describe("workspace trust settings", () => {
     expect(unavailable).toContain("Choice [Y/s/n]: ");
 
     const available = buildWorkspaceTrustPrompt({
-      cwd: "C:\\work\\repo",
+      cwd: "/Users/me/work/repo",
       sandboxSupported: true,
-      platform: "win32",
+      platform: "darwin",
       arch: "arm64",
     });
-    expect(available).toContain("C:\\work\\repo");
+    expect(available).toContain("/Users/me/work/repo");
     expect(available).toContain("Shuru microVM");
     expect(available).toContain("[n] Run on the host and remember it");
     expect(available).toContain("[q] Quit without starting Cortex");

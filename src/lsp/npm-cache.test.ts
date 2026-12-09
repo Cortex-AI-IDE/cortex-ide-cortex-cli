@@ -51,7 +51,7 @@ async function createFakePackageCache(pkg: string, binEntries: Record<string, st
     const linkPath = path.join(binDir, name);
     const { symlink } = await import("fs/promises");
     await symlink(path.relative(binDir, targetPath), linkPath).catch(() => {
-      // Fallback: write a stub file if symlinks fail (Windows)
+      // Fallback: write a stub file when the filesystem refuses symlinks.
       return writeFile(linkPath, `#!/bin/sh\nnode "${targetPath}" "$@"\n`, { mode: 0o755 });
     });
   }

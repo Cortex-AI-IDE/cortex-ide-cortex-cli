@@ -317,7 +317,6 @@ export async function startScheduleDaemon(cwd = process.cwd()): Promise<Schedule
   const child = spawn(process.execPath, [...resolveCliArgs(), "daemon"], {
     cwd,
     detached: true,
-    windowsHide: true,
     stdio: "ignore",
     env: { ...process.env, FORCE_COLOR: "0", CORTEX_DAEMON_CHILD: "1" },
   });
@@ -398,7 +397,6 @@ export async function startDetachedHeadlessRun(options: HeadlessRunOptions): Pro
     const child = spawn(process.execPath, [...resolveCliArgs(), ...buildHeadlessCliArgs(options)], {
       cwd: options.directory,
       detached: true,
-      windowsHide: true,
       stdio: ["ignore", logFd, logFd],
       env: { ...process.env, FORCE_COLOR: "0", ...options.env },
     });
