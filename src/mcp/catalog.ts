@@ -92,6 +92,23 @@ export const POPULAR_MCP_CATALOG: McpCatalogEntry[] = [
     directoryUrl: "https://cursor.directory/plugins/mcp-mongodb",
   },
   {
+    id: "chrome-devtools",
+    name: "Chrome DevTools",
+    description:
+      "Drive Chrome: navigate, click, fill, snapshot and screenshot. With /browser set to your own Chrome it works in the window you are signed in to.",
+    directoryUrl: "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+    sourceUrl: "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+    starterTransport: "stdio",
+  },
+  {
+    id: "playwright",
+    name: "Playwright",
+    description: "Browser automation via Playwright MCP. Always opens its own browser profile.",
+    directoryUrl: "https://github.com/microsoft/playwright-mcp",
+    sourceUrl: "https://github.com/microsoft/playwright-mcp",
+    starterTransport: "stdio",
+  },
+  {
     id: "puppeteer",
     name: "Puppeteer",
     description: "Browser automation via Puppeteer MCP.",

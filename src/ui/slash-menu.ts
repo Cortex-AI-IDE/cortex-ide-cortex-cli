@@ -85,6 +85,12 @@ export const SLASH_MENU_ITEMS: SlashMenuItem[] = [
     aliases: ["themes", "colors"],
   },
   { group: "Model & settings", id: "sandbox", label: "sandbox", description: "Select shell sandbox mode" },
+  {
+    group: "Model & settings",
+    id: "browser",
+    label: "browser",
+    description: "Use your signed-in Chrome, or a separate test browser",
+  },
 
   { group: "Extensions", id: "skills", label: "skills", description: "Manage skills" },
   { group: "Extensions", id: "mcp", label: "mcp", description: "Manage MCP servers" },

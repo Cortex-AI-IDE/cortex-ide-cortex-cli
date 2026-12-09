@@ -12,6 +12,7 @@ import { describeAccount, loginWithBrowser, logout } from "../account/login";
 import { resetSubscriptionCache } from "../account/subscription";
 import { Agent } from "../agent/agent";
 import { getEffectiveReasoningEffort, getSupportedReasoningEfforts, normalizeModelId } from "../llm/models";
+import { BROWSER_MODES, type BrowserMode, browserMode, chromeStatus, setBrowserMode } from "../mcp/ai-browser";
 import { POPULAR_MCP_CATALOG } from "../mcp/catalog";
 import { parseEnvLines, parseHeaderLines } from "../mcp/parse-headers";
 import { toMcpServerId, validateMcpServerConfig } from "../mcp/validate";
@@ -324,6 +325,7 @@ const BUILTIN_TYPED_SLASH_COMMANDS = new Set([
   "/model",
   "/models",
   "/sandbox",
+  "/browser",
   "/recap",
   "/recaps",
   "/memory",
@@ -569,7 +571,7 @@ interface ActiveTurnState {
 
 const CLI_VERSION = packageJson.version;
 
-/** Current git branch for the session info panel. Never throws, never shells out on Windows without git. */
+/** Current git branch for the session info panel. Never throws, and never shells out when git is missing. */
 function readGitBranch(cwd: string): string | null {
   try {
     const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
@@ -640,6 +642,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [sandboxSettingsEditing, setSandboxSettingsEditing] = useState<string | null>(null);
   const [sandboxSettingsEditBuffer, setSandboxSettingsEditBuffer] = useState("");
   const [showRecapPicker, setShowRecapPicker] = useState(false);
+  const [showBrowserPicker, setShowBrowserPicker] = useState(false);
+  const [browserModeState, setBrowserModeState] = useState<BrowserMode>(() => browserMode());
+  const [browserPickerIndex, setBrowserPickerIndex] = useState(0);
   const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [projectPickerIndex, setProjectPickerIndex] = useState(0);
   const [projectEntries, setProjectEntries] = useState<RecentProject[]>([]);
@@ -1003,6 +1008,19 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
 
   const openRecapPicker = useCallback(() => {
     setShowRecapPicker(true);
+  }, []);
+
+  // Switching reconnects chrome-devtools on the next turn: the pool's key
+  // includes the browser mode (mcp/pool.ts).
+  const applyBrowserMode = useCallback((next: BrowserMode) => {
+    setBrowserModeState(setBrowserMode(next));
+  }, []);
+
+  const openBrowserPicker = useCallback(() => {
+    const current = browserMode();
+    setBrowserModeState(current);
+    setBrowserPickerIndex(Math.max(0, BROWSER_MODES.indexOf(current)));
+    setShowBrowserPicker(true);
   }, []);
 
   const openThemePicker = useCallback(() => {
@@ -3060,6 +3078,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         openSandboxPicker();
         return true;
       }
+      if (c === "/browser") {
+        openBrowserPicker();
+        return true;
+      }
       if (c === "/recap" || c === "/recaps") {
         openRecapPicker();
         return true;
@@ -3266,6 +3288,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       handleExit,
       openAgentsModal,
       openApiKeyModal,
+      openBrowserPicker,
       openMcpModal,
       openRecapPicker,
       openSandboxPicker,
@@ -3431,6 +3454,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         case "project":
           openProjectPicker();
           break;
+        case "browser":
+          openBrowserPicker();
+          break;
         case "update":
           setMessages((p) => [...p, buildAssistantEntry("Checking for a newer Cortex CLI…")]);
           void runSelfUpdate(startupConfig.version)
@@ -3450,6 +3476,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       handleExit,
       openAgentsModal,
       openApiKeyModal,
+      openBrowserPicker,
       openMcpModal,
       openRecapPicker,
       openSandboxPicker,
@@ -3471,6 +3498,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     showMcpModal ||
     showSandboxPicker ||
     showRecapPicker ||
+    showBrowserPicker ||
     showThemePicker ||
     showProjectPicker ||
     showScheduleModal ||
@@ -4343,6 +4371,29 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
         return;
       }
+      if (showBrowserPicker) {
+        if (isEscapeKey(key)) {
+          setShowBrowserPicker(false);
+          return;
+        }
+        if (key.name === "up" || key.name === "down") {
+          const step = key.name === "down" ? 1 : -1;
+          setBrowserPickerIndex((i) => (i + step + BROWSER_MODES.length) % BROWSER_MODES.length);
+          return;
+        }
+        if (key.name === "left" || key.name === "right") {
+          const step = key.name === "right" ? 1 : -1;
+          setBrowserPickerIndex((i) => (i + step + BROWSER_MODES.length) % BROWSER_MODES.length);
+          return;
+        }
+        if (key.name === "return") {
+          const option = BROWSER_MODES[browserPickerIndex];
+          if (option) applyBrowserMode(option);
+          setShowBrowserPicker(false);
+          return;
+        }
+        return;
+      }
       if (showThemePicker) {
         if (isEscapeKey(key)) {
           setShowThemePicker(false);
@@ -4693,6 +4744,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       projectPathQuery,
       switchProject,
       showRecapPicker,
+      showBrowserPicker,
+      browserPickerIndex,
+      applyBrowserMode,
       showThemePicker,
       themePickerIndex,
       applyTheme,
@@ -5199,6 +5253,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         />
       )}
       {showRecapPicker && <RecapPickerModal t={t} enabled={recapsEnabled} width={width} height={height} />}
+      {showBrowserPicker && (
+        <BrowserPickerModal t={t} mode={browserModeState} index={browserPickerIndex} width={width} height={height} />
+      )}
       {showThemePicker && (
         <ThemePickerModal t={t} selectedIndex={themePickerIndex} currentId={themeId} width={width} height={height} />
       )}
@@ -7216,6 +7273,104 @@ function RecapPickerModal({
         </box>
         <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
           <text fg={t.textMuted}>{"left/right toggle  enter cycle  esc close"}</text>
+        </box>
+      </box>
+    </box>
+  );
+}
+
+const BROWSER_MODE_LABELS: Record<BrowserMode, string> = {
+  own: "My Chrome (signed in)",
+  separate: "Separate test browser",
+};
+
+const BROWSER_MODE_HINTS: Record<BrowserMode, string> = {
+  own: "Attaches to the Chrome you are already signed into.",
+  separate: "Opens its own empty browser, with no sign-ins.",
+};
+
+function BrowserPickerModal({
+  t,
+  mode,
+  index,
+  width,
+  height,
+}: {
+  t: Theme;
+  mode: BrowserMode;
+  index: number;
+  width: number;
+  height: number;
+}) {
+  const status = chromeStatus();
+  const highlighted = BROWSER_MODES[index] ?? mode;
+  const needsSetup = highlighted === "own" && !status.debugging;
+  const panelHeight = Math.min(needsSetup ? 10 : 8, Math.floor(height * 0.6));
+  const top = bottomAlignedModalTop(height, panelHeight);
+  const overlayBg = "#000000cc" as string;
+
+  return (
+    <box
+      position="absolute"
+      left={0}
+      top={0}
+      width={width}
+      height={height}
+      alignItems="center"
+      paddingTop={top}
+      backgroundColor={overlayBg}
+    >
+      <box
+        width={Math.min(68, width - 6)}
+        height={panelHeight}
+        backgroundColor={t.backgroundPanel}
+        paddingTop={1}
+        paddingBottom={1}
+        flexDirection="column"
+      >
+        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
+          <text fg={t.primary}>
+            <b>{"Browser for AI"}</b>
+          </text>
+          <text fg={t.textMuted}>{"esc"}</text>
+        </box>
+        <box flexShrink={0} flexDirection="column" paddingTop={1}>
+          {BROWSER_MODES.map((option, optionIndex) => {
+            const selected = option === mode;
+            const active = optionIndex === index;
+            return (
+              <box
+                key={option}
+                backgroundColor={active ? t.selectedBg : undefined}
+                paddingLeft={2}
+                paddingRight={2}
+                width="100%"
+              >
+                <box width="100%" flexDirection="row" justifyContent="space-between">
+                  <text fg={active ? t.selected : t.textMuted}>
+                    {active ? "> " : "  "}
+                    {BROWSER_MODE_LABELS[option]}
+                  </text>
+                  {selected ? <text fg={t.primary}>{"selected"}</text> : null}
+                </box>
+              </box>
+            );
+          })}
+        </box>
+        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
+          <text fg={t.textMuted}>{BROWSER_MODE_HINTS[highlighted]}</text>
+        </box>
+        {needsSetup ? (
+          <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
+            <text fg={t.textMuted}>
+              {"Remote debugging is off: open "}
+              <b>{status.setupUrl}</b>
+              {" in Chrome and allow it."}
+            </text>
+          </box>
+        ) : null}
+        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
+          <text fg={t.textMuted}>{"up/down select  enter save  esc close"}</text>
         </box>
       </box>
     </box>

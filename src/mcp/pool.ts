@@ -1,5 +1,6 @@
 import type { ToolSet } from "ai";
 import type { McpServerConfig } from "../utils/settings";
+import { browserLaunchArgs, browserMode, PLAYWRIGHT_BLOCKED_MESSAGE, shouldBlockPlaywright } from "./ai-browser";
 import { connectMcpServer, mcpToolPrefix } from "./runtime";
 import { validateMcpServerConfig } from "./validate";
 
@@ -97,6 +98,9 @@ export class McpPool {
   /** Prefix and label the server's tools, and drop the connection when a call fails. */
   private wrap(server: McpServerConfig, raw: ToolSet): ToolSet {
     const prefix = mcpToolPrefix(server);
+    // Own-Chrome mode: a Playwright call would open a second, signed-out
+    // browser, so it is refused with an explanation instead of run.
+    const blocked = shouldBlockPlaywright(server);
     const tools: ToolSet = {};
     for (const [name, tool] of Object.entries(raw)) {
       const execute = (tool as { execute?: (...args: unknown[]) => Promise<unknown> }).execute;
@@ -106,6 +110,7 @@ export class McpPool {
         ...(execute
           ? {
               execute: async (...args: unknown[]) => {
+                if (blocked) return PLAYWRIGHT_BLOCKED_MESSAGE;
                 try {
                   return await execute(...args);
                 } catch (error) {
@@ -130,9 +135,15 @@ export class McpPool {
   }
 }
 
-/** The settings that identify a connection; any change means reconnect. */
+/**
+ * The settings that identify a connection; any change means reconnect.
+ *
+ * The browser mode is part of the key: switching own/separate changes the
+ * arguments chrome-devtools is started with, so the old process must go.
+ */
 function keyOf(server: McpServerConfig): string {
-  return stableStringify(server);
+  const launch = browserLaunchArgs(server, browserMode());
+  return stableStringify(launch.length > 0 ? { ...server, launch } : server);
 }
 
 function stableStringify(value: unknown): string {

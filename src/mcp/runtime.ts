@@ -2,6 +2,7 @@ import { createMCPClient } from "@ai-sdk/mcp";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { ToolSet } from "ai";
 import type { McpServerConfig } from "../utils/settings";
+import { browserLaunchArgs } from "./ai-browser";
 
 export function mcpToolPrefix(server: McpServerConfig): string {
   return `mcp_${server.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
@@ -9,9 +10,12 @@ export function mcpToolPrefix(server: McpServerConfig): string {
 
 function toTransport(server: McpServerConfig) {
   if (server.transport === "stdio") {
+    // In own-Chrome mode chrome-devtools starts with --autoConnect so it drives
+    // the Chrome the user is signed in to, not an empty automated profile.
+    const args = [...(server.args ?? []), ...browserLaunchArgs(server)];
     return new StdioClientTransport({
       command: server.command ?? "",
-      args: server.args,
+      args,
       env: server.env,
       cwd: server.cwd,
       stderr: "pipe",

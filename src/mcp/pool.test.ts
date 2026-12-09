@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { ToolSet } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import type { McpServerConfig } from "../utils/settings";
@@ -92,6 +95,67 @@ describe("McpPool", () => {
     await pool.toolSet([server("a", { env: { TOKEN: "2" } })]);
     await pool.toolSet([server("a", { env: { TOKEN: "2" }, label: "Renamed" })]);
     expect(fake.connects).toEqual(["a", "a", "a"]);
+  });
+
+  it("reconnects chrome-devtools when the browser mode changes", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-home-"));
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-shared-"));
+    const previousHome = process.env.HOME;
+    const previousShared = process.env.CORTEX_HOME;
+    try {
+      process.env.HOME = home;
+      process.env.CORTEX_HOME = shared;
+      fs.writeFileSync(path.join(shared, "settings.json"), JSON.stringify({ browser: { ai_browser: "separate" } }));
+
+      const fake = fakeConnector();
+      const pool = new McpPool(fake.connect);
+      const chrome = server("chrome", { command: "npx", args: ["chrome-devtools-mcp@latest"] });
+      await pool.toolSet([chrome]);
+      await pool.toolSet([chrome]);
+      expect(fake.connects).toEqual(["chrome"]);
+
+      // Switching to "own" adds --autoConnect, so the old process must go.
+      fs.writeFileSync(path.join(shared, "settings.json"), JSON.stringify({ browser: { ai_browser: "own" } }));
+      await pool.toolSet([chrome]);
+      expect(fake.connects).toEqual(["chrome", "chrome"]);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousShared === undefined) delete process.env.CORTEX_HOME;
+      else process.env.CORTEX_HOME = previousShared;
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(shared, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a Playwright call in own-Chrome mode without running it", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-home-"));
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-shared-"));
+    const previousHome = process.env.HOME;
+    const previousShared = process.env.CORTEX_HOME;
+    try {
+      process.env.HOME = home;
+      process.env.CORTEX_HOME = shared;
+      fs.writeFileSync(path.join(shared, "settings.json"), JSON.stringify({ browser: { ai_browser: "own" } }));
+
+      const fake = fakeConnector();
+      const { tools } = await new McpPool(fake.connect).toolSet([
+        server("pw", { command: "npx", args: ["@playwright/mcp@latest"] }),
+      ]);
+      const result = await (tools.mcp_pw__ping as unknown as { execute: (input: unknown) => Promise<unknown> }).execute(
+        {},
+      );
+      expect(String(result)).toContain("SEPARATE automated browser");
+      // The fake tool echoes "<id>:<name>" when it actually runs.
+      expect(String(result)).not.toBe("pw:ping");
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousShared === undefined) delete process.env.CORTEX_HOME;
+      else process.env.CORTEX_HOME = previousShared;
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(shared, { recursive: true, force: true });
+    }
   });
 
   it("skips an invalid server with its validation error, without connecting", async () => {
