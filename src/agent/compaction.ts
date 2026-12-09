@@ -26,8 +26,20 @@ export interface PreparedCompaction {
 
 const TOOL_RESULT_MAX_CHARS = 2000;
 const MIN_KEPT_TOKENS_ON_RETRY = 4000;
-// chars/4 runs low on code and JSON, and tool schemas are not counted at all.
+/**
+ * Headroom kept below the window before compaction runs.
+ *
+ * chars/4 runs low on code and JSON, and the tool schemas used to be left out
+ * of the estimate entirely. A flat 5% was the margin, and at 1,048,576 tokens
+ * that is 52,428, less than those schemas cost: the estimate said the
+ * conversation was under the trigger while the provider was sent 1,091,213
+ * tokens and refused the request. The margin keeps an absolute cushion that
+ * grows with the window, capped so a small model still compacts late rather
+ * than early.
+ */
 const CONTEXT_SAFETY_RATIO = 0.05;
+const CONTEXT_SAFETY_MIN_TOKENS = 80_000;
+const CONTEXT_SAFETY_MAX_RATIO = 0.15;
 const IMAGE_TOKEN_ESTIMATE = 1_600;
 
 export const DEFAULT_RESERVE_TOKENS = 16_384;
@@ -275,9 +287,60 @@ export function estimateMessageTokens(message: ModelMessage): number {
   return Math.ceil(chars / 4) + extraTokens;
 }
 
-export function estimateConversationTokens(systemPrompt: string, messages: ModelMessage[], inFlightText = ""): number {
+export function estimateConversationTokens(
+  systemPrompt: string,
+  messages: ModelMessage[],
+  inFlightText = "",
+  extraTokens = 0,
+): number {
   const systemTokens = Math.ceil((systemPrompt.length + inFlightText.length) / 4);
-  return systemTokens + messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+  return systemTokens + extraTokens + messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+}
+
+/**
+ * Tokens the tool definitions cost on every request.
+ *
+ * These were not counted at all, and with three MCP servers connected that is
+ * sixty schemas of descriptions and JSON in every prompt. `estimateToolSchemaTokens`
+ * reads whatever shape the tool set has: the AI SDK's `inputSchema` (a zod
+ * schema, serialized through `JSON.stringify` when it has a `jsonSchema` accessor)
+ * or a plain object.
+ */
+export function estimateToolSchemaTokens(tools: Record<string, unknown>): number {
+  let chars = 0;
+  for (const [name, value] of Object.entries(tools)) {
+    chars += name.length;
+    if (!isRecord(value)) continue;
+    if (typeof value.description === "string") chars += value.description.length;
+    const schema = value.inputSchema ?? value.parameters;
+    if (schema !== undefined) chars += safeSerialize(schema).length;
+  }
+  return Math.ceil(chars / 4);
+}
+
+function safeSerialize(value: unknown): string {
+  try {
+    // zod schemas expose their JSON form through a getter on `jsonSchema`.
+    const json = isRecord(value) && "jsonSchema" in value ? (value as { jsonSchema?: unknown }).jsonSchema : value;
+    return JSON.stringify(json) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * How far the local estimate was from the provider's own count.
+ *
+ * Kept between 1 and 2: the provider counting more than we estimated is the
+ * error worth correcting, while a count below our estimate is not proof that
+ * the estimate is high (the transcript may have been replaced since), and a
+ * runaway ratio would compact on every turn.
+ */
+export function calibrationRatio(measuredPromptTokens: number, estimatedTokens: number): number {
+  if (measuredPromptTokens <= 0 || estimatedTokens <= 0) return 1;
+  const ratio = measuredPromptTokens / estimatedTokens;
+  if (!Number.isFinite(ratio)) return 1;
+  return Math.min(2, Math.max(1, ratio));
 }
 
 export function shouldCompactContext(
@@ -290,7 +353,10 @@ export function shouldCompactContext(
 
 /** Estimated size above which the conversation no longer safely fits the window. */
 export function compactionTriggerTokens(contextWindow: number, settings: CompactionSettings): number {
-  return contextWindow - settings.reserveTokens - Math.floor(contextWindow * CONTEXT_SAFETY_RATIO);
+  const ratioMargin = Math.floor(contextWindow * CONTEXT_SAFETY_RATIO);
+  const absoluteMargin = Math.min(CONTEXT_SAFETY_MIN_TOKENS, Math.floor(contextWindow * CONTEXT_SAFETY_MAX_RATIO));
+  const margin = Math.max(ratioMargin, absoluteMargin);
+  return contextWindow - settings.reserveTokens - margin;
 }
 
 function toolOutputText(output: unknown): string {
@@ -424,6 +490,44 @@ export function shrinkToolResultsToFit(
   ];
   for (const index of order) {
     if (total <= targetTokens) break;
+    const shortened = shortenToolResultMessage(result[index]);
+    if (!shortened) continue;
+    result[index] = shortened.message;
+    total -= shortened.saved;
+    changed = true;
+  }
+  return changed ? result : null;
+}
+
+/**
+ * Force a transcript under `targetTokens` when compaction could not split it.
+ *
+ * `prepareCompaction` returns null when the whole conversation fits inside
+ * `keepRecentTokens`, which is the normal shape of one long turn. The retry
+ * then re-sent the identical oversized request and the provider error reached
+ * the screen. This is the last resort: clear old results, then shorten every
+ * tool result including the newest one. Returns null only when the transcript
+ * holds nothing that can be shortened.
+ */
+export function forceFitMessages(
+  systemPrompt: string,
+  messages: ModelMessage[],
+  targetTokens: number,
+): ModelMessage[] | null {
+  let current = messages;
+  let changed = false;
+
+  const cleared = clearOldToolResults(current, { keepTokens: 0, minClearTokens: 0 });
+  if (cleared) {
+    current = cleared;
+    changed = true;
+  }
+
+  let total = estimateConversationTokens(systemPrompt, current);
+  if (total <= targetTokens) return changed ? current : null;
+
+  const result = [...current];
+  for (let index = result.length - 1; index >= 0 && total > targetTokens; index--) {
     const shortened = shortenToolResultMessage(result[index]);
     if (!shortened) continue;
     result[index] = shortened.message;

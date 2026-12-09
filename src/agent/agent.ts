@@ -103,12 +103,15 @@ import { buildVerifyDetectPrompt, normalizeVerifyRecipe, prepareVerifySandbox } 
 import { runVerifyOrchestration } from "../verify/orchestrator";
 import {
   type CompactionSettings,
+  calibrationRatio,
   clearOldToolResults,
   compactionTriggerTokens,
   createCompactionSummaryMessage,
   DEFAULT_KEEP_RECENT_TOKENS,
   DEFAULT_RESERVE_TOKENS,
   estimateConversationTokens,
+  estimateToolSchemaTokens,
+  forceFitMessages,
   generateCompactionSummary,
   prepareCompaction,
   relaxCompactionSettings,
@@ -689,6 +692,19 @@ export class Agent {
   private memoryMtime: number | undefined;
   /** Cache read of the latest model step, for the footer (promptCacheRead). */
   private lastPromptCache: PromptCacheRead | null = null;
+  /**
+   * Tokens the tool definitions cost on every request. Counted into the
+   * context estimate: with three MCP servers connected that is sixty schemas,
+   * and leaving them out is what let a request reach the provider at 1,091,213
+   * tokens while the estimate said it was under the trigger.
+   */
+  private toolSchemaTokens = 0;
+  /**
+   * Provider count divided by our estimate at the last measured step. `chars/4`
+   * runs low on code, JSON and screenshots, and the provider is the only
+   * opinion that matters.
+   */
+  private tokenCalibration = 1;
   private statsCache: {
     key: string;
     systemTokens: number;
@@ -1796,7 +1812,7 @@ export class Agent {
     const provider = this.requireProvider();
     const system = this.buildTurnSystemPrompt();
     const contextWindow = resolveModelRuntime(provider, this.modelId).modelInfo?.contextWindow ?? 128_000;
-    const tokensBefore = estimateConversationTokens(system, this.messages);
+    const tokensBefore = this.contextTokensNow(system);
     const compacted = await this.compactForContext(
       provider,
       system,
@@ -1806,7 +1822,7 @@ export class Agent {
       { ...this.getCompactionSettings(), keepRecentTokens: MANUAL_COMPACT_KEEP_TOKENS },
       true,
     );
-    return { compacted, tokensBefore, tokensAfter: estimateConversationTokens(system, this.messages) };
+    return { compacted, tokensBefore, tokensAfter: this.contextTokensNow(system) };
   }
 
   private getCompactionSettings(): CompactionSettings {
@@ -1814,6 +1830,19 @@ export class Agent {
       reserveTokens: Math.max(this.maxTokens, DEFAULT_RESERVE_TOKENS),
       keepRecentTokens: DEFAULT_KEEP_RECENT_TOKENS,
     };
+  }
+
+  /**
+   * What the next request is expected to weigh.
+   *
+   * The local estimate (system prompt + messages + tool schemas) scaled by how
+   * far it was from the provider's own count at the last measured step. A turn
+   * with no measurement yet uses the estimate unchanged, which is why the tool
+   * schemas are counted separately rather than left to the ratio.
+   */
+  private contextTokensNow(system: string): number {
+    const estimate = estimateConversationTokens(system, this.messages, "", this.toolSchemaTokens);
+    return Math.ceil(estimate * this.tokenCalibration);
   }
 
   /**
@@ -1839,7 +1868,9 @@ export class Agent {
 
     const preparation = prepareCompaction(this.messages, system, settings);
     if (!preparation) return false;
-    if (!force && !shouldCompactContext(preparation.tokensBefore, contextWindow, settings)) {
+    // The estimate carries the provider's own correction, so the trigger is
+    // decided on the same number the provider will bill.
+    if (!force && !shouldCompactContext(this.contextTokensNow(system), contextWindow, settings)) {
       return false;
     }
 
@@ -1864,6 +1895,16 @@ export class Agent {
     this.messages = [createCompactionSummaryMessage(summary), ...preparation.keptMessages];
     this.readTracker.clear();
     this.messageSeqs = [null, ...keptSeqs];
+
+    // The summary is written by a model and can itself be large, and
+    // `keepRecentTokens` can exceed the window on a small model. If the result
+    // still does not fit, shrink it here: retrying with the same bytes only
+    // produced the provider's error a second time.
+    const fitTrigger = compactionTriggerTokens(contextWindow, settings);
+    if (this.contextTokensNow(system) > fitTrigger) {
+      const fitted = forceFitMessages(system, this.messages, fitTrigger);
+      if (fitted) this.messages = fitted;
+    }
 
     const postCompactInput: PostCompactHookInput = {
       hook_event_name: "PostCompact",
@@ -2007,6 +2048,10 @@ export class Agent {
           }
 
           const turnMessages = withTurnContext(this.messages, this.buildTurnContext());
+          // What every request will carry on top of the messages and the system
+          // prompt. Computed from the tools actually being sent, so a deferred
+          // MCP build costs less here as well as at the provider.
+          this.toolSchemaTokens = estimateToolSchemaTokens(tools as unknown as Record<string, unknown>);
           const cached =
             this.providerId === "anthropic"
               ? withAnthropicCacheHints(system, turnMessages, tools)
@@ -2031,7 +2076,9 @@ export class Agent {
                 const fitted = shrinkToolResultsToFit(
                   system,
                   messages,
-                  compactionTriggerTokens(modelInfo.contextWindow, settings),
+                  // The schemas are sent alongside the messages, so they come
+                  // out of the same budget rather than being ignored here.
+                  Math.max(1_000, compactionTriggerTokens(modelInfo.contextWindow, settings) - this.toolSchemaTokens),
                   settings.keepRecentTokens,
                 );
                 if (fitted) {
@@ -2063,8 +2110,15 @@ export class Agent {
                 finishReason: getFinishReason(event),
                 usage: getUsage(event),
               });
-              this.lastPromptCache =
-                promptCacheRead((event as { usage?: unknown } | null)?.usage) ?? this.lastPromptCache;
+              const cacheRead = promptCacheRead((event as { usage?: unknown } | null)?.usage);
+              if (cacheRead) {
+                this.lastPromptCache = cacheRead;
+                // The provider counted this prompt itself, so this is the one
+                // number that says how far `chars / 4` was off. Kept for the
+                // next trigger, which then compares like with like.
+                const estimated = estimateConversationTokens(system, this.messages, "", this.toolSchemaTokens);
+                this.tokenCalibration = calibrationRatio(cacheRead.inputTokens, estimated);
+              }
             },
             onFinish: ({ totalUsage }) => {
               this.recordUsage(totalUsage, "message", runtime.modelId);
