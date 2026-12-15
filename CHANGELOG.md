@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.33] - 2026-12-15
+
+### Fixed
+- Keys saved in Cortex Desktop now reach the CLI on Linux machines without `secret-tool`. The CLI read the system keyring only through that command, which `libsecret-tools` provides and many desktops leave out, so every provider key and Telegram/Slack token Desktop had stored was invisible here. The CLI now falls back to libsecret through the system Python's GObject bindings (the same Secret Service store and `service=cortex` attributes Desktop uses), loading all Cortex keys in one call and caching them for 30 seconds. Keys are written to the keyring first; `secrets.json` holds a value only when no keyring took it.
+- Alibaba keys go to the server they belong to. The CLI sent every Alibaba key to the mainland pay-as-you-go host, so a Token Plan key (`sk-sp-`) or an international key always failed with "Incorrect API key".
+- An MCP server removed in Desktop no longer comes back. The CLI merged its legacy `user-settings.json` array into the shared list and wrote it back on the next save; that array now only seeds a missing `mcp.json`. On/off comes from the entry's standard `disabled` flag, since the `cortex` metadata block can be stale.
+- Toggling a skill no longer switches off skills that belong to other projects or to Desktop. The picker and `/skills <name>` saved the active list narrowed to the skills found in the current folder; one name is now flipped in the whole saved set.
+- Telegram and Slack notification and prompt settings match Desktop. Both apps kept the same choices in `remote.json` under different names, so turning run notifications off in Desktop left them on in the CLI. The CLI now reads Desktop's names first (`enabled`, `events`, `summary`, `quiet_hours`, `inbound`) and writes them on every change.
+- `edit_file` writes `$$`, `$&` and `$'` in the new text literally. They were treated as `String.replace` patterns, so `echo "pid $$"` was saved as `echo "pid $"`.
+- Files with CRLF line endings keep them. A multi-line `edit_file` in such a file always failed with "old_string not found", and `write_file` over an existing CRLF file converted it to LF; both now match the file's line endings and keep a byte-order mark.
+
+### Added
+- Alibaba and MiMo keys are routed to their own region automatically. A key works on one server only, and its prefix tells the plan but not the region, so the CLI asks every server the prefix allows (Alibaba: Singapore, Beijing, Virginia, Hong Kong, Token Plan and Coding Plan; MiMo Token Plan: Singapore, China, Europe) with a request that has no messages and is never run or billed, takes the first that accepts the key and cancels the rest. The answer is saved in `~/.cortex/endpoints.json` by key fingerprint, shared with Desktop. The check starts when a key is set and takes about 0.3 s once per key; later turns read the saved answer. `DASHSCOPE_BASE_URL` and `MIMO_BASE_URL` still win.
+- A Token Plan server refusing a model now says the plan does not include it and suggests another model or a pay-as-you-go key, instead of showing the raw 400 response.
+
+### Changed
+- Pasted API keys are cleaned the way Desktop cleans them: spaces, line breaks and surrounding quotes are removed.
+- Alibaba's default server is the international one (`dashscope-intl`), as in Desktop.
+
 ## [1.1.32] - 2026-12-09
 
 ### Fixed

@@ -1,8 +1,8 @@
 # Cortex CLI: Project Index
 
-> Indexed: **2026-12-09** against the live tree. Previous pass 2026-12-06 at v1.1.30.
+> Indexed: **2026-12-15** against the live tree. Previous pass 2026-12-09 at v1.1.32.
 > Workspace: `/mnt/cortex-hdd/cortex_linux/cortex/cortex_cli` (NTFS external HDD, writable)
-> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.32** (`package.json`), tag `cortex@1.1.32`
+> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.33** (`package.json`), tag `cortex@1.1.33`
 > VCS: git, branch **`main`**, **1,3xx tracked files**. macOS and Linux only: Windows support was removed in 1.1.32.
 > Sibling projects: `../cortex-djnago-main/` (the Django server this CLI talks to), `../cortex_desktop_linux/cortex_desktop_linux/` (the desktop IDE it shares account state and project layout with)
 > Workspace level index: `../PROJECT_INDEX.md` covers all three halves and the wire contract between them
@@ -23,7 +23,7 @@ A terminal AI coding agent written in **TypeScript and React for the terminal**,
 | Account | Optional. `cortex login` writes `~/.cortex/auth.json` — the same file Cortex Desktop uses, so one sign-in covers both and they count as one device |
 | Plan | $5/month or $49/year. Gates only the hosted services: Telegram and Slack bridges, Telegram voice notes, web search and web fetch |
 | Distribution | Four binaries (linux x64/arm64, darwin arm64/x64), npm `@cortex-ide/cli`, Homebrew tap, and the `curl | bash` installer served by the Django server |
-| Tests | **134** vitest files under `src/` + 3 under `scripts/`, **1135** tests. CI runs the suite with v8 coverage on Ubuntu (floor: statements 59 / branches 49 / functions 63 / lines 60) and now blocks on macOS too |
+| Tests | **138** vitest files under `src/` + 3 under `scripts/`, **1197** tests. CI runs the suite with v8 coverage on Ubuntu (floor: statements 59 / branches 49 / functions 63 / lines 60) and now blocks on macOS too |
 | Licence | MIT |
 
 ### Code size (live count, 2026-12-06)
