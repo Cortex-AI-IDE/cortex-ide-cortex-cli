@@ -74,6 +74,8 @@ export function sharedPaths() {
     mcp: path.join(home, "mcp.json"),
     skillsState: path.join(home, "skills_state.json"),
     preferences: path.join(home, "preferences.json"),
+    /** Which regional server each saved key belongs to (by key fingerprint, never the key). */
+    endpoints: path.join(home, "endpoints.json"),
     /** Desktop's settings.json; the CLI reads and writes a few nested keys. */
     settings: path.join(home, "settings.json"),
     locks: path.join(home, "locks"),
@@ -223,16 +225,118 @@ function keyringEnabled(): boolean {
  */
 const KEYRING_TIMEOUT_MS = 2_000;
 
-function keyringGet(account: string): string | undefined {
-  if (!keyringEnabled()) return undefined;
+/**
+ * Linux has no keyring command that is always installed: `secret-tool` comes
+ * from libsecret-tools, which many desktops leave out. Desktop reaches the same
+ * Secret Service store through Python's keyring library, so the CLI needs a
+ * route that works without secret-tool too: libsecret through the system
+ * Python's GObject bindings, which GNOME installs. Items use the attributes both
+ * apps share: service=cortex, username=<name>_api_key.
+ */
+const PY_SECRET = `
+import sys
+try:
+    import gi
+    gi.require_version("Secret", "1")
+    from gi.repository import Secret
+except Exception:
+    sys.exit(3)
+schema = Secret.Schema.new("org.freedesktop.Secret.Generic", Secret.SchemaFlags.DONT_MATCH_NAME,
+    {"service": Secret.SchemaAttributeType.STRING, "username": Secret.SchemaAttributeType.STRING})
+op, account = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ""
+attrs = {"service": "cortex", "username": account}
+if op == "all":
+    import json
+    flags = Secret.SearchFlags.ALL | Secret.SearchFlags.LOAD_SECRETS | Secret.SearchFlags.UNLOCK
+    found = {}
+    for item in Secret.password_search_sync(schema, {"service": "cortex"}, flags, None):
+        name = item.get_attributes().get("username", "")
+        value = item.get_secret()
+        if name.endswith("_api_key") and value is not None:
+            found[name] = value.get_text() or ""
+    sys.stdout.write(json.dumps(found))
+elif op == "get":
+    sys.stdout.write(Secret.password_lookup_sync(schema, attrs, None) or "")
+elif op == "set":
+    ok = Secret.password_store_sync(schema, attrs, Secret.COLLECTION_DEFAULT, "Cortex " + account, sys.stdin.read(), None)
+    sys.exit(0 if ok else 1)
+elif op == "del":
+    Secret.password_clear_sync(schema, attrs, None)
+`;
+
+/** Exit code of PY_SECRET when this Python has no libsecret bindings. */
+const PY_SECRET_UNAVAILABLE = 3;
+
+type LinuxKeyring = "secret-tool" | "python" | "none";
+let linuxKeyring: LinuxKeyring | undefined;
+let linuxPython = "python3";
+
+function findOnPath(command: string): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, command);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      /* not here */
+    }
+  }
+  return undefined;
+}
+
+function linuxBackend(): LinuxKeyring {
+  if (linuxKeyring) return linuxKeyring;
+  if (findOnPath("secret-tool")) {
+    linuxKeyring = "secret-tool";
+  } else {
+    // The system interpreter carries the distro's GObject bindings; a python3
+    // earlier on PATH (a virtualenv, pyenv) usually does not.
+    const system = "/usr/bin/python3";
+    const python = fs.existsSync(system) ? system : findOnPath("python3");
+    linuxPython = python ?? "python3";
+    linuxKeyring = python ? "python" : "none";
+  }
+  return linuxKeyring;
+}
+
+/** Run PY_SECRET; a Python without libsecret turns the route off for this process. */
+function runPySecret(op: "all" | "get" | "set" | "del", account: string, input?: string): string {
+  try {
+    return execFileSync(linuxPython, ["-I", "-c", PY_SECRET, op, account], {
+      encoding: "utf-8",
+      input: input ?? "",
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: KEYRING_TIMEOUT_MS,
+    });
+  } catch (error) {
+    if ((error as { status?: number }).status === PY_SECRET_UNAVAILABLE) linuxKeyring = "none";
+    throw error;
+  }
+}
+
+/**
+ * Lookups spawn a process, and the settings getters ask for a key many times a
+ * turn. A short cache keeps that to one spawn per key while still picking up a
+ * key Desktop added or removed within half a minute.
+ */
+const KEYRING_CACHE_MS = 30_000;
+const keyringCache = new Map<string, { value: string | undefined; at: number }>();
+
+function keyringLookup(account: string): string | undefined {
   try {
     if (process.platform === "linux") {
-      const out = execFileSync("secret-tool", ["lookup", "service", "cortex", "username", account], {
-        encoding: "utf-8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: KEYRING_TIMEOUT_MS,
-      });
-      return out.trim() || undefined;
+      const backend = linuxBackend();
+      if (backend === "secret-tool") {
+        const out = execFileSync("secret-tool", ["lookup", "service", "cortex", "username", account], {
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "ignore"],
+          timeout: KEYRING_TIMEOUT_MS,
+        });
+        return out.trim() || undefined;
+      }
+      if (backend === "python") return runPySecret("get", account).trim() || undefined;
+      return undefined;
     }
     if (process.platform === "darwin") {
       const out = execFileSync("security", ["find-generic-password", "-s", "cortex", "-a", account, "-w"], {
@@ -248,38 +352,97 @@ function keyringGet(account: string): string | undefined {
   return undefined;
 }
 
+/**
+ * One Python start costs about 80 ms, and the model picker asks for every
+ * provider's key, so the Python route loads all of Cortex's keys in one call.
+ */
+let pythonLoadedAt = 0;
+
+function refreshFromPython(): boolean {
+  let found: Record<string, string>;
+  try {
+    found = JSON.parse(runPySecret("all", "") || "{}") as Record<string, string>;
+  } catch {
+    return false;
+  }
+  const at = Date.now();
+  pythonLoadedAt = at;
+  for (const account of keyringCache.keys()) {
+    if (!(account in found)) keyringCache.set(account, { value: undefined, at });
+  }
+  for (const [account, value] of Object.entries(found)) {
+    keyringCache.set(account, { value: value.trim() || undefined, at });
+  }
+  return true;
+}
+
+function keyringGet(account: string): string | undefined {
+  if (!keyringEnabled()) return undefined;
+  const cached = keyringCache.get(account);
+  if (cached && Date.now() - cached.at < KEYRING_CACHE_MS) return cached.value;
+  if (process.platform === "linux" && linuxBackend() === "python") {
+    // A fresh full load that did not list this account means it is not stored.
+    const fresh = Date.now() - pythonLoadedAt < KEYRING_CACHE_MS || refreshFromPython();
+    if (fresh) {
+      const entry = keyringCache.get(account);
+      if (entry && Date.now() - entry.at < KEYRING_CACHE_MS) return entry.value;
+      keyringCache.set(account, { value: undefined, at: pythonLoadedAt });
+      return undefined;
+    }
+  }
+  const value = keyringLookup(account);
+  keyringCache.set(account, { value, at: Date.now() });
+  return value;
+}
+
+/** True only when the value was stored and reads back from the store itself. */
 function keyringSet(account: string, value: string): boolean {
   if (!keyringEnabled()) return false;
   try {
     if (process.platform === "linux") {
-      execFileSync("secret-tool", ["store", "--label", `Cortex ${account}`, "service", "cortex", "username", account], {
-        input: value,
-        stdio: ["pipe", "ignore", "ignore"],
-        timeout: KEYRING_TIMEOUT_MS,
-      });
-      return true;
-    }
-    if (process.platform === "darwin") {
+      const backend = linuxBackend();
+      if (backend === "secret-tool") {
+        execFileSync(
+          "secret-tool",
+          ["store", "--label", `Cortex ${account}`, "service", "cortex", "username", account],
+          { input: value, stdio: ["pipe", "ignore", "ignore"], timeout: KEYRING_TIMEOUT_MS },
+        );
+      } else if (backend === "python") {
+        runPySecret("set", account, value);
+      } else {
+        return false;
+      }
+    } else if (process.platform === "darwin") {
       execFileSync("security", ["add-generic-password", "-U", "-s", "cortex", "-a", account, "-w", value], {
         stdio: ["ignore", "ignore", "ignore"],
         timeout: KEYRING_TIMEOUT_MS,
       });
-      return true;
+    } else {
+      return false;
     }
   } catch {
-    /* file fallback below */
+    keyringCache.delete(account);
+    return false;
   }
-  return false;
+  const stored = keyringLookup(account) === value;
+  keyringCache.set(account, { value: stored ? value : undefined, at: Date.now() });
+  return stored;
 }
 
 function keyringDelete(account: string): void {
   if (!keyringEnabled()) return;
+  keyringCache.set(account, { value: undefined, at: Date.now() });
   try {
     if (process.platform === "linux") {
-      execFileSync("secret-tool", ["clear", "service", "cortex", "username", account], {
-        stdio: ["ignore", "ignore", "ignore"],
-        timeout: KEYRING_TIMEOUT_MS,
-      });
+      const backend = linuxBackend();
+      if (backend === "secret-tool") {
+        execFileSync("secret-tool", ["clear", "service", "cortex", "username", account], {
+          stdio: ["ignore", "ignore", "ignore"],
+          timeout: KEYRING_TIMEOUT_MS,
+        });
+      } else if (backend === "python") {
+        runPySecret("del", account);
+      }
     } else if (process.platform === "darwin") {
       execFileSync("security", ["delete-generic-password", "-s", "cortex", "-a", account], {
         stdio: ["ignore", "ignore", "ignore"],
@@ -309,14 +472,19 @@ export function readSharedSecret(channel: RemoteChannel, kind: SecretKind): stri
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-/** Write to the keyring when possible and to the 0600 file as the fallback. */
+/** Keyring first, as Desktop does; the 0600 file holds it only when no keyring took it. */
 export function writeSharedSecret(channel: RemoteChannel, kind: SecretKind, value: string): void {
   const clean = value.trim();
+  const stored = keyringSet(keyringAccount(channel, kind), clean);
   const file = readSharedSecrets();
   const section = { ...((file[channel] as Record<string, unknown> | undefined) ?? {}) };
-  section[kind] = clean;
+  if (stored) {
+    if (!(kind in section)) return;
+    delete section[kind];
+  } else {
+    section[kind] = clean;
+  }
   writeJsonAtomic(sharedPaths().secrets, { ...file, version: 1, [channel]: section });
-  keyringSet(keyringAccount(channel, kind), clean);
 }
 
 export function clearSharedSecret(channel: RemoteChannel, kind: SecretKind): void {
@@ -366,10 +534,16 @@ export function writeSharedProviderKey(provider: string, apiKey: string): void {
   const name = providerKeyName(provider);
   const clean = apiKey.trim();
   if (clean.length < MIN_PROVIDER_KEY_LENGTH) return;
+  const stored = keyringSet(`${name}_api_key`, clean);
   const file = readSharedSecrets();
-  const providers = { ...providerSecrets(file), [name]: clean };
+  const providers = { ...providerSecrets(file) };
+  if (stored) {
+    if (!(name in providers)) return;
+    delete providers[name];
+  } else {
+    providers[name] = clean;
+  }
   writeJsonAtomic(sharedPaths().secrets, { ...file, version: 1, providers });
-  keyringSet(`${name}_api_key`, clean);
 }
 
 export function clearSharedProviderKey(provider: string): void {
@@ -493,4 +667,27 @@ export function releaseRemoteLock(channel: RemoteChannel, app: string): void {
   } catch {
     /* another process already took over */
   }
+}
+
+// ---------------------------------------------------------------------------
+// endpoints.json: the server a key was found to work on
+// ---------------------------------------------------------------------------
+
+interface SharedEndpointsFile {
+  version: 1;
+  /** "<provider>:<fingerprint>" -> base URL. Provider uses Desktop's names (alibaba, mimo). */
+  keys?: Record<string, { baseUrl: string; checkedAt: string }>;
+  [key: string]: unknown;
+}
+
+export function readSharedEndpoint(entry: string): string | undefined {
+  const file = readJson<SharedEndpointsFile>(sharedPaths().endpoints, { version: 1 });
+  const value = file.keys?.[entry]?.baseUrl;
+  return typeof value === "string" && value.startsWith("https://") ? value : undefined;
+}
+
+export function writeSharedEndpoint(entry: string, baseUrl: string): void {
+  const file = readJson<SharedEndpointsFile>(sharedPaths().endpoints, { version: 1 });
+  const keys = { ...(file.keys ?? {}), [entry]: { baseUrl, checkedAt: new Date().toISOString() } };
+  writeJsonAtomic(sharedPaths().endpoints, { ...file, version: 1, keys });
 }

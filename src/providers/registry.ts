@@ -2,6 +2,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ModelInfo } from "../types/index";
+import { endpointCandidates, isKnownEndpoint, knownEndpoint } from "./endpoints";
 
 /**
  * Provider registry for Cortex CLI.
@@ -118,7 +119,9 @@ export const PROVIDER_REGISTRY: Record<ProviderId, ProviderDefinition> = {
     label: "Alibaba Qwen (DashScope)",
     apiKeyEnv: "DASHSCOPE_API_KEY",
     baseUrlEnv: "DASHSCOPE_BASE_URL",
-    defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    // International Model Studio, as in Desktop. DASHSCOPE_BASE_URL selects a
+    // mainland host instead.
+    defaultBaseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
     defaultModel: "qwen-max",
     models: [
       model("qwen-max", "Qwen Max", 131_072, "Flagship Qwen model via DashScope compatible mode"),
@@ -198,17 +201,26 @@ export function getDefaultModelForProvider(id: ProviderId): string {
  * the OpenAI-compatible adapter (OpenRouter, DeepSeek, Qwen, MiMo, Google,
  * and the server-defined dynamic providers).
  */
-/** MiMo serves token-plan (tp-*) keys from a different host than sk-* keys. */
+/** MiMo's Singapore Token Plan server, the first one tried for a tp- key. */
 export const MIMO_TOKEN_PLAN_BASE_URL = "https://token-plan-sgp.xiaomimimo.com/v1";
 
+/** Alibaba's Singapore Token Plan server, the first one tried for an sk-sp- key. */
+export const QWEN_TOKEN_PLAN_BASE_URL = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
+
+/**
+ * The server to send this key to. A base URL the user chose (an env override
+ * or a saved one naming some other host) always wins. Otherwise Alibaba and
+ * MiMo use the server the key was found to work on (see ./endpoints), or the
+ * most likely one for its prefix until that check has run.
+ */
 export function resolveProviderBaseUrl(id: ProviderId, apiKey: string, baseURL?: string): string | undefined {
   const def = PROVIDER_REGISTRY[id];
   const chosen = baseURL || def.defaultBaseUrl || undefined;
-  // Only swap the registry default. An explicit MIMO_BASE_URL still wins.
-  if (id === "mimo" && apiKey.startsWith("tp-") && (!baseURL || baseURL === def.defaultBaseUrl)) {
-    return MIMO_TOKEN_PLAN_BASE_URL;
-  }
-  return chosen;
+  const automatic = !baseURL || baseURL === def.defaultBaseUrl || isKnownEndpoint(id, baseURL);
+  if (!automatic) return chosen;
+  const candidates = endpointCandidates(id, apiKey);
+  if (candidates.length === 0) return chosen;
+  return knownEndpoint(id, apiKey) ?? candidates[0];
 }
 
 export function createSdkProvider(id: ProviderId, options: { apiKey: string; baseURL?: string }): unknown {

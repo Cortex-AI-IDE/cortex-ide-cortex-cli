@@ -229,7 +229,7 @@ export function buildTelegramPanelRows(
 export function telegramPanelPatch(key: string, t: TelegramSettings | undefined): Partial<TelegramSettings> | null {
   const n = resolveTelegramNotifySettings(t);
   const notifications = (change: Partial<TelegramNotificationSettings>): Partial<TelegramSettings> => ({
-    notifications: { ...n, ...t?.notifications, ...change, quietHours: { ...n.quietHours, ...change.quietHours } },
+    notifications: { ...t?.notifications, ...n, ...change, quietHours: { ...n.quietHours, ...change.quietHours } },
   });
   switch (key) {
     case "validity": {

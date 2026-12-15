@@ -35,6 +35,7 @@ import { runScriptManagedUninstall } from "./utils/install-manager";
 import { createLogger } from "./utils/logger";
 import { getPerfTrace } from "./utils/perf-trace";
 import {
+  cleanApiKey,
   getApiKey,
   getBaseURL,
   getCurrentSandboxMode,
@@ -334,7 +335,7 @@ async function runBackgroundDelegation(jobPath: string, options: CliOptions) {
 
   try {
     const delegation = await loadDelegation(jobPath);
-    const apiKey = stringOption(options.apiKey) || getApiKey();
+    const apiKey = cleanApiKey(stringOption(options.apiKey) || "") || getApiKey();
     if (!apiKey) {
       const providerId = getProviderId();
       throw new Error(
@@ -388,7 +389,8 @@ function resolveConfig(options: CliOptions) {
   const explicitModel = stringOption(options.model);
   const model = explicitModel ? normalizeModelId(explicitModel) : undefined;
   // Server-defined providers keep one key per provider, so the key follows the model.
-  const apiKey = stringOption(options.apiKey) || (model ? getModelApiKey(providerId, model) : getApiKey());
+  const apiKey =
+    cleanApiKey(stringOption(options.apiKey) || "") || (model ? getModelApiKey(providerId, model) : getApiKey());
   const maxToolRounds = parseInt(stringOption(options.maxToolRounds) || "400", 10) || 400;
   const sandboxMode = resolveCliSandboxMode(options.sandbox) || getCurrentSandboxMode();
 

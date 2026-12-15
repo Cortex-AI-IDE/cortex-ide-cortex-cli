@@ -248,7 +248,7 @@ export function buildSlackPanelRows(
 export function slackPanelPatch(key: string, s: SlackSettings | undefined): Partial<SlackSettings> | null {
   const n = resolveSlackNotifySettings(s);
   const notifications = (change: Partial<TelegramNotificationSettings>): Partial<SlackSettings> => ({
-    notifications: { ...n, ...s?.notifications, ...change, quietHours: { ...n.quietHours, ...change.quietHours } },
+    notifications: { ...s?.notifications, ...n, ...change, quietHours: { ...n.quietHours, ...change.quietHours } },
   });
   switch (key) {
     case "validity": {

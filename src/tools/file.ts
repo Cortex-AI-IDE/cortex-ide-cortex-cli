@@ -81,12 +81,31 @@ export function readFile(filePath: string, cwd: string, startLine?: number, endL
   }
 }
 
+/** True when most line breaks in `text` are CRLF. */
+function usesCrlf(text: string): boolean {
+  const crlf = text.split("\r\n").length - 1;
+  if (crlf === 0) return false;
+  const lf = text.split("\n").length - 1;
+  return crlf * 2 >= lf;
+}
+
+/** Give `text` the file's line breaks. The model writes LF whatever the file uses. */
+function matchLineEndings(text: string, crlf: boolean): string {
+  const lf = text.replace(/\r\n/g, "\n");
+  return crlf ? lf.replace(/\n/g, "\r\n") : lf;
+}
+
 export async function writeFile(filePath: string, content: string, cwd: string): Promise<FileResult> {
   try {
     const full = resolvePath(filePath, cwd);
     const before = existsSync(full) ? readFileSync(full, "utf-8") : "";
     const dir = dirname(full);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    // Rewriting an existing file keeps its line breaks and byte-order mark.
+    if (before) {
+      content = matchLineEndings(content, usesCrlf(before));
+      if (before.startsWith("\uFEFF") && !content.startsWith("\uFEFF")) content = `\uFEFF${content}`;
+    }
     writeFileSync(full, content, "utf-8");
 
     const diff = computeDiff(filePath, before, content);
@@ -117,6 +136,9 @@ export async function editFile(
       return { success: false, output: `File not found: ${filePath}` };
     }
     const before = readFileSync(full, "utf-8");
+    const crlf = usesCrlf(before);
+    oldString = matchLineEndings(oldString, crlf);
+    newString = matchLineEndings(newString, crlf);
     const count = before.split(oldString).length - 1;
 
     if (count === 0) {
@@ -129,7 +151,9 @@ export async function editFile(
       };
     }
 
-    const after = before.replace(oldString, newString);
+    // Not String.replace: it reads $$, $& and $' in newString as patterns.
+    const at = before.indexOf(oldString);
+    const after = before.slice(0, at) + newString + before.slice(at + oldString.length);
     writeFileSync(full, after, "utf-8");
 
     const diff = computeDiff(filePath, before, after);

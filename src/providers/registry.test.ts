@@ -7,6 +7,7 @@ import {
   MIMO_TOKEN_PLAN_BASE_URL,
   PROVIDER_IDS,
   PROVIDER_REGISTRY,
+  QWEN_TOKEN_PLAN_BASE_URL,
   requireProviderId,
   resolveProviderBaseUrl,
   resolveProviderId,
@@ -77,5 +78,25 @@ describe("MiMo key hosts", () => {
 
   it("keeps an explicit base URL override", () => {
     expect(resolveProviderBaseUrl("mimo", "tp-abc", "https://proxy.test/v1")).toBe("https://proxy.test/v1");
+  });
+});
+
+describe("Alibaba Token Plan routing", () => {
+  const intl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+
+  it("sends sk-sp- keys to the Token Plan host, as Desktop does", () => {
+    expect(resolveProviderBaseUrl("qwen", "sk-sp-abc")).toBe(QWEN_TOKEN_PLAN_BASE_URL);
+    expect(resolveProviderBaseUrl("qwen", "sk-sp-abc", intl)).toBe(QWEN_TOKEN_PLAN_BASE_URL);
+    expect(resolveProviderBaseUrl("qwen", "sk-sp-abc", "https://dashscope.aliyuncs.com/compatible-mode/v1")).toBe(
+      QWEN_TOKEN_PLAN_BASE_URL,
+    );
+  });
+
+  it("sends ordinary keys to the international host", () => {
+    expect(resolveProviderBaseUrl("qwen", "sk-abc")).toBe(intl);
+  });
+
+  it("keeps an explicit other host", () => {
+    expect(resolveProviderBaseUrl("qwen", "sk-sp-abc", "https://proxy.test/v1")).toBe("https://proxy.test/v1");
   });
 });

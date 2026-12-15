@@ -155,3 +155,89 @@ describe("provider keys live in the OS store only", () => {
     if (fs.existsSync(legacyPath())) expect(JSON.stringify(readLegacy())).not.toContain("dyn-key-123456");
   });
 });
+
+describe("shared MCP list", () => {
+  it("seeds the shared file from the old array once, and never re-adds what was removed", async () => {
+    fs.mkdirSync(path.dirname(legacyPath()), { recursive: true });
+    const old = { id: "ctx", label: "ctx", enabled: true, transport: "stdio", command: "npx" };
+    fs.writeFileSync(legacyPath(), JSON.stringify({ mcp: { servers: [old] } }));
+
+    const settings = await loadSettings();
+    expect(settings.loadMcpServers().map((s) => s.id)).toEqual(["ctx"]);
+
+    // Desktop removes it: it rewrites mcpServers without the entry.
+    const file = path.join(sharedHome, "mcp.json");
+    const shared = JSON.parse(fs.readFileSync(file, "utf-8"));
+    fs.writeFileSync(file, JSON.stringify({ ...shared, mcpServers: {} }));
+
+    expect(settings.loadMcpServers()).toEqual([]);
+    settings.saveMcpServers([{ ...old, id: "other", label: "other" } as never]);
+    expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).mcpServers)).toEqual(["other"]);
+  });
+
+  it("reads on/off from the entry, not from the cortex block Desktop leaves as it is", async () => {
+    fs.writeFileSync(
+      path.join(sharedHome, "mcp.json"),
+      JSON.stringify({
+        version: 1,
+        mcpServers: { ctx: { command: "npx" } },
+        cortex: { servers: { ctx: { label: "Context", enabled: false } } },
+      }),
+    );
+    const settings = await loadSettings();
+    const [server] = settings.loadMcpServers();
+    expect(server.enabled).toBe(true);
+    expect(server.label).toBe("Context");
+  });
+});
+
+describe("pasted keys", () => {
+  it("are cleaned the way Desktop cleans them", async () => {
+    const settings = await loadSettings();
+    expect(settings.cleanApiKey('  "sk-sp-abc\n123"\r\n')).toBe("sk-sp-abc123");
+    expect(settings.cleanApiKey("'sk-abc 456'")).toBe("sk-abc456");
+
+    settings.saveProviderApiKey("qwen", ' "sk-sp-pasted-key-1234"\n');
+    expect(settings.getProviderApiKey("qwen")).toBe("sk-sp-pasted-key-1234");
+  });
+});
+
+describe("Telegram and Slack choices made in Desktop", () => {
+  function writeRemote(telegram: Record<string, unknown>) {
+    fs.writeFileSync(path.join(sharedHome, "remote.json"), JSON.stringify({ version: 1, telegram, slack: {} }));
+  }
+
+  it("reads Desktop's names before the CLI's own", async () => {
+    writeRemote({
+      enabled: false,
+      events: { started: false, finished: true, failed: true },
+      quiet_hours: { enabled: true, start: "23:00", end: "06:00" },
+      summary: { enabled: false },
+      inbound: { enabled: false },
+      notifications: { enabled: true, runStarted: true, includeAnswer: true },
+      allowPrompts: true,
+    });
+    const settings = await loadSettings();
+    const t = settings.loadUserSettings().telegram;
+    expect(settings.resolveTelegramNotifySettings(t)).toMatchObject({
+      enabled: false,
+      runStarted: false,
+      includeAnswer: false,
+      quietHours: { enabled: true, from: "23:00", to: "06:00" },
+    });
+    expect(settings.telegramPromptsAllowed(t)).toBe(false);
+  });
+
+  it("writes a CLI change under Desktop's names, keeping the rest", async () => {
+    writeRemote({ enabled: false, inbound: { enabled: true }, events: { blocked: true, started: true } });
+    const settings = await loadSettings();
+    const t = settings.loadUserSettings().telegram;
+    const n = settings.resolveTelegramNotifySettings(t);
+    settings.saveUserSettings({ telegram: { ...t, notifications: { ...n, enabled: true, runStarted: false } } });
+
+    const remote = JSON.parse(fs.readFileSync(path.join(sharedHome, "remote.json"), "utf-8")).telegram;
+    expect(remote.enabled).toBe(true);
+    expect(remote.events).toMatchObject({ blocked: true, started: false });
+    expect(remote.inbound.enabled).toBe(true);
+  });
+});

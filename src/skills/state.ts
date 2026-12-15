@@ -95,17 +95,24 @@ export function saveActiveSkillNames(names: string[], homeDir: string = os.homed
   }
 }
 
-/** Flip one skill on or off and persist the result. */
+/**
+ * Flip one skill on or off and persist the result.
+ *
+ * The whole saved set is flipped and written back; `knownNames` only narrows
+ * the returned list. Names not found here belong to other projects or to
+ * Desktop's skill folders and stay switched on.
+ */
 export function toggleSkill(
   name: string,
   homeDir: string = os.homedir(),
   knownNames?: readonly string[],
 ): { active: string[]; nowActive: boolean } {
-  const current = loadActiveSkillNames(homeDir, knownNames);
+  const current = loadActiveSkillNames(homeDir);
   const isActive = current.includes(name);
   const next = isActive ? current.filter((entry) => entry !== name) : [...current, name];
   saveActiveSkillNames(next, homeDir);
-  return { active: next, nowActive: !isActive };
+  const known = knownNames ? new Set(knownNames) : undefined;
+  return { active: known ? next.filter((entry) => known.has(entry)) : next, nowActive: !isActive };
 }
 
 /**

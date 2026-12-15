@@ -387,6 +387,19 @@ function migrateCliStateToShared(): void {
   }
 }
 
+/**
+ * Set the CLI's `notifications`/`allowPrompts` to what the section resolves
+ * to, Desktop's names first. Callers save whole sections back, so a stale CLI
+ * copy would otherwise overwrite a newer choice made in Desktop.
+ */
+function alignRemoteNames<T extends TelegramSettings | SlackSettings>(section: T): T {
+  return {
+    ...section,
+    notifications: { ...section.notifications, ...resolveRemoteNotifySettings(section) },
+    allowPrompts: remotePromptsAllowed(section),
+  };
+}
+
 function mergeSharedRemote(legacy: UserSettings): UserSettings {
   try {
     const shared = readSharedRemote();
@@ -395,8 +408,8 @@ function mergeSharedRemote(legacy: UserSettings): UserSettings {
     if (Object.keys(telegram).length === 0 && Object.keys(slack).length === 0) return legacy;
     return {
       ...legacy,
-      telegram: { ...legacy.telegram, ...(telegram as UserSettings["telegram"]) },
-      slack: { ...legacy.slack, ...(slack as UserSettings["slack"]) },
+      telegram: alignRemoteNames({ ...legacy.telegram, ...(telegram as UserSettings["telegram"]) }),
+      slack: alignRemoteNames({ ...legacy.slack, ...(slack as UserSettings["slack"]) }),
     };
   } catch {
     return legacy;
@@ -545,6 +558,7 @@ function syncRemoteToShared(partial: Partial<UserSettings>, next: UserSettings):
         const first = map ? Object.values(map)[0] : undefined;
         if (first) section.primaryChatId = first;
       }
+      Object.assign(section, desktopRemoteFields(explicit, section));
       // An explicit undefined closes a pairing code in the shared file.
       for (const [key, value] of Object.entries(explicit)) {
         if (value === undefined) section[key] = undefined;
@@ -658,8 +672,17 @@ function adoptChannelToken(channel: ChannelName, kind: ChannelTokenKind, token: 
  * when that store is unavailable (a read-only home, say), because losing the
  * key outright is worse than one plaintext copy.
  */
+/**
+ * A pasted key as the provider expects it, cleaned the way Desktop's key store
+ * does: no spaces or line breaks (terminals wrap long keys), no NUL bytes, no
+ * surrounding quotes. Keys never contain any of these.
+ */
+export function cleanApiKey(apiKey: string): string {
+  return apiKey.replace(/[\s\0]+/g, "").replace(/^['"]+|['"]+$/g, "");
+}
+
 export function saveProviderApiKey(providerId: ProviderId, apiKey: string): void {
-  const clean = apiKey.trim();
+  const clean = cleanApiKey(apiKey);
   if (storeProviderKey(providerId, clean)) {
     forgetProviderKeyInSettings(providerId);
     return;
@@ -741,7 +764,7 @@ export function getDynamicKey(slug: string): string | undefined {
 }
 
 export function saveDynamicKey(slug: string, apiKey: string): void {
-  const clean = apiKey.trim();
+  const clean = cleanApiKey(apiKey);
   if (storeProviderKey(dynamicSecretName(slug), clean)) {
     forgetDynamicKeyInSettings(slug);
     return;
@@ -1169,24 +1192,84 @@ export interface ResolvedTelegramNotifications {
 }
 
 /** Notification settings with Desktop's defaults filled in (off until switched on). */
-export function resolveTelegramNotifySettings(t: TelegramSettings | undefined): ResolvedTelegramNotifications {
-  const n = t?.notifications;
+/**
+ * Desktop keeps the same choices in remote.json under its own names:
+ * `enabled` (notifications on), `events.{started,finished,failed}`,
+ * `summary.enabled`, `quiet_hours.{enabled,start,end}` and `inbound.enabled`
+ * (prompts from the phone). Those are what Desktop's settings show, so they
+ * are read first; the CLI's `notifications`/`allowPrompts` fill in only what
+ * Desktop never wrote. The CLI writes both (see syncRemoteToShared).
+ */
+function resolveRemoteNotifySettings(
+  section: TelegramSettings | SlackSettings | undefined,
+): ResolvedTelegramNotifications {
+  const raw = (section ?? {}) as Record<string, unknown>;
+  const n = section?.notifications;
+  const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
+  const sub = (key: string) => (raw[key] && typeof raw[key] === "object" ? (raw[key] as Record<string, unknown>) : {});
+  const events = sub("events");
+  const quiet = sub("quiet_hours");
+  const time = (value: unknown) => (typeof value === "string" && /^\d{1,2}:\d{2}$/.test(value) ? value : undefined);
   return {
-    enabled: n?.enabled === true,
-    runStarted: n?.runStarted !== false,
-    runFinished: n?.runFinished !== false,
-    includeAnswer: n?.includeAnswer !== false,
-    runFailed: n?.runFailed !== false,
+    enabled: flag(raw.enabled, n?.enabled === true),
+    runStarted: flag(events.started, n?.runStarted !== false),
+    runFinished: flag(events.finished, n?.runFinished !== false),
+    includeAnswer: flag(sub("summary").enabled, n?.includeAnswer !== false),
+    runFailed: flag(events.failed, n?.runFailed !== false),
     quietHours: {
-      enabled: n?.quietHours?.enabled === true,
-      from: n?.quietHours?.from || "22:00",
-      to: n?.quietHours?.to || "07:00",
+      enabled: flag(quiet.enabled, n?.quietHours?.enabled === true),
+      from: time(quiet.start) ?? (n?.quietHours?.from || "22:00"),
+      to: time(quiet.end) ?? (n?.quietHours?.to || "07:00"),
     },
   };
 }
 
+/** Whether the phone may start runs: Desktop's `inbound.enabled`, else the CLI's `allowPrompts`. */
+function remotePromptsAllowed(section: TelegramSettings | SlackSettings | undefined): boolean {
+  const inbound = (section as Record<string, unknown> | undefined)?.inbound as Record<string, unknown> | undefined;
+  if (typeof inbound?.enabled === "boolean") return inbound.enabled;
+  return section?.allowPrompts !== false;
+}
+
+/**
+ * The Desktop-named fields for a CLI change, so Desktop's settings show what
+ * was just chosen here. Only fields present in `change` are mapped.
+ */
+function desktopRemoteFields(
+  change: Record<string, unknown>,
+  section: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const obj = (key: string) =>
+    section[key] && typeof section[key] === "object" ? (section[key] as Record<string, unknown>) : {};
+  const n = change.notifications as Partial<TelegramNotificationSettings> | undefined;
+  if (n && typeof n === "object") {
+    if (typeof n.enabled === "boolean") out.enabled = n.enabled;
+    const events = { ...obj("events") };
+    if (typeof n.runStarted === "boolean") events.started = n.runStarted;
+    if (typeof n.runFinished === "boolean") events.finished = n.runFinished;
+    if (typeof n.runFailed === "boolean") events.failed = n.runFailed;
+    out.events = events;
+    if (typeof n.includeAnswer === "boolean") out.summary = { ...obj("summary"), enabled: n.includeAnswer };
+    if (n.quietHours) {
+      out.quiet_hours = {
+        ...obj("quiet_hours"),
+        ...(typeof n.quietHours.enabled === "boolean" ? { enabled: n.quietHours.enabled } : {}),
+        ...(n.quietHours.from ? { start: n.quietHours.from } : {}),
+        ...(n.quietHours.to ? { end: n.quietHours.to } : {}),
+      };
+    }
+  }
+  if (typeof change.allowPrompts === "boolean") out.inbound = { ...obj("inbound"), enabled: change.allowPrompts };
+  return out;
+}
+
+export function resolveTelegramNotifySettings(t: TelegramSettings | undefined): ResolvedTelegramNotifications {
+  return resolveRemoteNotifySettings(t);
+}
+
 export function telegramPromptsAllowed(t: TelegramSettings | undefined): boolean {
-  return t?.allowPrompts !== false;
+  return remotePromptsAllowed(t);
 }
 
 export function resolveTelegramAudioInputSettings(t: TelegramSettings | undefined): {
@@ -1242,23 +1325,11 @@ export function slackConfigured(): boolean {
 
 /** Notification settings, identical in shape and defaults to Telegram's. */
 export function resolveSlackNotifySettings(s: SlackSettings | undefined): ResolvedTelegramNotifications {
-  const n = s?.notifications;
-  return {
-    enabled: n?.enabled === true,
-    runStarted: n?.runStarted !== false,
-    runFinished: n?.runFinished !== false,
-    includeAnswer: n?.includeAnswer !== false,
-    runFailed: n?.runFailed !== false,
-    quietHours: {
-      enabled: n?.quietHours?.enabled === true,
-      from: n?.quietHours?.from || "22:00",
-      to: n?.quietHours?.to || "07:00",
-    },
-  };
+  return resolveRemoteNotifySettings(s);
 }
 
 export function slackPromptsAllowed(s: SlackSettings | undefined): boolean {
-  return s?.allowPrompts !== false;
+  return remotePromptsAllowed(s);
 }
 
 export function resolveSlackStreamSettings(s: SlackSettings | undefined): {
@@ -1283,9 +1354,10 @@ function mcpConfigFromEntry(
   meta: { label?: string; enabled?: boolean } | undefined,
 ): McpServerConfig {
   const transport = entry.type === "sse" ? "sse" : typeof entry.url === "string" ? "http" : "stdio";
-  // Desktop writes a standard `disabled: true`; the cortex metadata block is
-  // only a label/UI hint and may be dropped by either writer.
-  const enabled = entry.enabled !== false && entry.disabled !== true && meta?.enabled !== false;
+  // The entry's standard `disabled` flag is the only on/off switch both apps
+  // write. Desktop keeps the cortex metadata block as it finds it, so its
+  // `enabled` can be stale and is not read.
+  const enabled = entry.enabled !== false && entry.disabled !== true;
   return {
     id,
     label: meta?.label ?? id,
@@ -1353,16 +1425,15 @@ function loadProjectMcpServers(): McpServerConfig[] {
  * made in either client is visible here without reconfiguration.
  */
 export function loadMcpServers(): McpServerConfig[] {
-  const legacy = loadUserSettings().mcp?.servers ?? [];
-  let shared = readSharedMcp();
-  if (Object.keys(shared.mcpServers ?? {}).length === 0 && legacy.length > 0) {
-    // First v1 run: seed the shared file from the CLI-only array.
-    saveMcpServers(legacy);
-    shared = readSharedMcp();
+  // The legacy array only seeds a shared file that does not exist yet. Once it
+  // exists it is the whole list, so a server removed in Desktop stays removed.
+  if (!fs.existsSync(sharedPaths().mcp)) {
+    const legacy = loadUserSettings().mcp?.servers ?? [];
+    if (legacy.length > 0) saveMcpServers(legacy);
   }
+  const shared = readSharedMcp();
 
   const byId = new Map<string, McpServerConfig>();
-  for (const server of legacy) byId.set(server.id, server);
   for (const [id, entry] of Object.entries(shared.mcpServers ?? {})) {
     if (!entry || typeof entry !== "object") continue;
     byId.set(id, mcpConfigFromEntry(id, entry, shared.cortex?.servers?.[id]));

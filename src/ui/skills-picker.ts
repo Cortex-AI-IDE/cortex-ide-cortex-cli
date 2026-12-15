@@ -24,9 +24,10 @@ export function openSkillsPicker(skills: readonly DiscoveredSkill[], active: rea
 }
 
 /**
- * Space on a row: flip that one name in the picker's own list and save the
- * whole list. It never re-reads the state file, so skills hidden by the search
- * stay as they are.
+ * Space on a row: flip that one name in `active` and save the whole list.
+ * `active` must be the full saved set, never one narrowed to the rows on
+ * screen or to the skills found in this folder, or the names left out are
+ * switched off when it is saved.
  */
 export function toggleSkillsPickerRow(
   active: readonly string[],

@@ -64,6 +64,7 @@ import {
 import { getPerfTrace } from "../utils/perf-trace";
 import {
   type CustomSubagentConfig,
+  cleanApiKey,
   getApiKey,
   getCurrentLspSettings,
   getCurrentModel,
@@ -2188,7 +2189,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   );
 
   const submitApiKey = useCallback(() => {
-    const apiKey = (apiKeyInputRef.current?.plainText || "").trim();
+    const apiKey = cleanApiKey(apiKeyInputRef.current?.plainText || "");
     if (!apiKey) {
       setApiKeyError("Enter an API key to continue.");
       return;
@@ -3125,8 +3126,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         if (!skillsCommand.query) {
           // A picker, not a wall of text. Listing 248 skills used to print about
           // 850 lines into the transcript, and every later turn paid for them again.
-          const loaded = loadActiveSkillNames(undefined, known);
-          const opened = openSkillsPicker(skills, loaded);
+          const opened = openSkillsPicker(skills, loadActiveSkillNames());
           setSkillsSearchQuery(opened.query);
           setSkillsModalIndex(opened.index);
           setSkillsNotice(null);
@@ -3416,9 +3416,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           // dispatches, so printing the listing here would keep the 850-line
           // dump alive even though the typed-text path already opens the modal.
           const skills = discoverSkills(agent.getCwd());
-          const known = skills.map((skill) => skill.name);
-          const loaded = loadActiveSkillNames(undefined, known);
-          const opened = openSkillsPicker(skills, loaded);
+          const opened = openSkillsPicker(skills, loadActiveSkillNames());
           setSkillsSearchQuery(opened.query);
           setSkillsModalIndex(opened.index);
           setSkillsNotice(null);
@@ -4245,7 +4243,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         }
         if (isSpaceKey) {
           if (currentRow) {
-            const { next, notice } = toggleSkillsPickerRow(activeSkills, currentRow.name);
+            // From the file, not the list read when the picker opened, so a
+            // skill switched in Desktop meanwhile is not switched back.
+            const { next, notice } = toggleSkillsPickerRow(loadActiveSkillNames(), currentRow.name);
             setActiveSkills(next);
             flash(notice);
           }
@@ -4733,7 +4733,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       sandboxMode,
       showModelPicker,
       showSkillsModal,
-      activeSkills,
       skillsModalIndex,
       skillsRows,
       skillsSearchQuery,

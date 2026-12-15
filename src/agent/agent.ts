@@ -38,7 +38,8 @@ import {
   upsertMemoryEntry,
 } from "../memory/project-memory";
 import { modelSupportsVision } from "../providers/catalog";
-import type { ProviderId } from "../providers/registry";
+import { detectEndpoint } from "../providers/endpoints";
+import { type ProviderId, resolveProviderBaseUrl } from "../providers/registry";
 import { loadActiveSkillNames } from "../skills/state";
 import {
   appendCompaction,
@@ -658,6 +659,8 @@ export class Agent {
   private providerId: ProviderId = "openrouter";
   private apiKey: string | null = null;
   private baseURL: string | null = null;
+  /** The server the current client sends to, after key-based routing. */
+  private endpoint: string | undefined;
   private bash: BashTool;
   private delegations: DelegationManager;
   private schedules: ScheduleManager;
@@ -853,6 +856,23 @@ export class Agent {
     this.apiKey = apiKey;
     this.baseURL = baseURL || null;
     this.provider = createProvider(apiKey, baseURL, this.providerId);
+    this.endpoint = resolveProviderBaseUrl(this.providerId, apiKey, baseURL);
+    // Start the server check now (startup, provider switch, pasted key), so
+    // the first message usually finds it done.
+    if (this.providerId !== "dynamic") void detectEndpoint(this.providerId, apiKey).catch(() => undefined);
+  }
+
+  /**
+   * Before a turn: find the regional server for an Alibaba or MiMo key the
+   * first time it is used (later turns read the remembered answer), and
+   * rebuild the client if it is not the one already in use.
+   */
+  private async ensureEndpoint(): Promise<void> {
+    const apiKey = this.apiKey;
+    if (!apiKey || this.providerId === "dynamic") return;
+    await detectEndpoint(this.providerId, apiKey);
+    const next = resolveProviderBaseUrl(this.providerId, apiKey, this.baseURL ?? undefined);
+    if (next !== this.endpoint) this.setApiKey(apiKey, this.baseURL ?? undefined);
   }
 
   /**
@@ -1954,6 +1974,7 @@ export class Agent {
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
     this.emitSubagentStatus(null);
+    await this.ensureEndpoint();
 
     if (!this.sessionStartHookFired) {
       this.sessionStartHookFired = true;
@@ -2705,8 +2726,34 @@ const STATUS_MESSAGES: Record<number, string> = {
   529: "The API service is overloaded. Please try again later.",
 };
 
+/**
+ * A Token Plan host (MiMo, Alibaba) serves only the models in the plan and
+ * answers 400 "Unsupported model" for the rest. The model name is right and a
+ * pay-as-you-go key runs it, so say that instead of "invalid request".
+ */
+export function tokenPlanUnsupportedMessage(
+  url: string,
+  status: number | undefined,
+  body: string,
+  model: string,
+): string | null {
+  if (status !== 400 || !url.includes("token-plan")) return null;
+  if (!/(not supported|unsupported) model|model.*not (supported|exist)/i.test(body)) return null;
+  const provider = url.includes("xiaomimimo") ? "MiMo" : url.includes("aliyuncs") ? "Alibaba" : "provider";
+  const name = model || "this model";
+  return `Your ${provider} Token Plan does not include ${name}. Pick another ${provider} model with /models, or use a pay-as-you-go ${provider} key for it.`;
+}
+
 function humanizeApiError(error: unknown): string {
   if (APICallError.isInstance(error)) {
+    const requested = (error.requestBodyValues as { model?: unknown } | undefined)?.model;
+    const plan = tokenPlanUnsupportedMessage(
+      error.url ?? "",
+      error.statusCode,
+      error.responseBody ?? "",
+      typeof requested === "string" ? requested : "",
+    );
+    if (plan) return plan;
     const detail = extractResponseDetail(error.responseBody);
     if (detail) return detail;
     if (error.statusCode && STATUS_MESSAGES[error.statusCode]) {

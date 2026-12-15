@@ -95,4 +95,16 @@ describe("active skill state", () => {
 
     expect(loadActiveSkillNames(home)).toEqual(["code-review", "tdd", "writing-beats", "design-taste-frontend"]);
   });
+
+  it("keeps skills from other projects on when toggling with this folder's names", () => {
+    // Desktop and other projects share this file; their skills are not found here.
+    const home = makeHome();
+    saveActiveSkillNames(["other-project-skill", "code-review"], home);
+
+    const result = toggleSkill("tdd", home, ["code-review", "tdd"]);
+
+    expect(result.nowActive).toBe(true);
+    expect(result.active).toEqual(["code-review", "tdd"]);
+    expect(loadActiveSkillNames(home)).toEqual(["other-project-skill", "code-review", "tdd"]);
+  });
 });

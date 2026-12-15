@@ -93,3 +93,42 @@ async function createTempDir(): Promise<string> {
   tempDirs.push(dir);
   return dir;
 }
+
+describe("file tool keeps the file's own text", () => {
+  it("edits a CRLF file with an LF old_string spanning lines, keeping CRLF", async () => {
+    const cwd = await createTempDir();
+    const filePath = path.join(cwd, "win.txt");
+    await writeFsFile(filePath, "line one\r\nline two\r\nline three\r\n", "utf8");
+
+    const result = await editFile("win.txt", "line one\nline two", "line ONE\nline 2", cwd);
+
+    expect(result.success).toBe(true);
+    expect(await readFile(filePath, "utf8")).toBe("line ONE\r\nline 2\r\nline three\r\n");
+  });
+
+  it("writes $$ and $& in new_string literally", async () => {
+    const cwd = await createTempDir();
+    const filePath = path.join(cwd, "run.sh");
+    await writeFsFile(filePath, "echo price\n", "utf8");
+
+    await editFile("run.sh", "echo price", 'echo "pid $$ cost $& and $\' end"', cwd);
+
+    expect(await readFile(filePath, "utf8")).toBe('echo "pid $$ cost $& and $\' end"\n');
+  });
+
+  it("rewrites an existing CRLF file with CRLF and keeps its BOM", async () => {
+    const cwd = await createTempDir();
+    const filePath = path.join(cwd, "win.cs");
+    await writeFsFile(filePath, "﻿class A {}\r\n", "utf8");
+
+    await writeFile("win.cs", "class A {}\nclass B {}\n", cwd);
+
+    expect(await readFile(filePath, "utf8")).toBe("﻿class A {}\r\nclass B {}\r\n");
+  });
+
+  it("leaves a new file's line breaks as written", async () => {
+    const cwd = await createTempDir();
+    await writeFile("new.txt", "a\nb\n", cwd);
+    expect(await readFile(path.join(cwd, "new.txt"), "utf8")).toBe("a\nb\n");
+  });
+});
