@@ -1,7 +1,7 @@
 import type { KeyBinding, KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { decodePasteBytes, type PasteEvent, parseKeypress } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
-import { execFileSync } from "child_process";
+
 import os from "os";
 import path from "path";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -118,6 +118,13 @@ import { isBinaryPaste, sanitizePastedFieldText } from "./field-paste";
 import { pasteHandlerFor } from "./field-paste-handler";
 import { createFrameBatcher, STREAM_FRAME_MIN_MS, STREAM_FRAME_MS } from "./frame-batcher";
 import { useTypeahead } from "./hooks/useTypeahead.js";
+import {
+  buildCustomSubagentSlashPrompt,
+  CLIPBOARD_READ_HINT,
+  insertClipboardText,
+  parseCustomSubagentSlashCommand,
+  readGitBranch,
+} from "./input-helpers";
 import {
   API_KEY_PLACEHOLDERS,
   INTRO_MARK,
@@ -327,51 +334,6 @@ Before committing, inspect the current branch. If it is not already a feature br
 
 Follow the repository's commit and pull request workflows. Inspect the current changes, stage any relevant untracked files, create an appropriate commit, push the branch if needed, then open a pull request with a concise summary and test plan. Return the pull request URL. If there is nothing to commit or open in a pull request, explain why and stop.`;
 
-const BUILTIN_TYPED_SLASH_COMMANDS = new Set([
-  "/telegram",
-  "/slack",
-  "/login",
-  "/signin",
-  "/logout",
-  "/signout",
-  "/account",
-  "/clear",
-  "/model",
-  "/models",
-  "/sandbox",
-  "/browser",
-  "/recap",
-  "/recaps",
-  "/memory",
-  "/mem",
-  "/skills",
-  "/skill",
-  "/remote-control",
-  "/mcp",
-  "/mcps",
-  "/agents",
-  "/agent",
-  "/schedule",
-  "/schedules",
-  "/quit",
-  "/exit",
-  "/q",
-  "/review",
-  "/verify",
-  "/commit-push",
-  "/commit-pr",
-  "/project",
-  "/projects",
-  "/cd",
-  "/btw",
-  "/key",
-  "/api-key",
-  "/apikey",
-  "/provider",
-  "/providers",
-  "/help",
-]);
-
 interface SandboxRow {
   key: string;
   label: string;
@@ -478,47 +440,6 @@ function formatRecapsEnabled(enabled: boolean): (typeof RECAP_OPTIONS)[number] {
   return enabled ? "On" : "Off";
 }
 
-function parseCustomSubagentSlashCommand(
-  cmd: string,
-  subagents: CustomSubagentConfig[],
-): { agentName: string; prompt: string } | null {
-  const trimmed = cmd.trim();
-  if (!trimmed.startsWith("/")) return null;
-
-  const body = trimmed.slice(1).trim();
-  if (!body) return null;
-
-  const commandToken = body.split(/\s+/, 1)[0]?.toLowerCase();
-  if (commandToken && BUILTIN_TYPED_SLASH_COMMANDS.has(`/${commandToken}`)) {
-    return null;
-  }
-
-  const lowerBody = body.toLowerCase();
-  const sortedSubagents = [...subagents].sort((a, b) => b.name.length - a.name.length);
-  const match = sortedSubagents.find((item) => {
-    const lowerName = item.name.trim().toLowerCase();
-    return lowerBody === lowerName || lowerBody.startsWith(`${lowerName} `);
-  });
-  if (!match) return null;
-
-  return {
-    agentName: match.name,
-    prompt: body.slice(match.name.length).trim(),
-  };
-}
-
-function buildCustomSubagentSlashPrompt(agentName: string, prompt: string): string {
-  return `Use the custom sub-agent "${agentName}" for this task.
-
-Delegate the work with the \`task\` tool using:
-- \`agent\`: "${agentName}"
-- \`description\`: a short summary of the work
-- \`prompt\`: a detailed prompt based on the user's request
-
-User request:
-${prompt}`;
-}
-
 const CONNECT_CHANNELS: { id: string; label: string; description: string }[] = [
   { id: "telegram", label: "Telegram", description: "Chat with Cortex from Telegram" },
   { id: "slack", label: "Slack", description: "Chat with Cortex from a Slack DM" },
@@ -532,27 +453,6 @@ const MCP_SINGLE_LINE_FIELDS: ReadonlySet<McpEditorField> = new Set<McpEditorFie
 
 /** The same for the sub-agent editor. */
 const SUBAGENT_SINGLE_LINE_FIELDS: ReadonlySet<SubagentEditorField> = new Set<SubagentEditorField>(["name"]);
-
-/**
- * Insert the system clipboard into a modal text field.
- *
- * Many terminals send Ctrl+V as a plain key instead of a bracketed paste, so
- * each modal handles it itself. Returns false and reports the shared hint when
- * the clipboard is empty or the field is not a text area.
- */
-function insertClipboardText(
-  target: TextareaRenderable | null,
-  singleLine: boolean,
-  reportError: (message: string) => void,
-): boolean {
-  const text = sanitizePastedFieldText(readTextFromHostClipboard() ?? "", { singleLine });
-  if (!target || !text) {
-    reportError(CLIPBOARD_READ_HINT);
-    return false;
-  }
-  target.insertText(text);
-  return true;
-}
 
 export interface AppStartupConfig {
   apiKey: string | undefined;
@@ -584,22 +484,6 @@ interface ActiveTurnState {
 }
 
 const CLI_VERSION = packageJson.version;
-
-/** Current git branch for the session info panel. Never throws, and never shells out when git is missing. */
-function readGitBranch(cwd: string): string | null {
-  try {
-    const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 500,
-    });
-    const branch = out.trim();
-    return branch && branch !== "HEAD" ? branch : null;
-  } catch {
-    return null;
-  }
-}
 
 export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) {
   const [themeId, setThemeId] = useState<string>(() => {
@@ -5447,11 +5331,6 @@ function UpdateBanner({ t, notice }: { t: Theme; notice: UpdateNotice }) {
 }
 
 /* ── Prompt Box ──────────────────────────────────────────────── */
-
-const CLIPBOARD_READ_HINT =
-  process.platform === "linux"
-    ? "Can't read clipboard: use Ctrl+Shift+V, or install wl-clipboard."
-    : "Can't read clipboard: use your terminal's paste shortcut.";
 
 const TEXTAREA_KEYBINDINGS: KeyBinding[] = [
   { name: "return", action: "submit" },
