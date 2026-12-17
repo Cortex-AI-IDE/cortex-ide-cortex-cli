@@ -1,6 +1,7 @@
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useEffect, useRef } from "react";
 import type { StoredSchedule } from "../tools/schedule";
+import { scrimColor, scrollbarStyle } from "./surfaces";
 import type { Theme } from "./theme";
 
 export type ScheduleBrowseRow = { kind: "schedule"; schedule: StoredSchedule };
@@ -51,7 +52,7 @@ export function ScheduleBrowserModal({
   const contentHeight = itemCount + 10;
   const panelHeight = Math.min(contentHeight, Math.floor(height * 0.6));
   const panelWidth = Math.min(60, width - 6);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   return (
     <box
@@ -83,7 +84,7 @@ export function ScheduleBrowserModal({
             {searchQuery || <span style={{ fg: t.textMuted }}>{"Search by name, cron, instruction..."}</span>}
           </text>
         </box>
-        <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
+        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
           {rows.map((row, idx) => {
             const selected = idx === selectedIndex;
             const schedule = row.schedule;

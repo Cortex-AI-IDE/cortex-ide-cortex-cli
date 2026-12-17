@@ -1,6 +1,7 @@
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useEffect, useRef } from "react";
 import { previewLineEntries, type SkillPreview, type SkillRow, skillRowMarker } from "./skills-rows";
+import { scrimColor, scrollbarStyle } from "./surfaces";
 import type { Theme } from "./theme";
 
 function centeredModalTop(height: number, panelHeight: number): number {
@@ -72,7 +73,7 @@ export function SkillsModal({
   // inside the width. Every string rendered in it must fit in what is left,
   // otherwise the text wraps and rows collide with the ones below.
   const detailInner = Math.max(8, detailWidth - 4);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   const offCount = Math.max(0, rows.length - rows.filter((r) => r.active).length);
 
   return (
@@ -112,7 +113,7 @@ export function SkillsModal({
               </text>
             </box>
 
-            <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
+            <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
               {rows.map((row, idx) => {
                 const selected = idx === selectedIndex;
                 // One list entry must stay exactly one terminal row. Budget the

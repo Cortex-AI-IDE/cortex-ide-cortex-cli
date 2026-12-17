@@ -5,6 +5,7 @@ import { toMcpServerId } from "../mcp/validate";
 import type { McpServerConfig } from "../utils/settings";
 import { pasteHandlerFor } from "./field-paste-handler";
 import type { McpBrowserRow, McpEditorDraft, McpEditorField } from "./mcp-modal-types";
+import { scrimColor, scrollbarStyle } from "./surfaces";
 import type { Theme } from "./theme";
 
 const EDITOR_KEYBINDINGS = [{ name: "return", action: "submit" as const }];
@@ -88,7 +89,7 @@ export function McpBrowserModal({
   const contentHeight = itemCount + 7;
   const maxHeight = Math.floor(height * 0.68);
   const panelHeight = Math.min(contentHeight, maxHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   return (
     <box
@@ -118,7 +119,7 @@ export function McpBrowserModal({
         <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
           <text fg={t.text}>{searchQuery || <span style={{ fg: t.textMuted }}>{"Search servers..."}</span>}</text>
         </box>
-        <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
+        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
           {rows.map((row, idx) => {
             const selected = idx === selectedIndex;
 
@@ -240,7 +241,7 @@ export function McpEditorModal({
   onSubmit: () => void;
 }) {
   const panelHeight = Math.min(30, Math.floor(height * 0.82));
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   const isRemote = draft.transport === "http" || draft.transport === "sse";
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: syncKey is an intentional cache-bust prop
@@ -298,7 +299,7 @@ export function McpEditorModal({
             })}
           </box>
         </box>
-        <scrollbox flexGrow={1} minHeight={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
+        <scrollbox {...scrollbarStyle(t)} flexGrow={1} minHeight={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
           <box paddingBottom={1}>
             <text fg={focusedField === "label" ? t.primary : t.textMuted}>{"Label"}</text>
             <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>

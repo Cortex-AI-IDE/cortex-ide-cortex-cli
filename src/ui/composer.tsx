@@ -214,7 +214,11 @@ export function PromptBox({
         borderColor={t.diffSeparator}
       >
         <box flexDirection="row" gap={1} alignItems="center" height={1}>
-          <text fg={t.textDim}>{"status "}</text>
+          {/* A Signal dot while a turn is live; a blank of the same width otherwise, so nothing shifts. */}
+          <text fg={t.textDim}>
+            {"status "}
+            <span style={{ fg: t.subagentAccent }}>{isProcessing ? "●" : " "}</span>
+          </text>
           <text fg={t.text}>{modelInfo?.name || model}</text>
           {contextStats ? <ContextMeter t={t} stats={contextStats} /> : null}
         </box>

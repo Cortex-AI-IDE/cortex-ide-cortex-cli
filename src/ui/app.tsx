@@ -211,6 +211,8 @@ import {
   withCount,
 } from "./transcript-helpers";
 import { DiffView, LspDiagnosticsView, LspResultView } from "./transcript-views";
+import "./motion/eased-box";
+import { scrimColor, scrollbarStyle } from "./surfaces";
 
 type PasteBlock = { id: number; content: string; lines: number; isImage?: boolean };
 type FileMentionBlock = { id: number; path: string };
@@ -4965,8 +4967,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             <SessionHeader t={t} modeInfo={modeInfo} sessionTitle={sessionTitle} sessionId={sessionId} />
             <box flexGrow={1} paddingBottom={1} paddingTop={1} paddingLeft={2} paddingRight={2} gap={1}>
               {/* Scrollable messages */}
-              {/* biome-ignore lint/suspicious/noExplicitAny: OpenTUI type mismatch for stickyStart */}
-              <scrollbox ref={scrollRef} flexGrow={1} stickyScroll={true} stickyStart={"bottom" as any}>
+              <scrollbox {...scrollbarStyle(t)} ref={scrollRef} flexGrow={1} stickyScroll={true} stickyStart="bottom">
                 <TranscriptRows
                   rows={transcriptRows}
                   t={t}
@@ -5487,7 +5488,7 @@ function ApiKeyModal({
   total: number;
   onSubmit: () => void;
 }) {
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   const panelWidth = Math.min(72, width - 6);
   const panelHeight = 16;
   const top = bottomAlignedModalTop(height, panelHeight);
@@ -6490,7 +6491,7 @@ function SlashMenuModal({
   const maxH = Math.floor(height * 0.6);
   const panelHeight = Math.min(contentHeight, maxH);
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   // One command is one terminal line. Split the inner width into a fixed label
   // column plus the remainder for the description, and cut both here, so a long
   // skill name can never wrap and print over the row underneath it.
@@ -6526,7 +6527,7 @@ function SlashMenuModal({
         <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
           <text fg={t.text}>{searchQuery || <span style={{ fg: t.textMuted }}>{"Search..."}</span>}</text>
         </box>
-        <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
+        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
           {rows.map((row) => {
             if (row.kind === "heading") {
               return (
@@ -6599,7 +6600,7 @@ function ConnectModal({
 
   const panelHeight = Math.min(channels.length + 9, Math.floor(height * 0.5));
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   return (
     <box
       position="absolute"
@@ -6628,7 +6629,7 @@ function ConnectModal({
         <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
           <text fg={t.textMuted}>{"Choose a channel"}</text>
         </box>
-        <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
+        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
           {channels.map((ch, idx) => (
             <box
               key={ch.id}
@@ -6674,7 +6675,7 @@ function TelegramTokenModal({
   error: string | null;
   onSubmit: () => void;
 }) {
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   const panelWidth = Math.min(68, width - 6);
   const panelHeight = 14;
   const top = bottomAlignedModalTop(height, panelHeight);
@@ -6782,7 +6783,7 @@ function TelegramPanel({
       height={height}
       alignItems="center"
       paddingTop={top}
-      backgroundColor={"#000000cc" as string}
+      backgroundColor={scrimColor(t)}
     >
       <box
         width={panelWidth}
@@ -6864,7 +6865,7 @@ function SlackTokenModal({
   error: string | null;
   onSubmit: () => void;
 }) {
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   const panelWidth = Math.min(68, width - 6);
   const panelHeight = 14;
   const top = bottomAlignedModalTop(height, panelHeight);
@@ -6972,7 +6973,7 @@ function SlackPanel({
       height={height}
       alignItems="center"
       paddingTop={top}
-      backgroundColor={"#000000cc" as string}
+      backgroundColor={scrimColor(t)}
     >
       <box
         width={panelWidth}
@@ -7100,7 +7101,7 @@ function ModelPickerModal({
   const maxH = Math.floor(height * 0.7);
   const panelHeight = Math.min(contentHeight, maxH);
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   let lastGroup = "";
   return (
     <box
@@ -7132,7 +7133,7 @@ function ModelPickerModal({
             {searchQuery || <span style={{ fg: t.textMuted }}>{"Search models or providers..."}</span>}
           </text>
         </box>
-        <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
+        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
           {entries.map((e, idx) => {
             const isSelected = idx === selectedIndex;
             const current = e.model.id === currentModel;
@@ -7213,7 +7214,7 @@ function SandboxPickerModal({
   const visibleRows = getSandboxVisibleRows(currentMode);
   const panelHeight = Math.min(visibleRows.length + 6, Math.floor(height * 0.6));
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   return (
     <box
@@ -7240,7 +7241,7 @@ function SandboxPickerModal({
           </text>
           <text fg={t.textMuted}>{"esc"}</text>
         </box>
-        <scrollbox flexGrow={1} minHeight={0}>
+        <scrollbox {...scrollbarStyle(t)} flexGrow={1} minHeight={0}>
           {visibleRows.map((row, idx) => {
             const focused = idx === focusIndex;
             const isEditing = editing === row.key;
@@ -7299,7 +7300,7 @@ function RecapPickerModal({
 }) {
   const panelHeight = Math.min(7, Math.floor(height * 0.6));
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
   const display = formatRecapsEnabled(enabled);
 
   return (
@@ -7375,7 +7376,7 @@ function BrowserPickerModal({
   const needsSetup = highlighted === "own" && !status.debugging;
   const panelHeight = Math.min(needsSetup ? 10 : 8, Math.floor(height * 0.6));
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   return (
     <box
@@ -7482,7 +7483,7 @@ function ThemePickerModal({
     Math.max(0, THEME_PICKER_ROWS.length - visibleRows),
   );
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   return (
     <box
@@ -7572,7 +7573,7 @@ function ProjectPickerModal({
   // Title + query line + hint on top of the list rows.
   const panelHeight = Math.min(rowCount + 8, Math.floor(height * 0.7));
   const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   return (
     <box
@@ -7610,7 +7611,7 @@ function ProjectPickerModal({
             <text fg={t.textDim}>{"type or paste a path to open any folder"}</text>
           )}
         </box>
-        <scrollbox ref={listRef} flexGrow={1} minHeight={0} paddingTop={1}>
+        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0} paddingTop={1}>
           {rows.map((row, idx) => {
             const isSelected = idx === selectedIndex;
             const shortPath = row.path.replace(os.homedir(), "~");

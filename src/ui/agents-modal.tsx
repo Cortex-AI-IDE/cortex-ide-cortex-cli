@@ -4,6 +4,7 @@ import type { ModelInfo } from "../types/index";
 import type { CustomSubagentConfig } from "../utils/settings";
 import { formatSubagentName } from "../utils/subagent-display";
 import { pasteHandlerFor } from "./field-paste-handler";
+import { scrimColor, scrollbarStyle } from "./surfaces";
 import type { Theme } from "./theme";
 
 const EDITOR_KEYBINDINGS = [{ name: "return", action: "submit" as const }];
@@ -65,7 +66,7 @@ export function SubagentsBrowserModal({
   const contentHeight = itemCount + 8;
   const panelHeight = Math.min(contentHeight, Math.floor(height * 0.6));
   const panelWidth = Math.min(60, width - 6);
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   return (
     <box
@@ -97,7 +98,7 @@ export function SubagentsBrowserModal({
             {searchQuery || <span style={{ fg: t.textMuted }}>{"Search by name, model..."}</span>}
           </text>
         </box>
-        <scrollbox ref={listRef} flexGrow={1} minHeight={0}>
+        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
           {rows.map((row, idx) => {
             const selected = idx === selectedIndex;
 
@@ -170,7 +171,7 @@ export function SubagentEditorModal({
   const model = models[modelIndex] ?? models[0];
   const panelWidth = Math.min(68, width - 6);
   const panelHeight = Math.min(28, Math.floor(height * 0.75));
-  const overlayBg = "#000000cc" as string;
+  const overlayBg = scrimColor(t);
 
   useEffect(() => {
     syncRef(nameRef, draft.name);
@@ -202,7 +203,7 @@ export function SubagentEditorModal({
           </text>
           <text fg={t.textMuted}>{"esc back"}</text>
         </box>
-        <scrollbox flexGrow={1} minHeight={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
+        <scrollbox {...scrollbarStyle(t)} flexGrow={1} minHeight={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
           <box paddingBottom={1}>
             <text fg={focusedField === "name" ? t.primary : t.textMuted}>{"Name (task tool agent value)"}</text>
             <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1}>
