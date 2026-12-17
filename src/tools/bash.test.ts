@@ -395,6 +395,35 @@ describe("BashTool cd compound commands", () => {
   });
 });
 
+describe("BashTool timeout", () => {
+  it("kills the whole process tree on timeout and reports the timeout", async () => {
+    const bash = new BashTool();
+    // A unique sleep duration so pgrep cannot match an unrelated process.
+    const seconds = String(100000 + Math.floor(Math.random() * 900000));
+    const result = await bash.execute(`sleep ${seconds}`, 300);
+
+    expect(result.success).toBe(false);
+    expect(result.error ?? "").toMatch(/timed out/i);
+
+    // execFile's own timeout kills only the shell; the sleep child must die too.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const { execSync } = await import("node:child_process");
+    // Bracket trick: the checker's own shell command line contains the
+    // bracketed pattern, which the regex does not match, so pgrep cannot
+    // report the checker itself as the orphan.
+    const pattern = `sleep [${seconds[0]}]${seconds.slice(1)}`;
+    let orphan = false;
+    try {
+      execSync(`pgrep -f "${pattern}"`, { stdio: "ignore" });
+      orphan = true;
+    } catch {
+      // pgrep exits 1 when nothing matches — that is the pass case.
+    }
+    expect(orphan).toBe(false);
+    await bash.cleanup();
+  }, 10_000);
+});
+
 describe("BashTool sandbox state", () => {
   it("tracks cwd changes independently of sandbox mode", () => {
     const root = makeTempDir("cortex-bash-test-");

@@ -101,12 +101,15 @@ export class BashTool {
       return await new Promise<ToolResult>((resolve) => {
         let settled = false;
         let aborted = false;
+        let timedOut = false;
         let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 
         const finish = (result: ToolResult) => {
           if (settled) return;
           settled = true;
           if (forceKillTimer) clearTimeout(forceKillTimer);
+          if (timeoutTimer) clearTimeout(timeoutTimer);
           abortSignal?.removeEventListener("abort", onAbort);
           resolve(result);
         };
@@ -117,7 +120,6 @@ export class BashTool {
           shell.args(prepared.command),
           {
             cwd: this.cwd,
-            timeout,
             maxBuffer: 10 * 1024 * 1024,
             env: { ...process.env, FORCE_COLOR: "0" },
           },
@@ -129,6 +131,14 @@ export class BashTool {
             }
 
             const output = stdout + (stderr ? `\nSTDERR: ${stderr}` : "");
+            if (timedOut) {
+              const tail = output.trim();
+              finish({
+                success: false,
+                error: `Command timed out after ${timeout}ms${tail ? `\n${tail}` : ""}`,
+              });
+              return;
+            }
             if (err) {
               const sandboxError = this.formatSandboxRuntimeError(output, err.message);
               if (sandboxError) {
@@ -149,6 +159,18 @@ export class BashTool {
             });
           },
         );
+
+        // execFile's own timeout option kills only the shell, orphaning its
+        // children; kill the whole tree instead and report the timeout.
+        if (timeout > 0) {
+          timeoutTimer = setTimeout(() => {
+            timedOut = true;
+            killTree(child, "SIGTERM");
+            forceKillTimer = setTimeout(() => {
+              killTree(child, "SIGKILL");
+            }, 1_000);
+          }, timeout);
+        }
 
         const onAbort = () => {
           aborted = true;

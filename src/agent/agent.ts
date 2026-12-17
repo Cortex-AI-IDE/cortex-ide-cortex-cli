@@ -1438,6 +1438,7 @@ export class Agent {
     let lastActivity = initialDetail;
     let childTools: ToolSet = childBaseTools;
     let closeMcp: (() => Promise<void>) | undefined;
+    let watchdog: StreamWatchdog | null = null;
     const childModelId = normalizeModelId(pickSubagentModel(agentKey, this.providerId, this.modelId, custom?.model));
     if (isVision && modelSupportsVision(childModelId) === false) {
       return {
@@ -1497,6 +1498,18 @@ export class Agent {
         ? await buildVisionUserMessages(request.prompt, childBash.getCwd(), signal)
         : [{ role: "user" as const, content: childPrompt }];
 
+      // The parent turn's watchdog disarms while this task tool is pending,
+      // so the sub-agent stream needs its own stall detection or a silent
+      // provider hangs the whole turn forever.
+      const stall = new AbortController();
+      const timeouts = watchdogTimeouts();
+      watchdog = timeouts
+        ? new StreamWatchdog({
+            ...timeouts,
+            onStall: (ms) => stall.abort(new StreamStallError(ms)),
+          })
+        : null;
+
       const result = streamText({
         model: childRuntime.model,
         system: childSystem,
@@ -1506,7 +1519,7 @@ export class Agent {
         // Per-request retries inside the SDK: a transient 429/5xx is retried
         // before any step output exists, so nothing is replayed.
         maxRetries: STREAM_MAX_RETRIES,
-        abortSignal: signal,
+        abortSignal: combineAbortSignals(signal, stall.signal),
         temperature: isExplore ? 0.2 : 0.5,
         ...(childRuntime.modelInfo?.supportsMaxOutputTokens === false
           ? {}
@@ -1520,6 +1533,7 @@ export class Agent {
         if (signal?.aborted) {
           break;
         }
+        watchdog?.activity();
 
         if (part.type === "text-delta") {
           assistantText += part.text;
@@ -1527,8 +1541,12 @@ export class Agent {
         }
 
         if (part.type === "tool-call") {
+          watchdog?.toolStarted(part.toolCallId);
           lastActivity = formatSubagentActivity(part.toolName, part.input);
           onActivity?.(lastActivity);
+        }
+        if (part.type === "tool-result" || part.type === "tool-error") {
+          watchdog?.toolFinished(part.toolCallId);
         }
       }
 
@@ -1564,6 +1582,7 @@ export class Agent {
         },
       };
     } finally {
+      watchdog?.stop();
       await closeMcp?.().catch(() => {});
     }
   }
