@@ -87,6 +87,19 @@ describe("headless output helpers", () => {
     });
   });
 
+  it("flushes buffered text before an error event", () => {
+    const { consumeChunk } = createHeadlessJsonlEmitter("err-session");
+    let combined = consumeChunk({ type: "content", content: "partial answer" }).stdout ?? "";
+    combined += consumeChunk({ type: "error", content: "provider exploded" }).stdout ?? "";
+
+    const events = combined
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; text?: string });
+    expect(events.map((e) => e.type)).toEqual(["text", "error"]);
+    expect(events[0].text).toBe("partial answer");
+  });
+
   it("emits semantic JSONL for a single step with text and tool (json emitter)", () => {
     const sessionId = "jsonl-test-session";
     const tc = toolCall("bash");

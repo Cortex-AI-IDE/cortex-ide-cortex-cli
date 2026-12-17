@@ -55,6 +55,7 @@ import {
   saveProviderApiKey,
 } from "./utils/settings";
 import { setTerminalTitle } from "./utils/terminal-title";
+import { parseMaxToolRounds } from "./utils/tool-rounds";
 import { routeProcessWarningsToLog } from "./utils/tui-warnings";
 import { runSelfUpdate } from "./utils/update-check";
 import { createUpdateProgressReporter } from "./utils/update-progress";
@@ -449,7 +450,13 @@ function resolveConfig(options: CliOptions) {
   // Server-defined providers keep one key per provider, so the key follows the model.
   const apiKey =
     cleanApiKey(stringOption(options.apiKey) || "") || (model ? getModelApiKey(providerId, model) : getApiKey());
-  const maxToolRounds = parseInt(stringOption(options.maxToolRounds) || "400", 10) || 400;
+  let maxToolRounds: number;
+  try {
+    maxToolRounds = parseMaxToolRounds(stringOption(options.maxToolRounds));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
   const sandboxMode = resolveCliSandboxMode(options.sandbox) || getCurrentSandboxMode();
 
   const cliOverrides: SandboxSettings = {};

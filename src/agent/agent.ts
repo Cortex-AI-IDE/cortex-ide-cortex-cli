@@ -1,7 +1,15 @@
 import { statSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { APICallError } from "@ai-sdk/provider";
-import { type ModelMessage, stepCountIs, streamText, type ToolSet, tool } from "ai";
+import {
+  type ModelMessage,
+  stepCountIs,
+  streamText,
+  type ToolCallPart,
+  type ToolResultPart,
+  type ToolSet,
+  tool,
+} from "ai";
 import { z } from "zod";
 import { executeEventHooks } from "../hooks/index";
 import type {
@@ -129,6 +137,7 @@ import {
   shrinkToolResultsToFit,
 } from "./compaction";
 import { DelegationManager } from "./delegations";
+import { failedAttemptMessages } from "./failed-turn";
 import { stepTimesForMessages } from "./message-times";
 import { containsEncryptedReasoning, sanitizeModelMessages } from "./reasoning";
 import { StreamStallError, StreamWatchdog, watchdogTimeouts } from "./stream-watchdog";
@@ -2088,6 +2097,11 @@ export class Agent {
         let overflowInStream = false;
         let retryInStream = false;
         const activeToolCalls: ToolCall[] = [];
+        // Tool messages observed this attempt, so a failed turn can persist
+        // what already ran instead of dropping the side effects from history.
+        const sealedToolSteps: ModelMessage[] = [];
+        let stepToolCalls: ToolCallPart[] = [];
+        let stepToolResults: ToolResultPart[] = [];
         // Set when this attempt's stream went silent and the watchdog cancelled it.
         let stalled: StreamStallError | null = null;
 
@@ -2237,6 +2251,14 @@ export class Agent {
             switch (part.type) {
               case "finish-step":
                 stepEndedAt.push(new Date());
+                if (stepToolCalls.length > 0) {
+                  sealedToolSteps.push({ role: "assistant", content: stepToolCalls });
+                  if (stepToolResults.length > 0) {
+                    sealedToolSteps.push({ role: "tool", content: stepToolResults });
+                  }
+                  stepToolCalls = [];
+                  stepToolResults = [];
+                }
                 break;
               case "text-delta":
                 assistantText += part.text;
@@ -2274,6 +2296,12 @@ export class Agent {
                 watchdog?.toolStarted(part.toolCallId);
                 const tc = toToolCall(part);
                 activeToolCalls.push(tc);
+                stepToolCalls.push({
+                  type: "tool-call",
+                  toolCallId: part.toolCallId,
+                  toolName: part.toolName,
+                  input: part.input ?? {},
+                });
                 notifyObserver(observer?.onToolStart, {
                   toolCall: tc,
                   timestamp: Date.now(),
@@ -2284,6 +2312,15 @@ export class Agent {
 
               case "tool-error":
                 watchdog?.toolFinished(part.toolCallId);
+                stepToolResults.push({
+                  type: "tool-result",
+                  toolCallId: part.toolCallId,
+                  toolName: part.toolName,
+                  output: {
+                    type: "error-text",
+                    value: part.error instanceof Error ? part.error.message : String(part.error),
+                  },
+                });
                 break;
               case "tool-result": {
                 watchdog?.toolFinished(part.toolCallId);
@@ -2293,6 +2330,12 @@ export class Agent {
                   function: { name: part.toolName, arguments: JSON.stringify(part.input ?? {}) },
                 };
                 const tr = toToolResult(part.output);
+                stepToolResults.push({
+                  type: "tool-result",
+                  toolCallId: part.toolCallId,
+                  toolName: part.toolName,
+                  output: { type: "json", value: part.output ?? null },
+                });
                 notifyObserver(observer?.onToolFinish, {
                   toolCall: tc,
                   toolResult: tr,
@@ -2470,11 +2513,19 @@ export class Agent {
             return;
           }
 
-          if (!streamOk && assistantText.trim()) {
-            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }], {
-              userAt: turnStartedAt,
-            });
-            this.startRecapRefresh();
+          if (!streamOk) {
+            const failed = sanitizeModelMessages(
+              failedAttemptMessages({
+                sealedSteps: sealedToolSteps,
+                stepCalls: stepToolCalls,
+                stepResults: stepToolResults,
+                assistantText,
+              }),
+            );
+            if (failed.length > 0) {
+              this.appendCompletedTurn(userModelMessage, failed, { userAt: turnStartedAt });
+              this.startRecapRefresh();
+            }
           }
 
           const stopInput: StopHookInput = {
@@ -2550,10 +2601,16 @@ export class Agent {
             content: friendly,
             isAuthError: authError,
           };
-          if (assistantText.trim()) {
-            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }], {
-              userAt: turnStartedAt,
-            });
+          const failed = sanitizeModelMessages(
+            failedAttemptMessages({
+              sealedSteps: sealedToolSteps,
+              stepCalls: stepToolCalls,
+              stepResults: stepToolResults,
+              assistantText,
+            }),
+          );
+          if (failed.length > 0) {
+            this.appendCompletedTurn(userModelMessage, failed, { userAt: turnStartedAt });
           }
 
           const stopFailureInput: StopFailureHookInput = {
