@@ -20,7 +20,13 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { ToolResult } from "../types/index";
-import { type DiscoverSkillsOptions, discoverSkills, loadSkillBody, resolveSkill } from "../utils/skills";
+import {
+  type DiscoverSkillsOptions,
+  discoverSkills,
+  loadSkillBody,
+  planActiveSkills,
+  resolveSkill,
+} from "../utils/skills";
 
 /** Enough to show the shape of a references/ folder without dumping it. */
 const MAX_LISTED_REFERENCES = 25;
@@ -104,7 +110,14 @@ export function executeSkill(
     };
   }
 
-  if (activeNames.includes(skill.name)) {
+  // Only short switched-on skills are in the system prompt; long ones are listed
+  // there and loaded here like any other (planActiveSkills decides which is which).
+  const inlinedActive =
+    activeNames.includes(skill.name) &&
+    planActiveSkills(skills.filter((entry) => activeNames.includes(entry.name))).inlined.some(
+      (entry) => entry.skill.name === skill.name,
+    );
+  if (inlinedActive) {
     return {
       success: true,
       output: [

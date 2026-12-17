@@ -420,24 +420,78 @@ export function buildSkillInjectionPrompt(skill: DiscoveredSkill, args = "", bod
   return trimmedArgs ? `${withDir}\n\nArguments: ${trimmedArgs}` : withDir;
 }
 
+/** A switched-on skill at most this long is inlined in full. */
+export const ACTIVE_SKILL_INLINE_MAX_CHARS = 4_000;
+/** Inlined switched-on skills share this budget; the rest are listed and loaded on demand. */
+export const ACTIVE_SKILLS_INLINE_BUDGET_CHARS = 12_000;
+
+export interface ActiveSkillsPlan {
+  /** Short skills whose whole body goes in the system prompt. */
+  inlined: { skill: DiscoveredSkill; body: string }[];
+  /** Long skills: name and description only; the model loads them with `skill` before use. */
+  listed: DiscoveredSkill[];
+}
+
 /**
- * System-prompt block for the skills the user has switched on. Empty string
- * when none are active, so nothing changes for sessions that never use them.
+ * Which switched-on skills go in the system prompt whole, and which are only
+ * listed. Inlining every body made the prompt 200k+ characters with 25 skills
+ * on, sent with every message. Short skills are cheap and stay inlined,
+ * shortest first, up to a shared budget. The split depends only on the files,
+ * so the prompt stays identical across turns (provider prompt caching) and the
+ * `skill` tool can tell which skills it must still load.
  */
-export function formatActiveSkillsPromptBlock(active: DiscoveredSkill[]): string {
+export function planActiveSkills(active: DiscoveredSkill[]): ActiveSkillsPlan {
   const loaded = active
     .map((skill) => ({ skill, body: loadSkillBody(skill) }))
     .filter((entry) => entry.body.length > 0);
-  if (loaded.length === 0) return "";
+  const inlineNames = new Set<string>();
+  let used = 0;
+  for (const entry of [...loaded].sort(
+    (a, b) => a.body.length - b.body.length || a.skill.name.localeCompare(b.skill.name),
+  )) {
+    if (entry.body.length > ACTIVE_SKILL_INLINE_MAX_CHARS) break;
+    if (used + entry.body.length > ACTIVE_SKILLS_INLINE_BUDGET_CHARS) break;
+    used += entry.body.length;
+    inlineNames.add(entry.skill.name);
+  }
+  return {
+    inlined: loaded.filter((entry) => inlineNames.has(entry.skill.name)),
+    listed: loaded.filter((entry) => !inlineNames.has(entry.skill.name)).map((entry) => entry.skill),
+  };
+}
 
-  const parts = loaded.map(
-    (entry) =>
-      `<skill name="${escapeXml(entry.skill.name)}" location="${escapeXml(entry.skill.skillMdPath)}">\n${entry.body}\n</skill>`,
-  );
-  return [
+/**
+ * System-prompt block for the skills the user has switched on. Empty string
+ * when none are active, so nothing changes for sessions that never use them.
+ * Short skills appear in full; long ones as name, description and location,
+ * with the instruction to load each one before work it covers.
+ */
+export function formatActiveSkillsPromptBlock(active: DiscoveredSkill[]): string {
+  const { inlined, listed } = planActiveSkills(active);
+  if (inlined.length === 0 && listed.length === 0) return "";
+
+  const lines = [
     "## Active Skills",
     "The following skills are switched on. Apply them to this conversation without being asked again.",
-    "",
-    ...parts,
-  ].join("\n");
+  ];
+  if (inlined.length > 0) {
+    lines.push(
+      "",
+      ...inlined.map(
+        (entry) =>
+          `<skill name="${escapeXml(entry.skill.name)}" location="${escapeXml(entry.skill.skillMdPath)}">\n${entry.body}\n</skill>`,
+      ),
+    );
+  }
+  if (listed.length > 0) {
+    lines.push(
+      "",
+      "These switched-on skills are long, so their instructions are not repeated here. Before you start work one of them covers, call `skill` with its name once, then follow it for the rest of that task:",
+      ...listed.map(
+        (skill) =>
+          `<skill name="${escapeXml(skill.name)}" location="${escapeXml(skill.skillMdPath)}">${escapeXml(oneLineDescription(skill))}</skill>`,
+      ),
+    );
+  }
+  return lines.join("\n");
 }
