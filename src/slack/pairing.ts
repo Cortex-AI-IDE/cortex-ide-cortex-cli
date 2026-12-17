@@ -1,6 +1,22 @@
-import { randomInt } from "node:crypto";
+import {
+  DEFAULT_PAIRING_VALIDITY_MS,
+  describePairingCode as describeSharedPairingCode,
+  generatePairingCode,
+  NEVER,
+  NEVER_EXPIRES_MS,
+} from "../utils/channel-pairing";
 import { pairingLockRemaining, recordPairingFailure } from "../utils/pairing-throttle";
 import { loadUserSettings, type SlackPairingCode, saveUserSettings } from "../utils/settings";
+
+export {
+  DEFAULT_PAIRING_VALIDITY_MS,
+  generatePairingCode,
+  isLongLived,
+  LONG_LIVED_MS,
+  looksLikePairingCode,
+  NEVER_EXPIRES_MS,
+  PAIRING_VALIDITY_OPTIONS,
+} from "../utils/channel-pairing";
 
 /**
  * Pairing, in Desktop's direction: the computer shows a code and the Slack
@@ -11,38 +27,6 @@ import { loadUserSettings, type SlackPairingCode, saveUserSettings } from "../ut
  * The code and the approved users live in user settings, so the TUI and the
  * headless `slack-bridge` (separate processes) see the same pairing.
  */
-
-// No 0/O or 1/I: the code is read off one screen and typed on another.
-const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const CODE_LENGTH = 8;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** `validForMs` meaning "no expiry". */
-export const NEVER_EXPIRES_MS = 0;
-const NEVER = Number.MAX_SAFE_INTEGER;
-
-export const PAIRING_VALIDITY_OPTIONS: ReadonlyArray<{ label: string; ms: number }> = [
-  { label: "1 hour", ms: 60 * 60 * 1000 },
-  { label: "24 hours", ms: DAY_MS },
-  { label: "7 days", ms: 7 * DAY_MS },
-  { label: "30 days", ms: 30 * DAY_MS },
-  { label: "365 days", ms: 365 * DAY_MS },
-  { label: "Never expires", ms: NEVER_EXPIRES_MS },
-];
-
-export const LONG_LIVED_MS = 7 * DAY_MS;
-export const DEFAULT_PAIRING_VALIDITY_MS = PAIRING_VALIDITY_OPTIONS[1].ms;
-
-export function isLongLived(validForMs: number): boolean {
-  return validForMs === NEVER_EXPIRES_MS || validForMs > LONG_LIVED_MS;
-}
-
-export function generatePairingCode(): string {
-  let code = "";
-  for (let i = 0; i < CODE_LENGTH; i++) code += ALPHABET[randomInt(ALPHABET.length)];
-  return code;
-}
 
 /** Make a new code (replacing any open one) and save it. */
 export function createPairingCode(
@@ -141,23 +125,7 @@ export function rememberDmChannel(userId: string, channelId: string): void {
   });
 }
 
-/** A message that is nothing but a code, for people who drop the `pair` part. */
-export function looksLikePairingCode(text: string): boolean {
-  return new RegExp(`^[${ALPHABET}]{${CODE_LENGTH}}$`).test(text.trim().toUpperCase());
-}
-
 /** "Valid for 24 hours. Works once." for the panel and the startup line. */
 export function describePairingCode(pairing: SlackPairingCode, now = Date.now()): string {
-  const uses = pairing.reusable ? "Works for every user until it expires or you unpair." : "Works once.";
-  if (pairing.expiresAt >= NEVER)
-    return `Never expires. ${pairing.reusable ? "Works for every user until you make a new code or unpair." : uses}`;
-  const left = Math.max(0, pairing.expiresAt - now);
-  const hours = Math.round(left / 3_600_000);
-  const span =
-    hours >= 48
-      ? `${Math.round(hours / 24)} days`
-      : hours >= 1
-        ? `${hours} hours`
-        : `${Math.max(1, Math.round(left / 60_000))} minutes`;
-  return `Valid for ${span}. ${uses}`;
+  return describeSharedPairingCode(pairing, now, "user");
 }
