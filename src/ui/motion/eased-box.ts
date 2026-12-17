@@ -26,13 +26,14 @@ const lerp = (a: RGBA, b: RGBA, p: number): RGBA => {
  * OpenTUI's box, with background changes eased over 90 ms instead of
  * snapping: a selection highlight glides between rows of a menu, and a theme
  * previewed in /theme cross-fades. The first background is set at once, as
- * before; nothing else about the box changes. Motion off: no easing.
+ * before; nothing else about the box changes. No easing without colour
+ * motion (animations off, or no truecolor).
  */
 export class EasedBoxRenderable extends BoxRenderable {
   private from: RGBA | undefined;
   private to: RGBA | undefined;
   private elapsed = 0;
-  private readonly ease = motionSupport().animations;
+  private readonly ease = motionSupport().colorMotion;
 
   constructor(ctx: RenderContext, options: BoxOptions) {
     super(ctx, options);

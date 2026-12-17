@@ -23,6 +23,7 @@
     "test": "bunx vitest run",
     "test:watch": "bunx vitest",
     "test:coverage": "bunx vitest run --coverage",
+    "check:ui": "bun scripts/ui-check.tsx",
     "lint": "biome check src/",
     "format": "biome format src/",
     "format:fix": "biome format --write src/",

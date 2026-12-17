@@ -98,7 +98,7 @@ export function Markdown({
   const tables = useMemo(() => tableOptions(t), [t]);
   const syntaxStyle = useSyntaxStyle(t);
   const cache = useRef<BlockCache>({ firstSeen: new Map() });
-  const canFade = fade && motionSupport().animations;
+  const canFade = fade && motionSupport().colorMotion;
   // A new renderBlock makes OpenTUI rebuild every block, so it changes only with the theme.
   const renderBlock = useMemo(() => {
     cache.current = { firstSeen: new Map() };

@@ -20,8 +20,9 @@ import { motionSupport } from "./enabled";
  * - `settle`: the completion pulse. The rail glows once and settles back to
  *   faint, then stops ticking.
  *
- * With motion off, `live` draws the rail in the glow colour and `settle`
- * draws it still. See docs/plans/tui-design-v2-plan.md §2.4.
+ * Without colour motion (animations off, or a terminal without truecolor,
+ * where blended shades snap and flicker), `live` draws the rail in the glow
+ * colour and `settle` draws it still. See docs/plans/tui-design-v2-plan.md §2.4.
  */
 export type RailMode = "still" | "live" | "settle";
 
@@ -55,7 +56,7 @@ export class RailRenderable extends Renderable {
   private _cap = false;
   private ramp: RGBA[] = [];
   private elapsed = 0;
-  private readonly motion = motionSupport().animations;
+  private readonly motion = motionSupport().colorMotion;
 
   constructor(ctx: RenderContext, options: RailOptions) {
     super(ctx, { width: 1, flexShrink: 0, ...options });

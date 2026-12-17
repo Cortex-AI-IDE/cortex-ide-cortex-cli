@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contrast, hexToLab, labToHex, mixOklab, nearest256 } from "./oklab";
+import { contrast, ensureContrast, hexToLab, labToHex, mixOklab, nearest256 } from "./oklab";
 
 describe("oklab", () => {
   it("round-trips hex through OKLab", () => {
@@ -34,5 +34,12 @@ describe("oklab", () => {
   it("snaps to the xterm-256 palette", () => {
     expect(nearest256("#ff0000")).toBe("#ff0000");
     expect(nearest256("#0d1014")).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  it("lifts a colour just enough to reach a contrast floor", () => {
+    expect(ensureContrast("#dde2ea", "#0d1014", "#ffffff")).toBe("#dde2ea");
+    const lifted = ensureContrast("#268bd2", "#fdf6e3", "#073642");
+    expect(contrast(lifted, "#fdf6e3")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(lifted, "#fdf6e3")).toBeLessThan(7);
   });
 });

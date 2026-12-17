@@ -1,4 +1,4 @@
-import { mixOklab } from "./color/oklab";
+import { ensureContrast, mixOklab } from "./color/oklab";
 import { type Palette, scale, step, type Tokens, tokensFrom } from "./color/tokens";
 
 /** The original hand-tuned Cortex theme on pure black, kept as "Cortex Classic". */
@@ -129,12 +129,13 @@ function fromPalette(p: Palette): Theme {
     mdHeading: k.text.base,
     mdBold: k.text.base,
     mdItalic: k.text.base,
-    mdCode: step(scale(p.str, p.bg, p.fg), 9, 2),
+    // Derived text colours keep at least 4.5:1 against what they sit on.
+    mdCode: ensureContrast(step(scale(p.str, p.bg, p.fg), 9, 2), k.background.raised.base, p.fg),
     mdCodeInlineBg: k.background.raised.base,
     mdCodeBlockBg: k.background.raised.base,
     mdCodeBlockFg: k.text.base,
     mdLink: k.text.faint,
-    mdLinkText: p.accent,
+    mdLinkText: ensureContrast(p.accent, p.bg, p.fg),
     mdHr: k.border.base,
     mdListBullet: k.text.faint,
     mdQuote: k.text.muted,

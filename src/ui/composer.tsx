@@ -1,4 +1,5 @@
 import type { KeyBinding, PasteEvent, TextareaRenderable } from "@opentui/core";
+import { useTerminalDimensions } from "@opentui/react";
 import type { getModelInfo } from "../llm/models";
 import type { MODES, ModelInfo } from "../types/index";
 import { CortexSpinner } from "./components/cortex-spinner";
@@ -26,6 +27,8 @@ export function formatTokenCount(tokens: number): string {
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
   return String(tokens);
 }
+
+const KEY_HINTS_MIN_WIDTH = 100;
 
 function ContextMeter({ t, stats }: { t: Theme; stats: ContextStats }) {
   return (
@@ -124,6 +127,8 @@ export function PromptBox({
 }) {
   const hasQueue = (queuedMessages?.length ?? 0) > 0;
   const showSuggestions = typeahead?.visible ?? false;
+  // Below this width the key hints are dropped so the model name keeps its room.
+  const showKeyHints = useTerminalDimensions().width >= KEY_HINTS_MIN_WIDTH;
 
   return (
     <box backgroundColor={t.backgroundPanel}>
@@ -205,6 +210,7 @@ export function PromptBox({
         flexDirection="row"
         justifyContent="space-between"
         alignItems="center"
+        gap={2}
         paddingLeft={2}
         paddingRight={2}
         // One row of text plus the bottom rule; at height 1 the text was drawn over the rule.
@@ -213,7 +219,7 @@ export function PromptBox({
         border={["bottom"]}
         borderColor={t.diffSeparator}
       >
-        <box flexDirection="row" gap={1} alignItems="center" height={1}>
+        <box flexDirection="row" gap={1} alignItems="center" height={1} flexShrink={0}>
           {/* A Signal dot while a turn is live; a blank of the same width otherwise, so nothing shifts. */}
           <text fg={t.textDim}>
             {"status "}
@@ -222,7 +228,8 @@ export function PromptBox({
           <text fg={t.text}>{modelInfo?.name || model}</text>
           {contextStats ? <ContextMeter t={t} stats={contextStats} /> : null}
         </box>
-        <box flexDirection="row" gap={1} alignItems="center" height={1}>
+        {/* The hints give way first: they shrink and clip rather than run into the model name. */}
+        <box flexDirection="row" gap={1} alignItems="center" height={1} flexShrink={1} minWidth={0} overflow="hidden">
           {isProcessing ? (
             <box flexDirection="row" gap={1}>
               <text fg={t.text}>
@@ -249,7 +256,7 @@ export function PromptBox({
                 <span style={{ fg: t.textMuted }}>{"dismiss"}</span>
               </text>
             </box>
-          ) : (
+          ) : !showKeyHints ? null : (
             <>
               <text fg={t.textDim}>{"keys "}</text>
               <text fg={t.text}>

@@ -96,3 +96,17 @@ export function nearest256(hex: string): string {
   }
   return best;
 }
+
+/**
+ * `color`, moved toward `toward` in OKLab just far enough to reach `min`
+ * contrast against `bg` (in 5% steps). Returns `color` unchanged when it
+ * already reads; `toward` is normally the theme's text colour.
+ */
+export function ensureContrast(color: string, bg: string, toward: string, min = 4.5): string {
+  if (contrast(color, bg) >= min) return color.toLowerCase();
+  for (let step = 1; step <= 20; step++) {
+    const candidate = mixOklab(toward, color, step / 20);
+    if (contrast(candidate, bg) >= min) return candidate;
+  }
+  return toward.toLowerCase();
+}
