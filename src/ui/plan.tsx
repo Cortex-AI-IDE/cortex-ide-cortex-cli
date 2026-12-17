@@ -98,8 +98,9 @@ interface PlanQuestionsPanelProps {
 
 export function PlanQuestionsPanel({ t, questions, state }: PlanQuestionsPanelProps) {
   const isSingle = questions.length === 1 && questions[0]?.type !== "multiselect";
-  const isConfirmTab = !isSingle && state.tab === questions.length;
+  const isSendStep = !isSingle && state.tab === questions.length;
   const q = questions[state.tab];
+  const isLastQuestion = state.tab === questions.length - 1;
 
   return (
     <box
@@ -114,68 +115,102 @@ export function PlanQuestionsPanel({ t, questions, state }: PlanQuestionsPanelPr
       paddingBottom={1}
       backgroundColor={t.backgroundPanel}
     >
-      {/* Tabs */}
+      {/* Where you are: "Question 1 of 2" and a step per question, then Send */}
       {!isSingle && (
-        <box flexDirection="row" gap={2} marginBottom={1} flexShrink={0}>
-          {questions.map((q, i) => {
-            const isActive = i === state.tab;
-            const isAnswered = hasAnswer(state.answers, q);
-            const label = tabLabel(q);
-            return (
-              <text key={q.id}>
-                <span
-                  style={{
-                    fg: isActive ? t.planTitle : isAnswered ? t.planOptionCheck : t.textMuted,
-                  }}
-                >
-                  {isActive ? <b>{label}</b> : label}
-                  {isAnswered && !isActive ? " ✓" : ""}
-                </span>
-              </text>
-            );
-          })}
-          <text>
-            <span
-              style={{
-                fg: isConfirmTab ? t.planTitle : t.textMuted,
-              }}
-            >
-              {isConfirmTab ? <b>{"Confirm"}</b> : "Confirm"}
-            </span>
+        <box flexDirection="column" marginBottom={1} flexShrink={0}>
+          <text fg={t.textMuted}>
+            {isSendStep ? "Ready to send" : `Question ${state.tab + 1} of ${questions.length}`}
           </text>
+          <box flexDirection="row" gap={2} flexShrink={0}>
+            {questions.map((question, i) => {
+              const isActive = i === state.tab;
+              const isAnswered = hasAnswer(state.answers, question);
+              const mark = isActive ? "●" : isAnswered ? "✓" : "○";
+              return (
+                <text key={question.id}>
+                  <span
+                    style={{ fg: isActive ? t.planTitle : isAnswered ? t.planOptionCheck : t.textDim }}
+                  >{`${mark} `}</span>
+                  <span style={{ fg: isActive ? t.text : isAnswered ? t.textMuted : t.textDim }}>
+                    {isActive ? <b>{tabLabel(question)}</b> : tabLabel(question)}
+                  </span>
+                </text>
+              );
+            })}
+            <text>
+              <span style={{ fg: isSendStep ? t.planTitle : t.textDim }}>{isSendStep ? "● " : "○ "}</span>
+              <span style={{ fg: isSendStep ? t.text : t.textDim }}>{isSendStep ? <b>{"Send"}</b> : "Send"}</span>
+            </text>
+          </box>
         </box>
       )}
 
-      {/* Question body */}
-      {isConfirmTab ? (
-        <ConfirmView t={t} questions={questions} answers={state.answers} />
+      {isSendStep ? (
+        <SendView t={t} questions={questions} answers={state.answers} />
       ) : q ? (
         <QuestionBody t={t} question={q} state={state} />
       ) : null}
 
-      {/* Footer hints */}
-      <box flexDirection="row" gap={3} marginTop={1} flexShrink={0}>
-        {!isSingle && (
-          <text>
-            <span style={{ fg: t.text }}>{"⇆"}</span>
-            <span style={{ fg: t.planHint }}>{" tab"}</span>
-          </text>
-        )}
-        <text>
-          <span style={{ fg: t.text }}>{"↑↓"}</span>
-          <span style={{ fg: t.planHint }}>{" select"}</span>
+      <QuestionHints
+        t={t}
+        hints={hintsFor({ question: q, isSingle, isSendStep, isLastQuestion, editing: state.editing })}
+      />
+    </box>
+  );
+}
+
+/** The keys that matter right now, in the order they are likely to be used. */
+function hintsFor({
+  question,
+  isSingle,
+  isSendStep,
+  isLastQuestion,
+  editing,
+}: {
+  question: PlanQuestion | undefined;
+  isSingle: boolean;
+  isSendStep: boolean;
+  isLastQuestion: boolean;
+  editing: boolean;
+}): Array<[key: string, label: string]> {
+  if (isSendStep)
+    return [
+      ["enter", "send"],
+      ["←", "change an answer"],
+      ["esc", "skip"],
+    ];
+  // Where enter leads from this question: straight to the model, or on to the next step.
+  const onward = isSingle ? "send" : isLastQuestion ? "review & send" : "next";
+  if (editing || question?.type === "text")
+    return [
+      ["enter", onward],
+      ["esc", "skip"],
+    ];
+  if (question?.type === "multiselect")
+    return [
+      ["space", "tick"],
+      ["enter", onward],
+      ["↑↓", "move"],
+      ...(isSingle ? [] : ([["←→", "questions"]] as Array<[string, string]>)),
+      ["esc", "skip"],
+    ];
+  return [
+    ["↑↓", "move"],
+    ["enter", `pick${isSingle ? " & send" : ""}`],
+    ...(isSingle ? [] : ([["←→", "questions"]] as Array<[string, string]>)),
+    ["esc", "skip"],
+  ];
+}
+
+function QuestionHints({ t, hints }: { t: Theme; hints: Array<[string, string]> }) {
+  return (
+    <box flexDirection="row" gap={3} marginTop={1} flexShrink={0}>
+      {hints.map(([key, label]) => (
+        <text key={`${key}-${label}`}>
+          <span style={{ fg: t.text }}>{key}</span>
+          <span style={{ fg: t.planHint }}>{` ${label}`}</span>
         </text>
-        <text>
-          <span style={{ fg: t.text }}>{"enter"}</span>
-          <span style={{ fg: t.planHint }}>
-            {isConfirmTab ? " submit" : q?.type === "multiselect" ? " toggle" : isSingle ? " submit" : " confirm"}
-          </span>
-        </text>
-        <text>
-          <span style={{ fg: t.text }}>{"esc"}</span>
-          <span style={{ fg: t.planHint }}>{" dismiss"}</span>
-        </text>
-      </box>
+      ))}
     </box>
   );
 }
@@ -274,30 +309,37 @@ function QuestionBody({ t, question: q, state }: { t: Theme; question: PlanQuest
   );
 }
 
-/* ── Confirm/Review Tab ───────────────────────────────────── */
+/* ── Send step ────────────────────────────────────────────── */
 
-function ConfirmView({ t, questions, answers }: { t: Theme; questions: PlanQuestion[]; answers: PlanAnswers }) {
+/** The answers as they will be sent, and the one action left: send them. */
+function SendView({ t, questions, answers }: { t: Theme; questions: PlanQuestion[]; answers: PlanAnswers }) {
+  const missing = questions.filter((q) => !hasAnswer(answers, q)).length;
   return (
     <box flexDirection="column">
-      <box marginBottom={1}>
-        <text fg={t.planQuestionText}>
-          <b>{"Review"}</b>
-        </text>
-      </box>
       {questions.map((q) => {
         const val = formatAnswer(q, answers);
         const answered = val !== "(not answered)";
         return (
           <box key={q.id} paddingLeft={1}>
             <text>
-              <span style={{ fg: t.text }}>
-                <b>{tabLabel(q)}:</b>
-              </span>
-              <span style={{ fg: answered ? t.planOptionCheck : t.textMuted }}> {val}</span>
+              <span style={{ fg: t.textMuted }}>{`${tabLabel(q)}  `}</span>
+              <span style={{ fg: answered ? t.text : t.warning }}>{answered ? val : "not answered"}</span>
             </text>
           </box>
         );
       })}
+      {/* The send action itself, highlighted: Enter does exactly this. */}
+      <box marginTop={1} backgroundColor={t.selectedBg} paddingLeft={1} paddingRight={1} flexShrink={0}>
+        <text>
+          <span style={{ fg: t.planTitle }}>
+            <b>{"⏎ "}</b>
+          </span>
+          <span style={{ fg: t.selected }}>
+            <b>{missing === 0 ? "Send answers to the model" : "Send answers to the model anyway"}</b>
+          </span>
+          {missing > 0 ? <span style={{ fg: t.textMuted }}>{`  (${missing} not answered; ← to answer)`}</span> : null}
+        </text>
+      </box>
     </box>
   );
 }

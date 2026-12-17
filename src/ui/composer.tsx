@@ -82,6 +82,7 @@ export function PromptBox({
   t,
   inputRef,
   isProcessing,
+  waitingForAnswer = false,
   showModelPicker,
   showSkillsModal,
   showSandboxPicker,
@@ -105,6 +106,8 @@ export function PromptBox({
   t: Theme;
   inputRef: React.RefObject<TextareaRenderable | null>;
   isProcessing: boolean;
+  /** A question card is open: the turn waits on the user, so nothing should look busy. */
+  waitingForAnswer?: boolean;
   showModelPicker: boolean;
   showSkillsModal: boolean;
   showSandboxPicker: boolean;
@@ -176,7 +179,7 @@ export function PromptBox({
           alignItems="flex-start"
           flexShrink={0}
         >
-          <PromptModeLabel t={t} modeInfo={modeInfo} isProcessing={isProcessing} />
+          <PromptModeLabel t={t} modeInfo={modeInfo} isProcessing={isProcessing && !waitingForAnswer} />
           <box flexGrow={1}>
             <textarea
               ref={inputRef}
@@ -190,7 +193,11 @@ export function PromptBox({
                 !blockPrompt
               }
               placeholder={
-                isProcessing ? "Queue a follow-up... (esc to interrupt)" : placeholder || "Message Cortex..."
+                waitingForAnswer
+                  ? "Answer the question above · esc to skip it"
+                  : isProcessing
+                    ? "Queue a follow-up... (esc to interrupt)"
+                    : placeholder || "Message Cortex..."
               }
               textColor={t.text}
               backgroundColor={t.backgroundElement}
@@ -230,7 +237,7 @@ export function PromptBox({
         </box>
         {/* The hints give way first: they shrink and clip rather than run into the model name. */}
         <box flexDirection="row" gap={1} alignItems="center" height={1} flexShrink={1} minWidth={0} overflow="hidden">
-          {isProcessing ? (
+          {waitingForAnswer ? null : isProcessing ? (
             <box flexDirection="row" gap={1}>
               <text fg={t.text}>
                 {"enter "}
