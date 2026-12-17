@@ -6,6 +6,7 @@ import {
   GROUP_MIN_SIZE,
   isQuietToolResult,
   isToolRow,
+  railRoles,
   reduceRows,
   rowGap,
   summarizeCounts,
@@ -97,6 +98,7 @@ describe("formatTurnStats", () => {
 
   it("uses singular for one tool", () => {
     expect(formatTurnStats({ durationMs: 800, toolCount: 1 })).toBe("0.8s · 1 tool");
+    expect(formatTurnStats({ durationMs: 0, toolCount: 2 })).toBe("2 tools");
   });
 
   it("switches to minutes past 60s", () => {
@@ -242,5 +244,47 @@ describe("rowGap", () => {
     expect(isToolRow(groupRow)).toBe(true);
     expect(isToolRow(entryRow("assistant"))).toBe(false);
     expect(isToolRow({ kind: "turn-footer", endIndex: 0, stats: { durationMs: 0, toolCount: 0 } })).toBe(false);
+  });
+});
+
+describe("railRoles", () => {
+  const at = (n: number) => new Date(2026, 0, 1, 0, 0, n);
+  const user = (n: number): ChatEntry => ({ type: "user", content: "hi", timestamp: at(n) });
+  const text = (n: number): ChatEntry => ({ type: "assistant", content: "ok", timestamp: at(n) });
+
+  it("rails every agent row of a turn and caps its footer, but never user rows or rows before the first", () => {
+    const rows: TranscriptRowModel[] = [
+      { kind: "entry", index: 0, entry: text(0) },
+      { kind: "entry", index: 1, entry: user(1) },
+      { kind: "entry", index: 2, entry: text(2) },
+      { kind: "turn-footer", endIndex: 2, stats: { durationMs: 1000, toolCount: 1 } },
+      { kind: "entry", index: 3, entry: user(3) },
+      { kind: "entry", index: 4, entry: text(4) },
+    ];
+    expect(railRoles(rows)).toEqual(["none", "none", "body", "end", "none", "body"]);
+  });
+});
+
+describe("turn footer after narration", () => {
+  it("does not end the turn at text written before the first tool", () => {
+    const at = (n: number) => new Date(2026, 0, 1, 0, 0, n);
+    const entries: ChatEntry[] = [
+      { type: "user", content: "read it", timestamp: at(0) },
+      { type: "assistant", content: "Reading the file now.", timestamp: at(1) },
+      {
+        type: "tool_result",
+        content: "ok",
+        timestamp: at(2),
+        toolCall: toolCall("read_file"),
+        toolResult: { success: true, output: "x" },
+      },
+      { type: "assistant", content: "Done.", timestamp: at(5) },
+    ];
+    const rows = reduceRows(entries);
+    const footer = rows.at(-1);
+    expect(footer?.kind).toBe("turn-footer");
+    if (footer?.kind === "turn-footer") {
+      expect(footer.stats).toEqual({ durationMs: 5000, toolCount: 1 });
+    }
   });
 });

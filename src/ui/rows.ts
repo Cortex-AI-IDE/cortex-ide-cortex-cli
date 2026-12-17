@@ -39,7 +39,11 @@ export type TranscriptRowModel =
       /** Wall time from first to last result in the group, ms. */
       durationMs: number;
     }
-  | { kind: "turn-footer"; endIndex: number; stats: TurnStats };
+  | {
+      kind: "turn-footer";
+      endIndex: number;
+      stats: TurnStats;
+    };
 
 /** A row that belongs to a continuous run of tool activity. */
 export function isToolRow(row: TranscriptRowModel): boolean {
@@ -200,17 +204,43 @@ export function reduceRows(entries: ChatEntry[], verbosity: Verbosity = "low"): 
     } else {
       flushRun();
       rows.push({ kind: "entry", index, entry });
-      if (entry.type === "assistant") closeTurn(entry.timestamp, index);
+      // Text before any tool ran ("Reading the file now.") is narration inside the turn, not its end.
+      if (entry.type === "assistant" && turnToolCount > 0) closeTurn(entry.timestamp, index);
     }
   });
   flushRun();
   return rows;
 }
 
-/** "12.4s · 3 tools" — the one-line summary under a finished turn. */
+/**
+ * "12.4s · 3 tools" — the one-line summary under a finished turn. A duration
+ * under 0.1s is left out ("3 tools"): entries reloaded from storage can share
+ * one timestamp, and "0.0s" would be wrong.
+ */
 export function formatTurnStats(stats: TurnStats): string {
+  const tools = `${stats.toolCount} ${stats.toolCount === 1 ? "tool" : "tools"}`;
+  if (stats.durationMs < 100) return tools;
   const seconds = stats.durationMs / 1000;
   const duration =
     seconds >= 60 ? `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s` : `${seconds.toFixed(1)}s`;
-  return `${duration} · ${stats.toolCount} ${stats.toolCount === 1 ? "tool" : "tools"}`;
+  return `${duration} · ${tools}`;
+}
+
+/**
+ * The agent's rail beside each row: none on user messages (they carry their
+ * own mode-coloured rail) and on anything before the first one; a body segment
+ * on every other row of a turn; an end cap on the turn's footer.
+ */
+export type RailRole = "none" | "body" | "end";
+
+export function railRoles(rows: TranscriptRowModel[]): RailRole[] {
+  let inTurn = false;
+  return rows.map((row) => {
+    if (row.kind === "entry" && row.entry.type === "user") {
+      inTurn = true;
+      return "none";
+    }
+    if (!inTurn) return "none";
+    return row.kind === "turn-footer" ? "end" : "body";
+  });
 }

@@ -129,6 +129,8 @@ import {
 import { Markdown, StreamingMarkdown } from "./markdown";
 import { buildMcpBrowseRows, McpBrowserModal, McpEditorModal } from "./mcp-modal";
 import { createEmptyMcpEditorDraft, type McpEditorDraft, type McpEditorField } from "./mcp-modal-types";
+import { ShimmerText } from "./motion/effects";
+import { Railed } from "./motion/rail";
 import { anchorRowIndex, buildTurnAnchors, findInRows, nextMatchIndex } from "./navigation";
 import { classifyOutput, type OutputTone, toneIsWorthIt } from "./output-tone";
 import {
@@ -142,7 +144,16 @@ import {
 } from "./plan";
 import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } from "./project-picker";
 import { appendTag, buildTaggedPrompt, isTagsOnly, mcpTag, parsePromptTags, skillTag, tagPrefix } from "./prompt-tags";
-import { formatTurnStats, reduceRows, rowGap, summarizeCounts, type TranscriptRowModel, type Verbosity } from "./rows";
+import {
+  formatTurnStats,
+  type RailRole,
+  railRoles,
+  reduceRows,
+  rowGap,
+  summarizeCounts,
+  type TranscriptRowModel,
+  type Verbosity,
+} from "./rows";
 import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal";
 import { buildSessionInfo, extractMcpServerNames } from "./session-info";
 import { SessionInfoPanel } from "./session-info-panel";
@@ -607,6 +618,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [streamContent, setStreamContent] = useState("");
   const [streamReasoning, setStreamReasoning] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
+  // When the last turn finished (processing went from on to off), for the rail's completion pulse.
+  const [turnEndedAt, setTurnEndedAt] = useState(0);
+  const wasProcessingRef = useRef(false);
+  useEffect(() => {
+    if (wasProcessingRef.current && !isProcessing) setTurnEndedAt(Date.now());
+    wasProcessingRef.current = isProcessing;
+  }, [isProcessing]);
   const [liveTurnSourceLabel, setLiveTurnSourceLabel] = useState<string | null>(null);
   const [model, setModel] = useState(agent.getModel());
   const [sandboxMode, setSandboxModeState] = useState<SandboxMode>(agent.getSandboxMode());
@@ -4954,66 +4972,72 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                   t={t}
                   modeColor={modeInfo.color}
                   expandedMessages={expandedMessages}
+                  turnEndedAt={turnEndedAt}
                 />
-                {liveTurnSourceLabel && (activeToolCalls.length > 0 || streamContent || isProcessing) && (
-                  <box paddingLeft={3} marginTop={1} flexShrink={0}>
-                    <text fg={t.textMuted}>{liveTurnSourceLabel}</text>
-                  </box>
-                )}
-                {/* Active tool calls — pending inline */}
-                {activeToolCalls.map((tc) =>
-                  tc.function.name === "task" ? (
-                    <SubagentTaskLine
-                      key={tc.id}
-                      t={t}
-                      agent={tryParseArg(tc, "agent") || "sub-agent"}
-                      label={toolArgs(tc) || "Working"}
-                      pending
-                    />
-                  ) : tc.function.name === "delegate" ? (
-                    <DelegationTaskLine
-                      key={tc.id}
-                      t={t}
-                      label={toolArgs(tc) || "Background research"}
-                      pending
-                      id={undefined}
-                    />
-                  ) : (
-                    <InlineTool key={tc.id} t={t} pending toolName={tc.function.name}>
-                      {toolLabel(tc)}
-                    </InlineTool>
-                  ),
-                )}
-                {activeSubagent && <SubagentActivity t={t} status={activeSubagent} />}
-                {/* Streaming reasoning (thinking) */}
-                {streamReasoning && (
-                  <box
-                    border={["left"]}
-                    customBorderChars={SPLIT}
-                    borderColor={t.textDim}
-                    paddingLeft={2}
-                    marginTop={1}
-                    flexShrink={0}
-                    flexDirection="column"
-                  >
-                    <text>
-                      <span style={{ fg: t.textDim }}>{"Thinking  "}</span>
-                      <span style={{ fg: t.textMuted }}>{reasoningSummary(streamReasoning)}</span>
-                      {reasoningLineCount(streamReasoning) > 1 ? (
-                        <span style={{ fg: t.textDim }}>{`  ${reasoningLineCount(streamReasoning)} lines`}</span>
-                      ) : null}
-                    </text>
-                  </box>
-                )}
-                {/* Streaming assistant content */}
-                {streamContent && (
-                  <box paddingLeft={3} marginTop={1} flexShrink={0}>
-                    <StreamingMarkdown content={streamContent} t={t} />
-                  </box>
-                )}
-                {/* Waiting indicator */}
-                {isProcessing && !streamContent && !streamReasoning && activeToolCalls.length === 0 && (
-                  <BusyIndicator t={t} startedAt={startTimeRef.current || Date.now()} />
+                {/* The live turn: everything still in progress, on a rail carrying the conduction pulse. */}
+                {(isProcessing || streamContent || streamReasoning || activeToolCalls.length > 0 || activeSubagent) && (
+                  <Railed color={t.textDim} glow={t.accent} mode="live">
+                    {liveTurnSourceLabel && (activeToolCalls.length > 0 || streamContent || isProcessing) && (
+                      <box paddingLeft={3} marginTop={1} flexShrink={0}>
+                        <text fg={t.textMuted}>{liveTurnSourceLabel}</text>
+                      </box>
+                    )}
+                    {/* Active tool calls — pending inline */}
+                    {activeToolCalls.map((tc) =>
+                      tc.function.name === "task" ? (
+                        <SubagentTaskLine
+                          key={tc.id}
+                          t={t}
+                          agent={tryParseArg(tc, "agent") || "sub-agent"}
+                          label={toolArgs(tc) || "Working"}
+                          pending
+                        />
+                      ) : tc.function.name === "delegate" ? (
+                        <DelegationTaskLine
+                          key={tc.id}
+                          t={t}
+                          label={toolArgs(tc) || "Background research"}
+                          pending
+                          id={undefined}
+                        />
+                      ) : (
+                        <InlineTool key={tc.id} t={t} pending toolName={tc.function.name}>
+                          {toolLabel(tc)}
+                        </InlineTool>
+                      ),
+                    )}
+                    {activeSubagent && <SubagentActivity t={t} status={activeSubagent} />}
+                    {/* Streaming reasoning (thinking) */}
+                    {streamReasoning && (
+                      <box
+                        border={["left"]}
+                        customBorderChars={SPLIT}
+                        borderColor={t.textDim}
+                        paddingLeft={2}
+                        marginTop={1}
+                        flexShrink={0}
+                        flexDirection="column"
+                      >
+                        <text>
+                          <span style={{ fg: t.textDim }}>{"Thinking  "}</span>
+                          <span style={{ fg: t.textMuted }}>{reasoningSummary(streamReasoning)}</span>
+                          {reasoningLineCount(streamReasoning) > 1 ? (
+                            <span style={{ fg: t.textDim }}>{`  ${reasoningLineCount(streamReasoning)} lines`}</span>
+                          ) : null}
+                        </text>
+                      </box>
+                    )}
+                    {/* Streaming assistant content */}
+                    {streamContent && (
+                      <box paddingLeft={3} marginTop={1} flexShrink={0}>
+                        <StreamingMarkdown content={streamContent} t={t} />
+                      </box>
+                    )}
+                    {/* Waiting indicator */}
+                    {isProcessing && !streamContent && !streamReasoning && activeToolCalls.length === 0 && (
+                      <BusyIndicator t={t} startedAt={startTimeRef.current || Date.now()} />
+                    )}
+                  </Railed>
                 )}
                 {/* Plan questions panel — inline, OpenCode-style */}
                 {showPlanPanel && <PlanQuestionsPanel t={t} questions={planQuestions} state={pqs} />}
@@ -5612,41 +5636,84 @@ function UserMessageContent({ content, t, expanded }: { content: string; t: Them
  * rhythm is decided in one place and views below never set their own
  * marginTop.
  */
-const TranscriptRow = memo(function TranscriptRow({ gap, children }: { gap: number; children: React.ReactNode }) {
+const TranscriptRow = memo(function TranscriptRow({
+  gap,
+  t,
+  rail = "none",
+  settle = false,
+  children,
+}: {
+  gap: number;
+  t?: Theme;
+  /** The agent's rail beside this row (rows.ts railRoles). */
+  rail?: RailRole;
+  /** Play the rail's completion pulse (a footer whose turn just ended). */
+  settle?: boolean;
+  children: React.ReactNode;
+}) {
+  if (rail === "none" || !t) {
+    return (
+      <box marginTop={gap} flexShrink={0} flexDirection="column">
+        {children}
+      </box>
+    );
+  }
+  // The gap goes inside the rail so the rails of consecutive rows join into one line.
   return (
-    <box marginTop={gap} flexShrink={0} flexDirection="column">
+    <Railed color={t.textDim} glow={t.accent} paddingTop={gap} cap={rail === "end"} mode={settle ? "settle" : "still"}>
       {children}
-    </box>
+    </Railed>
   );
 });
+
+/** The last footer pulses when a turn finished this recently; reopening a session finishes no turn, so plays nothing. */
+const SETTLE_WINDOW_MS = 2500;
 
 const TranscriptRows = memo(function TranscriptRows({
   rows,
   t,
   modeColor,
   expandedMessages,
+  turnEndedAt = 0,
 }: {
   rows: TranscriptRowModel[];
   t: Theme;
   modeColor: string;
   expandedMessages: Set<number>;
+  /** When the last turn finished (epoch ms), 0 if none in this run. */
+  turnEndedAt?: number;
 }) {
+  const rails = railRoles(rows);
+  let lastFooter = -1;
+  rows.forEach((row, i) => {
+    if (row.kind === "turn-footer") lastFooter = i;
+  });
+  const settling = turnEndedAt > 0 && Date.now() - turnEndedAt < SETTLE_WINDOW_MS;
   return rows.map((row, rowIdx) => {
     const gap = rowGap(rowIdx > 0 ? rows[rowIdx - 1]! : null, row);
+    const rail = rails[rowIdx] ?? "none";
     return row.kind === "turn-footer" ? (
-      <TranscriptRow key={`footer-${row.endIndex}`} gap={gap}>
+      <TranscriptRow
+        key={`footer-${row.endIndex}`}
+        gap={gap}
+        t={t}
+        rail={rail}
+        settle={settling && rowIdx === lastFooter}
+      >
         <box paddingLeft={3}>
           <text fg={t.textDim}>{formatTurnStats(row.stats)}</text>
         </box>
       </TranscriptRow>
     ) : row.kind === "group" ? (
-      <TranscriptRow key={`group-${row.startIndex}-${row.entries.length}`} gap={gap}>
+      <TranscriptRow key={`group-${row.startIndex}-${row.entries.length}`} gap={gap} t={t} rail={rail}>
         <ToolGroupView t={t} modeColor={modeColor} group={row} expanded={expandedMessages.has(row.startIndex)} />
       </TranscriptRow>
     ) : (
       <TranscriptRow
         key={`${row.entry.timestamp.getTime()}-${row.entry.type}-${row.entry.remoteKey ?? ""}-${row.entry.content.slice(0, 24)}`}
         gap={gap}
+        t={t}
+        rail={rail}
       >
         <MessageView entry={row.entry} t={t} modeColor={modeColor} expanded={expandedMessages.has(row.index)} />
       </TranscriptRow>
@@ -5860,13 +5927,14 @@ const MessageView = memo(function MessageView({
   }
 });
 
-function ShimmerText({ t, text }: { t: Theme; text: string }) {
+/** The waiting row's look: the thinking spinner, then the label with a light band (Signal) sweeping across it. */
+function BusyLine({ t, text }: { t: Theme; text: string }) {
   return (
-    <box paddingLeft={3}>
+    <box paddingLeft={3} flexDirection="row" flexShrink={0}>
       <text>
-        <CortexSpinner {...THINKING_SPINNER} background={t.background} />
-        <span style={{ fg: t.textMuted }}> {text}</span>
+        <CortexSpinner {...THINKING_SPINNER} background={t.background} />{" "}
       </text>
+      <ShimmerText content={text} fg={t.textMuted} shimmer={t.subagentAccent} />
     </box>
   );
 }
@@ -5885,7 +5953,7 @@ function BusyIndicator({ t, startedAt }: { t: Theme; startedAt: number }) {
     return () => clearInterval(id);
   }, [startedAt]);
   const label = elapsed > 0 ? `Thinking · ${elapsed}s` : "Thinking";
-  return <ShimmerText t={t} text={label} />;
+  return <BusyLine t={t} text={label} />;
 }
 
 /**
