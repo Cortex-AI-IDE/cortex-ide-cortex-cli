@@ -40,6 +40,20 @@ CI (`.github/workflows/typecheck.yml`) runs format → lint → typecheck → bi
 - `headless/output.ts` — text/JSON output for `-p` mode.
 - `utils/` — `settings.ts` (user/project settings), `skills.ts`, `instructions.ts`, `workspace-trust.ts`, `install-manager.ts`, `at-mentions.ts`, `file-index.ts`, `cortex-dirs.ts`.
 
+## Reference clone: opencode (`.cortex/experiments/opencode/`)
+
+Local, gitignored checkout of opencode (Bun + OpenTUI + Effect monorepo, v2.4.5, commit `70d9ee5f`, 2026-12-06), kept as a design reference. Read it, never import from it. Gap audit: `.cortex/experiments/opencode-vs-cortex-transcript-gaps.md`. Paths below are under `packages/`; the Cortex file each one compares to is in brackets.
+
+- `core/src/session/` — agent loop: `runner/` (`step.ts`, `llm.ts`, `retry.ts`, `max-steps.ts`, `to-llm-message.ts`), `prompt.ts`, `system-prompt.ts`, `compaction.ts` (+ `compaction-background.ts`), subagents (`subagent-job.ts`, `background.ts`), `revert.ts`, `title.ts`, `usage.ts` [`agent/agent.ts`, `agent/compaction.ts`, `agent/delegations.ts`].
+- `core/src/tool/plugin/` — one file per tool: `shell.ts`, `read.ts`, `write.ts`, `edit.ts`, `patch.ts`, `grep.ts`, `glob.ts`, `todo.ts`, `question.ts`, `skill.ts`, `subagent.ts`, `webfetch.ts`, `websearch.ts`; prompt text in `core/src/tool/*.txt` [`llm/tools.ts`, `tools/`].
+- `core/src/shell/` (parse, permissions, capture), `core/src/permission/` [`tools/bash.ts`, `tools/shell.ts`, `hooks/`].
+- `core/src/mcp/` (client, pool, stdio, oauth, resilience) [`mcp/`]; `core/src/skill/`, `core/src/instructions/`, `core/src/config/` [`utils/skills.ts`, `utils/instructions.ts`, `utils/settings.ts`].
+- `ai/src/` — provider layer: `providers/*.ts` (anthropic, openai, openrouter, xai, deepseek, alibaba, ...), `loop.ts`, `tool-runtime.ts`, `cost.ts`, `cache-policy.ts` [`providers/`, `llm/client.ts`].
+- `tui/src/routes/session/` — transcript: `rows.ts` (row projection), `grouping/` (folds thoughts and tool calls), `activity-summary.ts`, `message-parts.tsx`, `group-view.tsx`, `permission.tsx`, `composer/` [`ui/app.tsx`].
+- `tui/src/component/` — dialogs (`dialog-model.tsx`, `dialog-mcp.tsx`, `dialog-session-list.tsx`, ...), spinners (`spinner*.ts*`, `one-cell-spinner.tsx`), `patch-diff.tsx`; `tui/src/prompt/` (mentions, history, stash); `tui/src/theme/` [`ui/`].
+- `cli/src/` — entry (`index.ts`, `commands/`, `run/`) [`index.ts`]; `schema/src/` — shared types (session, message, tool, permission); `server/`, `protocol/`, `client/`, `sdk/` — client/server split Cortex does not have.
+- Repo rules: `AGENTS.md`; its own agent config in `.opencode/` (agents, commands, skills, tools).
+
 ## Conventions
 
 - ESM TypeScript; tests sit next to sources as `*.test.ts`.
