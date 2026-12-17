@@ -406,7 +406,9 @@ describe("BashTool timeout", () => {
     expect(result.error ?? "").toMatch(/timed out/i);
 
     // execFile's own timeout kills only the shell; the sleep child must die too.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // Generous grace so a loaded CI runner (coverage instrumentation) still
+    // observes the exit before pgrep.
+    await new Promise((resolve) => setTimeout(resolve, 500));
     const { execSync } = await import("node:child_process");
     // Bracket trick: the checker's own shell command line contains the
     // bracketed pattern, which the regex does not match, so pgrep cannot

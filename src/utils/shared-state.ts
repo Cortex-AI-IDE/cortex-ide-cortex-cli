@@ -10,6 +10,15 @@ import path from "node:path";
  * Files live under `~/.cortex` (`CORTEX_HOME` overrides), are written
  * atomically with mode 0600, and are merged rather than overwritten so an
  * unknown field written by the other client survives a round trip.
+ *
+ * Concurrency decision (last-writer-wins): the update* helpers read, merge,
+ * and atomically rename. The rename prevents a torn/corrupt file, but there
+ * is no cross-process lock, so two clients writing the same file at once can
+ * lose one side's keys (the later rename wins). This is accepted for the
+ * shared CLI/Desktop settings: writes are rare, human-driven, and per-field
+ * merges mean a lost update only drops the other client's concurrent edit to
+ * the same file, never corrupts it. A file lock would add deadlock/timeout
+ * surface across two independent apps for a negligible real-world gain.
  */
 
 export type RemoteChannel = "telegram" | "slack";

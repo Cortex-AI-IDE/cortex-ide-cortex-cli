@@ -55,9 +55,3 @@ export function collapseCarriageReturns(text: string): string {
 export function cleanToolOutput(text: string): string {
   return collapseCarriageReturns(stripAnsi(text));
 }
-
-/** True when the string carries ANSI escapes, useful for tests and logging. */
-export function hasAnsi(text: string): boolean {
-  ANSI_PATTERN.lastIndex = 0;
-  return ANSI_PATTERN.test(text);
-}

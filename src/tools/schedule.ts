@@ -698,5 +698,5 @@ async function readScheduleRecord(filePath: string): Promise<StoredSchedule | nu
 async function writeScheduleRecord(schedule: StoredSchedule): Promise<void> {
   await ensureSchedulesDir();
   await fs.mkdir(getScheduleLogDir(schedule.id), { recursive: true });
-  await fs.writeFile(getScheduleRecordPath(schedule.id), JSON.stringify(schedule, null, 2), "utf8");
+  await fs.writeFile(getScheduleRecordPath(schedule.id), JSON.stringify(schedule, null, 2), { mode: 0o600 });
 }
