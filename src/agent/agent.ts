@@ -122,6 +122,7 @@ import {
 import { DelegationManager } from "./delegations";
 import { stepTimesForMessages } from "./message-times";
 import { containsEncryptedReasoning, sanitizeModelMessages } from "./reasoning";
+import { StreamStallError, StreamWatchdog, watchdogTimeouts } from "./stream-watchdog";
 import {
   type PromptCacheRead,
   promptCacheRead,
@@ -2038,6 +2039,8 @@ export class Agent {
         let overflowInStream = false;
         let retryInStream = false;
         const activeToolCalls: ToolCall[] = [];
+        // Set when this attempt's stream went silent and the watchdog cancelled it.
+        let stalled: StreamStallError | null = null;
 
         try {
           const settings = attemptedOverflowRecovery
@@ -2089,6 +2092,19 @@ export class Agent {
             this.providerId === "anthropic"
               ? withAnthropicCacheHints(system, turnMessages, tools)
               : { system, messages: turnMessages, tools };
+          // A provider can stop sending mid-reply without closing the stream; the watchdog
+          // cancels this attempt after a long silence instead of waiting forever.
+          const stall = new AbortController();
+          const timeouts = watchdogTimeouts();
+          const watchdog = timeouts
+            ? new StreamWatchdog({
+                ...timeouts,
+                onStall: (ms) => {
+                  stalled = new StreamStallError(ms);
+                  stall.abort(stalled);
+                },
+              })
+            : null;
           const result = streamText({
             model: runtime.model,
             ...("system" in cached ? { system: cached.system } : {}),
@@ -2098,7 +2114,7 @@ export class Agent {
             // Per-request retries inside the SDK; the whole-turn retry below
             // covers errors that only surface once the stream is open.
             maxRetries: STREAM_MAX_RETRIES,
-            abortSignal: signal,
+            abortSignal: combineAbortSignals(signal, stall.signal),
             temperature: 0.7,
             ...(runtime.modelInfo?.supportsMaxOutputTokens === false ? {} : { maxOutputTokens: this.maxTokens }),
             // Compaction runs once per turn; tool steps inside one turn (say, reading a
@@ -2160,7 +2176,10 @@ export class Agent {
 
           // When each step of this attempt finished, to store each message at its own time.
           const stepEndedAt: Date[] = [];
+          // Tool-call arguments as they stream, so the UI can show the call being written.
+          const toolInputs = new Map<string, { name: string; chars: number; shownAt: number }>();
           for await (const part of result.fullStream) {
+            watchdog?.activity();
             if (signal.aborted) {
               yield { type: "content", content: "\n\n[Cancelled]" };
               break;
@@ -2187,7 +2206,23 @@ export class Agent {
                 yield { type: "reasoning", content: part.text };
                 break;
 
+              case "tool-input-start":
+                toolInputs.set(part.id, { name: part.toolName, chars: 0, shownAt: Date.now() });
+                yield { type: "tool_input", toolInput: { id: part.id, name: part.toolName, chars: 0 } };
+                break;
+              case "tool-input-delta": {
+                const input = toolInputs.get(part.id);
+                if (!input) break;
+                input.chars += part.delta.length;
+                // A few updates a second is enough to show it is moving.
+                if (Date.now() - input.shownAt >= TOOL_INPUT_UPDATE_MS) {
+                  input.shownAt = Date.now();
+                  yield { type: "tool_input", toolInput: { id: part.id, name: input.name, chars: input.chars } };
+                }
+                break;
+              }
               case "tool-call": {
+                watchdog?.toolStarted(part.toolCallId);
                 const tc = toToolCall(part);
                 activeToolCalls.push(tc);
                 notifyObserver(observer?.onToolStart, {
@@ -2198,7 +2233,11 @@ export class Agent {
                 break;
               }
 
+              case "tool-error":
+                watchdog?.toolFinished(part.toolCallId);
+                break;
               case "tool-result": {
+                watchdog?.toolFinished(part.toolCallId);
                 const tc: ToolCall = {
                   id: part.toolCallId,
                   type: "function",
@@ -2287,9 +2326,18 @@ export class Agent {
               }
 
               case "abort":
-                yield { type: "content", content: "\n\n[Cancelled]" };
+                // A stall is reported below as an error, not as a cancel by the user.
+                if (!watchdog?.stalled) yield { type: "content", content: "\n\n[Cancelled]" };
                 break;
             }
+          }
+          watchdog?.stop();
+          if (watchdog?.stalled && !signal.aborted) {
+            // The response promise rejects with the abort; nothing else will read it.
+            Promise.resolve(result.response).catch(() => {});
+            // Thrown into the attempt's catch: retried when nothing reached the user
+            // (a timeout counts as transient), otherwise shown with the partial reply kept.
+            throw stalled ?? new StreamStallError(0);
           }
 
           if (signal.aborted) {
@@ -2378,7 +2426,10 @@ export class Agent {
 
           yield { type: "done" };
           return;
-        } catch (err: unknown) {
+        } catch (thrown: unknown) {
+          // A stall aborts the stream, and the SDK then throws its own error for the
+          // abort ("Failed to process successful response"); report the stall instead.
+          const err: unknown = stalled ?? thrown;
           if (signal.aborted) {
             this.discardAbortedTurn(userModelMessage);
             yield { type: "content", content: "\n\n[Cancelled]" };
@@ -2775,6 +2826,9 @@ export function tokenPlanUnsupportedMessage(
   const name = model || "this model";
   return `Your ${provider} Token Plan does not include ${name}. Pick another ${provider} model with /models, or use a pay-as-you-go ${provider} key for it.`;
 }
+
+/** How often a tool call being written reports its size to the UI. */
+const TOOL_INPUT_UPDATE_MS = 250;
 
 function humanizeApiError(error: unknown): string {
   if (APICallError.isInstance(error)) {

@@ -672,6 +672,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [projectPathQuery, setProjectPathQuery] = useState("");
   const [recapsEnabled, setRecapsEnabledState] = useState(() => agent.getRecapsEnabled());
   const [activeToolCalls, setActiveToolCalls] = useState<ToolCall[]>([]);
+  // A tool call the model is still writing (its arguments stream before the call can run).
+  const [preparingTool, setPreparingTool] = useState<{ name: string; chars: number } | null>(null);
+  // When the live turn last heard from the agent, for the "Waiting for the model" line.
+  const lastStreamActivityRef = useRef(0);
   const [sessionTitle, setSessionTitle] = useState<string | null>(() => agent.getSessionTitle());
   const [sessionId, setSessionId] = useState<string | null>(() => agent.getSessionId());
   const [sessionRecap, setSessionRecap] = useState<string | null>(() => agent.getSessionRecap());
@@ -2850,6 +2854,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       await coordinatorRef.current.run(async () => {
         const color = modeInfoRef.current.color;
         beginLiveTurn({ kind: "local", agent, modeColor: color });
+        lastStreamActivityRef.current = Date.now();
+        setPreparingTool(null);
         setMessages((prev) => [...prev, buildUserEntry((displayText ?? text).trim(), { modeColor: color })]);
         setTimeout(scrollToBottom, 50);
         await new Promise((r) => setTimeout(r, 0));
@@ -2860,16 +2866,21 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             if (isStale()) {
               break;
             }
+            lastStreamActivityRef.current = Date.now();
 
             switch (chunk.type) {
               case "content":
                 applyLocalAssistantDelta(chunk.content || "");
+                break;
+              case "tool_input":
+                if (chunk.toolInput) setPreparingTool({ name: chunk.toolInput.name, chars: chunk.toolInput.chars });
                 break;
               case "reasoning":
                 reasoningAccRef.current += chunk.content || "";
                 streamBatcher.schedule();
                 break;
               case "tool_calls":
+                setPreparingTool(null);
                 if (chunk.toolCalls) {
                   showLiveToolCalls(chunk.toolCalls);
                 }
@@ -2898,6 +2909,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
             setStreamContent(contentAccRef.current);
           }
         }
+        setPreparingTool(null);
         const wasInterrupted = interruptedRunIdRef.current === runId;
         if (isStale()) {
           contentAccRef.current = "";
@@ -5034,6 +5046,15 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                         <StreamingMarkdown content={streamContent} t={t} />
                       </box>
                     )}
+                    {/* A tool call still being written: show it moving instead of a frozen screen */}
+                    {isProcessing && preparingTool && (
+                      <PreparingToolLine t={t} name={preparingTool.name} chars={preparingTool.chars} />
+                    )}
+                    {/* Text is showing but the model has gone quiet: say so, with how long */}
+                    {isProcessing &&
+                      (streamContent || streamReasoning) &&
+                      !preparingTool &&
+                      activeToolCalls.length === 0 && <WaitingLine t={t} lastActivityRef={lastStreamActivityRef} />}
                     {/* Waiting indicator */}
                     {isProcessing && !streamContent && !streamReasoning && activeToolCalls.length === 0 && (
                       <BusyIndicator t={t} startedAt={startTimeRef.current || Date.now()} />
@@ -5936,6 +5957,50 @@ function BusyLine({ t, text }: { t: Theme; text: string }) {
         <CortexSpinner {...THINKING_SPINNER} background={t.background} />{" "}
       </text>
       <ShimmerText content={text} fg={t.textMuted} shimmer={t.subagentAccent} />
+    </box>
+  );
+}
+
+/** "1.2 KB" for a tool call's arguments so far (characters, close enough to bytes for a progress hint). */
+function formatInputSize(chars: number): string {
+  return chars < 1024 ? `${chars} B` : `${(chars / 1024).toFixed(1)} KB`;
+}
+
+/** A tool call the model is still writing, e.g. "Writing write_file call · 3.2 KB". */
+function PreparingToolLine({ t, name, chars }: { t: Theme; name: string; chars: number }) {
+  return (
+    <box paddingLeft={3} flexDirection="row" flexShrink={0} marginTop={1}>
+      <text>
+        <CortexSpinner {...spinnerForTool(name)} background={t.background} />{" "}
+      </text>
+      <ShimmerText
+        content={`Writing ${name} call · ${formatInputSize(chars)}`}
+        fg={t.textMuted}
+        shimmer={t.subagentAccent}
+      />
+    </box>
+  );
+}
+
+/** Silence after this long, with text already on screen, gets a "Waiting for the model" line. */
+const WAITING_AFTER_MS = 8_000;
+
+/**
+ * Shown when the reply has started but nothing has arrived for a while, so a
+ * slow or stalled model reads as waiting, with a clock, instead of a frozen
+ * screen. Polls once a second; renders nothing until the silence is long enough.
+ */
+function WaitingLine({ t, lastActivityRef }: { t: Theme; lastActivityRef: React.MutableRefObject<number> }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const silentMs = now - lastActivityRef.current;
+  if (lastActivityRef.current === 0 || silentMs < WAITING_AFTER_MS) return null;
+  return (
+    <box marginTop={1} flexShrink={0}>
+      <BusyLine t={t} text={`Waiting for the model · ${Math.floor(silentMs / 1000)}s`} />
     </box>
   );
 }

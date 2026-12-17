@@ -42,6 +42,8 @@ Once a day `cortex` asks the Cortex server for the published CLI version and, wh
 
 The agent runs commands in `/bin/sh`. Set `CORTEX_SHELL` to use your own shell (bash, zsh, fish).
 
+If a model stops sending in the middle of a reply, Cortex shows `Waiting for the model · 14s` and, after 2 minutes of silence (5 before its first word), stops waiting: it retries when nothing has been shown yet, otherwise it keeps the partial reply and says so. Silence while a tool runs does not count. `CORTEX_STREAM_IDLE_TIMEOUT_MS` changes the limit; `0` turns it off. `CORTEX_NO_ANIMATION=1` turns off UI motion.
+
 ### From source
 
 Requires [Bun](https://bun.sh) 1.2 or newer.
