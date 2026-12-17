@@ -53,7 +53,7 @@ import { processAtMentions } from "../utils/at-mentions.js";
 import { openInEditor } from "../utils/editor";
 import { FileIndex } from "../utils/file-index.js";
 import { copyTextToHostClipboard, readTextFromHostClipboard } from "../utils/host-clipboard";
-import { openMediaFile } from "../utils/open-media";
+
 import {
   imageFromBytes,
   imageFromText,
@@ -210,14 +210,21 @@ import {
   toolLabel,
   toolOutputBody,
   toolOutputIsExpandable,
-  toolRailTone,
   toolResultCount,
   truncateBlock,
   truncateLine,
   tryParseArg,
   withCount,
 } from "./transcript-helpers";
-import { DiffView, LspDiagnosticsView, LspResultView } from "./transcript-views";
+import {
+  DiffView,
+  InlineTool,
+  LspDiagnosticsView,
+  LspResultView,
+  MediaAutoOpenView,
+  MediaToolResultView,
+  ToolTextOutputView,
+} from "./transcript-views";
 import "./motion/eased-box";
 import { scrimColor, scrollbarStyle } from "./surfaces";
 
@@ -5907,45 +5914,6 @@ function BusyIndicator({ t, startedAt }: { t: Theme; startedAt: number }) {
  * transcript of twenty calls has one left edge instead of a ragged one, and a
  * row does not shift when it finishes.
  */
-function InlineTool({
-  t,
-  pending,
-  toolName,
-  glyph,
-  failed,
-  error,
-  children,
-}: {
-  t: Theme;
-  pending: boolean;
-  toolName?: string;
-  glyph?: string;
-  failed?: boolean;
-  error?: string;
-  children: React.ReactNode;
-}) {
-  const icon = failed ? "✕" : (glyph ?? (toolName ? toolGlyph(toolName) : "→"));
-  const railColor = failed ? t.diffRemovedFg : toolRailColor(t, toolName);
-  return (
-    <box paddingLeft={3} flexDirection="column">
-      <text fg={t.textMuted}>
-        {pending && toolName ? (
-          <>
-            <CortexSpinner {...spinnerForTool(toolName)} background={t.background} />{" "}
-          </>
-        ) : (
-          <span style={{ fg: railColor }}>{`${icon} `}</span>
-        )}
-        {children}
-      </text>
-      {failed && error ? (
-        <box paddingLeft={2}>
-          <text fg={t.diffRemovedFg}>{cleanToolOutput(error)}</text>
-        </box>
-      ) : null}
-    </box>
-  );
-}
 
 function SubagentTaskLine({ t, agent, label, pending }: { t: Theme; agent: string; label: string; pending: boolean }) {
   const displayLabel = compactTaskLabel(label);
@@ -6229,22 +6197,6 @@ function toneColor(t: Theme, tone: OutputTone): string {
  * transcript of tool rows can be scanned by activity before any label is
  * read: reads are blue, edits orange, searches pink, agents teal.
  */
-function toolRailColor(t: Theme, name: string | undefined): string {
-  switch (name ? toolRailTone(name) : "run") {
-    case "read":
-      return t.accent;
-    case "write":
-      return t.warning;
-    case "search":
-      return t.mdLinkText;
-    case "agent":
-      return t.subagentAccent;
-    case "plan":
-      return t.planTitle;
-    default:
-      return t.textMuted;
-  }
-}
 
 /**
  * A tool row plus its output. Collapsed: the last few lines with a ctrl+e
@@ -6322,73 +6274,6 @@ function ToolOutputView({
               <span style={{ fg: t.textMuted }}>collapse</span>
             </text>
           ) : null}
-        </box>
-      ) : null}
-    </box>
-  );
-}
-
-function ToolTextOutputView({ t, label, content }: { t: Theme; label: string; content: string }) {
-  return (
-    <box gap={0}>
-      <InlineTool t={t} pending={false}>
-        {label}
-      </InlineTool>
-      <box paddingLeft={5} marginTop={1} flexShrink={0}>
-        <Markdown content={cleanToolOutput(content)} t={t} />
-      </box>
-    </box>
-  );
-}
-
-function MediaAutoOpenView({ t, label, toolResult }: { t: Theme; label: string; toolResult: ToolResult }) {
-  const media = toolResult.media ?? [];
-  const openedRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    for (const asset of media) {
-      if (!openedRef.current.has(asset.path)) {
-        openedRef.current.add(asset.path);
-        openMediaFile(asset.path);
-      }
-    }
-  }, [media]);
-
-  return (
-    <box gap={0}>
-      <InlineTool t={t} pending={false}>
-        {label}
-      </InlineTool>
-    </box>
-  );
-}
-
-function MediaToolResultView({ t, label, toolResult }: { t: Theme; label: string; toolResult: ToolResult }) {
-  const media = toolResult.media ?? [];
-
-  return (
-    <box gap={0}>
-      <InlineTool t={t} pending={false}>
-        {label}
-      </InlineTool>
-      {toolResult.output ? (
-        <box paddingLeft={5} marginTop={1} flexShrink={0}>
-          <Markdown content={cleanToolOutput(toolResult.output)} t={t} />
-        </box>
-      ) : null}
-      {media.length > 0 ? (
-        <box paddingLeft={5} marginTop={toolResult.output ? 1 : 0} flexDirection="column">
-          {media.map((asset) => (
-            <box
-              key={`${asset.path}-${asset.url ?? ""}-${asset.sourcePath ?? ""}-${asset.sourceUrl ?? ""}`}
-              flexDirection="column"
-            >
-              <text fg={t.text}>{asset.path}</text>
-              {asset.url ? <text fg={t.textMuted}>{`url: ${asset.url}`}</text> : null}
-              {asset.sourcePath ? <text fg={t.textMuted}>{`source: ${asset.sourcePath}`}</text> : null}
-              {asset.sourceUrl ? <text fg={t.textMuted}>{`source_url: ${asset.sourceUrl}`}</text> : null}
-            </box>
-          ))}
         </box>
       ) : null}
     </box>
