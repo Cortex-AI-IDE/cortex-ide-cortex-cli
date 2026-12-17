@@ -53,6 +53,7 @@ import {
   saveProviderApiKey,
 } from "./utils/settings";
 import { setTerminalTitle } from "./utils/terminal-title";
+import { routeProcessWarningsToLog } from "./utils/tui-warnings";
 import { runSelfUpdate } from "./utils/update-check";
 import { createUpdateProgressReporter } from "./utils/update-progress";
 import {
@@ -126,6 +127,12 @@ async function startInteractive(
   // screen (ui/text-width.ts); null means it already agrees with OpenTUI.
   // CORTEX_NO_WIDTH_FIX=1 turns it off.
   const widthRules = process.env.CORTEX_NO_WIDTH_FIX ? null : await probeWidthRules();
+
+  // Process warnings (e.g. MaxListenersExceededWarning) print to stderr by
+  // default, which paints over the TUI — a warning once landed right on the
+  // composer. While the UI owns the terminal they go to the log file instead.
+  routeProcessWarningsToLog(logger);
+
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
     // Lets terminals (Kitty, iTerm2, WezTerm, …) report Command as `super` on KeyEvent — needed for ⌘C in the TUI.
@@ -134,6 +141,12 @@ async function startInteractive(
       alternateKeys: true,
     },
   });
+
+  // Every mounted useTerminalDimensions subscriber (app, composer, one per
+  // DiffView in the transcript) holds a legitimate "resize" listener that is
+  // removed on unmount. Long sessions legitimately exceed EventEmitter's
+  // default cap of 10, so the cap is lifted rather than the fan-out reduced.
+  renderer.setMaxListeners(0);
 
   // Sized with "unicode": OpenTUI draws its screen buffers that way whatever
   // the text buffers use, and the padding has to match what reaches the screen.
