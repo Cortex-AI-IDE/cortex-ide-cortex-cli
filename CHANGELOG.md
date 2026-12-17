@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.35] - 2026-12-17
+
+### Added
+- A tool call the model is still writing shows its progress. While the arguments stream in — a whole file for `write_file`, say — the reply area counts up as `Writing write_file call · 3.2 KB` instead of looking frozen. The agent forwards the SDK's tool-input events as new `tool_input` chunks (`src/types/index.ts`), throttled to one update every 250 ms, and the line clears when the real tool call arrives or the turn ends (`src/ui/app.tsx`).
+- After 8 seconds of silence with text already on screen, a `Waiting for the model · 14s` line says so, driven by the last chunk the agent heard from.
+
+### Fixed
+- A provider that stops sending mid-reply without closing the stream no longer hangs the turn forever. A watchdog (`src/agent/stream-watchdog.ts`) cancels the attempt after 2 minutes of silence — 5 before its first event, since a large context can take a while to start — and silence while a tool runs does not count. With nothing shown yet the turn is retried like a dropped connection; otherwise it ends with a clear message and the partial reply kept. The stall is reported as itself rather than as the SDK's "Failed to process successful response" for the aborted stream, and never prints "[Cancelled]" — that stays reserved for user cancellations. `CORTEX_STREAM_IDLE_TIMEOUT_MS` overrides both limits; `0` turns the watchdog off. Both failure causes were reproduced against a fake model before the fix.
+
 ## [1.1.34] - 2026-12-17
 
 ### Added

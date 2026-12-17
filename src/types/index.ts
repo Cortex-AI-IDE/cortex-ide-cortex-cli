@@ -202,13 +202,23 @@ export interface ChatEntry {
 }
 
 export interface StreamChunk {
-  type: "content" | "tool_calls" | "tool_result" | "tool_approval_request" | "done" | "error" | "reasoning";
+  type:
+    | "content"
+    | "tool_calls"
+    | "tool_result"
+    | "tool_approval_request"
+    | "done"
+    | "error"
+    | "reasoning"
+    /** A tool call the model is still writing: its name and how much of its arguments has arrived. */
+    | "tool_input";
   content?: string;
   toolCalls?: ToolCall[];
   toolCall?: ToolCall;
   toolResult?: ToolResult;
   approvalId?: string;
   isAuthError?: boolean;
+  toolInput?: { id: string; name: string; chars: number };
 }
 
 export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
