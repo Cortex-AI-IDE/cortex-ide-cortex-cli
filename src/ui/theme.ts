@@ -1,4 +1,8 @@
-export const dark = {
+import { mixOklab } from "./color/oklab";
+import { type Palette, type Tokens, tokensFrom } from "./color/tokens";
+
+/** The original hand-tuned Cortex theme on pure black, kept as "Cortex Classic". */
+export const classic = {
   background: "#000000",
   backgroundPanel: "#111111",
   backgroundElement: "#1a1a1a",
@@ -66,68 +70,35 @@ export const dark = {
   planInputText: "#e0e0e0",
   planHint: "#555555",
   queueBg: "#222222",
+  // Prompt mode labels and the user-turn rail, per mode.
+  modeAgent: "#5c9cf5",
+  modePlan: "#e5c07b",
+  modeAsk: "#22c55e",
 };
 
-export type Theme = Record<keyof typeof dark, string>;
+export type Theme = Record<keyof typeof classic, string>;
 
-/** One colour set per theme, the same fields as the desktop app's `color_themes.py`. */
-interface Palette {
-  bg: string;
-  bgAlt: string;
-  surface: string;
-  surface2: string;
-  border: string;
-  fg: string;
-  fgDim: string;
-  muted: string;
-  accent: string;
-  selection: string;
-  red: string;
-  green: string;
-  yellow: string;
-  orange: string;
-  blue: string;
-  purple: string;
-  cyan: string;
-  kw: string;
-  str: string;
-  fn: string;
-  num: string;
-  cmt: string;
-  type: string;
-}
-
-function hexToRgb(hex: string): [number, number, number] {
-  const n = Number.parseInt(hex.slice(1, 7), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-/** `amount` of `a` over `b`: 1 is all `a`, 0 is all `b`. */
+/** `amount` of `a` over `b`, blended in OKLab (ui/color/oklab.ts): 1 is all `a`, 0 is all `b`. */
 export function mixHex(a: string, b: string, amount: number): string {
-  const [ar, ag, ab] = hexToRgb(a);
-  const [br, bg, bb] = hexToRgb(b);
-  const channel = (x: number, y: number) =>
-    Math.round(x * amount + y * (1 - amount))
-      .toString(16)
-      .padStart(2, "0");
-  return `#${channel(ar, br)}${channel(ag, bg)}${channel(ab, bb)}`;
+  return mixOklab(a, b, amount);
 }
 
 function fromPalette(p: Palette): Theme {
+  const k = tokensFrom(p);
   return {
-    background: p.bg,
-    backgroundPanel: p.surface,
-    backgroundElement: p.surface2,
-    border: p.border,
-    borderActive: p.muted,
-    text: p.fg,
-    textMuted: p.muted,
-    textDim: mixHex(p.muted, p.bg, 0.65),
-    primary: p.fg,
+    background: k.background.base,
+    backgroundPanel: k.background.raised.base,
+    backgroundElement: k.background.raised.high,
+    border: k.border.base,
+    borderActive: k.border.active,
+    text: k.text.base,
+    textMuted: k.text.muted,
+    textDim: k.text.faint,
+    primary: k.text.base,
     accent: p.accent,
     subagentAccent: p.cyan,
-    selected: p.fg,
-    selectedBg: p.selection,
+    selected: k.text.base,
+    selectedBg: k.background.selection,
     warning: p.orange,
     diffAdded: mixHex(p.green, p.bg, 0.18),
     diffAddedContent: mixHex(p.green, p.bg, 0.34),
@@ -179,6 +150,9 @@ function fromPalette(p: Palette): Theme {
     planInputText: p.fg,
     planHint: p.muted,
     queueBg: p.surface2,
+    modeAgent: p.accent,
+    modePlan: p.yellow,
+    modeAsk: p.green,
   };
 }
 
@@ -678,8 +652,78 @@ const PALETTES: Array<{ id: string; label: string; group: ThemeGroup; p: Palette
   },
 ];
 
+/**
+ * Graphite & Synapse, Cortex's default (docs/plans/tui-design-v2-plan.md):
+ * a blue-black page, one periwinkle accent for what you can act on, teal only
+ * for work in progress. Feedback colours mean outcomes, nothing else.
+ */
+const GRAPHITE: Palette = {
+  bg: "#0d1014",
+  bgAlt: "#11151a",
+  surface: "#161b22",
+  surface2: "#1d232c",
+  border: "#2a313b",
+  fg: "#dde2ea",
+  fgDim: "#b4bcc8",
+  muted: "#8b94a3",
+  accent: "#9ba9ff",
+  selection: "#27304a",
+  red: "#f2807f",
+  green: "#86d993",
+  yellow: "#efb75c",
+  orange: "#f0a070",
+  blue: "#8ab4ff",
+  purple: "#c4a7ff",
+  cyan: "#6fdcc6",
+  kw: "#b9a3ff",
+  str: "#9fd8a8",
+  fn: "#8ab4ff",
+  num: "#f0b98a",
+  cmt: "#6b7484",
+  type: "#7fd4e8",
+};
+
+/** The classic theme's colours as a palette, so it has tokens too. Its flat keys stay hand-tuned (`classic`). */
+const CLASSIC: Palette = {
+  bg: classic.background,
+  bgAlt: classic.mdCodeBlockBg,
+  surface: classic.backgroundPanel,
+  surface2: classic.backgroundElement,
+  border: classic.border,
+  fg: classic.text,
+  fgDim: classic.diffContextFg,
+  muted: classic.textMuted,
+  accent: classic.accent,
+  selection: classic.selectedBg,
+  red: classic.diffRemovedFg,
+  green: classic.diffAddedFg,
+  yellow: classic.mdItalic,
+  orange: classic.mdBold,
+  blue: classic.accent,
+  purple: classic.synKeyword,
+  cyan: classic.subagentAccent,
+  kw: classic.synKeyword,
+  str: classic.synString,
+  fn: classic.synFunction,
+  num: classic.synNumber,
+  cmt: classic.synComment,
+  type: classic.synType,
+};
+
+/** Cortex's default theme. */
+export const dark: Theme = fromPalette(GRAPHITE);
+
+export const CLASSIC_THEME_ID = "cortex-classic";
+
+const ALL_PALETTES: Array<{ id: string; p: Palette }> = [
+  { id: DEFAULT_THEME_ID, p: GRAPHITE },
+  { id: CLASSIC_THEME_ID, p: CLASSIC },
+  ...PALETTES.map(({ id, p }) => ({ id, p })),
+];
+
 export const THEME_OPTIONS: ThemeOption[] = [
   { id: DEFAULT_THEME_ID, label: "Cortex (default)", group: "standard", theme: dark },
+  { id: CLASSIC_THEME_ID, label: "Cortex Classic", group: "standard", theme: classic },
   ...PALETTES.map(({ id, label, group, p }) => ({ id, label, group, theme: fromPalette(p) })),
 ];
 
@@ -688,6 +732,25 @@ export function resolveTheme(id: string | undefined): Theme {
   return THEME_OPTIONS.find((option) => option.id === id)?.theme ?? dark;
 }
 
+const tokenCache = new Map<string, Tokens>();
+
+/** Semantic colour roles (ui/color/tokens.ts) for a saved theme id; unknown ids get the default's. */
+export function tokensFor(id: string | undefined): Tokens {
+  const entry = ALL_PALETTES.find((candidate) => candidate.id === id) ?? ALL_PALETTES[0];
+  if (!entry) throw new Error("no themes");
+  let tokens = tokenCache.get(entry.id);
+  if (!tokens) {
+    tokens = tokensFrom(entry.p);
+    tokenCache.set(entry.id, tokens);
+  }
+  return tokens;
+}
+
 export function isKnownThemeId(id: unknown): id is string {
   return typeof id === "string" && THEME_OPTIONS.some((option) => option.id === id);
+}
+
+/** The colour for a prompt mode in theme `t`. */
+export function modeColor(t: Theme, mode: string): string {
+  return mode === "plan" ? t.modePlan : mode === "ask" ? t.modeAsk : t.modeAgent;
 }

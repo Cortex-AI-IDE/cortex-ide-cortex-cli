@@ -178,7 +178,7 @@ import {
   replaceTurnEntries,
 } from "./telegram-turn-ui";
 import { getCompactTuiSelectionText } from "./terminal-selection-text";
-import { DEFAULT_THEME_ID, isKnownThemeId, resolveTheme, THEME_OPTIONS, type Theme } from "./theme";
+import { DEFAULT_THEME_ID, isKnownThemeId, modeColor, resolveTheme, THEME_OPTIONS, type Theme } from "./theme";
 import { AskAnswersView, TodoPanel, TodoUpdateLine } from "./todo-panel";
 import {
   bodyLineCount,
@@ -879,7 +879,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     setMode(MODES[(idx + 1) % MODES.length].id);
   }, [mode, setMode]);
 
-  const modeInfo = MODES.find((m) => m.id === mode)!;
+  const modeEntry = MODES.find((m) => m.id === mode)!;
+  const modeInfo = useMemo(() => ({ ...modeEntry, color: modeColor(t, modeEntry.id) }), [modeEntry, t]);
   modeInfoRef.current = modeInfo;
   const modelInfo = getAnyModelInfo(model);
   // Sub-agents run on the chat's provider, so they pick from its models.
