@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.36] - 2026-12-17
+
+### Fixed
+- Scheduled runs, the schedule daemon, and background delegations now start from an installed standalone binary. Every child CLI run forwarded `process.argv[1]`, which in a compiled build is Bun's virtual entry path (`/$bunfs/root/cortex`, `B:/~BUN/root/...` on Windows); commander rejected it as an unknown command, so none of these features ever launched from the binary. A shared `resolveCliArgs` (`src/utils/cli-invocation.ts`) drops the entry prefix for compiled builds and keeps it for script runs (`bun src/index.ts`, `node dist/index.js`), with unit tests for both paths.
+
 ## [1.1.35] - 2026-12-17
 
 ### Added
