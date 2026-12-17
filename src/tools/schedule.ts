@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import { closeSync, promises as fs, openSync } from "fs";
 import os from "os";
 import path from "path";
+import { resolveCliArgs } from "../utils/cli-invocation";
 import { getCurrentModel } from "../utils/settings";
 
 const SCHEDULES_DIR = path.join(os.homedir(), ".cortex", "cli", "schedules");
@@ -420,13 +421,7 @@ export function buildHeadlessCliArgs(options: Omit<HeadlessRunOptions, "logPath"
   ];
 }
 
-export function resolveCliArgs(): string[] {
-  const entry = process.argv[1];
-  if (!entry) {
-    throw new Error("Could not resolve the CLI entrypoint.");
-  }
-  return [entry];
-}
+export { resolveCliArgs };
 
 async function waitForDaemonStatus(
   pid: number | null,
