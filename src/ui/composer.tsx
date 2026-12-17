@@ -207,7 +207,8 @@ export function PromptBox({
         alignItems="center"
         paddingLeft={2}
         paddingRight={2}
-        height={1}
+        // One row of text plus the bottom rule; at height 1 the text was drawn over the rule.
+        height={2}
         flexShrink={0}
         border={["bottom"]}
         borderColor={t.diffSeparator}

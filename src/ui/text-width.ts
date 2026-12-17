@@ -1,4 +1,4 @@
-import { OptimizedBuffer, TextBuffer, type WidthMethod } from "@opentui/core";
+import { type NativeResourceOwner, OptimizedBuffer, TextBuffer, type WidthMethod } from "@opentui/core";
 
 /**
  * Keep complex scripts (Malayalam, Hindi, Tamil, Bengali, Thai, ...) aligned.
@@ -23,8 +23,8 @@ import { OptimizedBuffer, TextBuffer, type WidthMethod } from "@opentui/core";
 export { makeWidthPadder, probeWidthRules, stripWidthPadding, WIDTH_PAD } from "../utils/text-width-rules";
 
 /** OpenTUI's own width for a cluster, from its native encoder. */
-export function openTuiClusterWidth(widthMethod: WidthMethod): (cluster: string) => number {
-  const buffer = OptimizedBuffer.create(4, 1, widthMethod);
+export function openTuiClusterWidth(widthMethod: WidthMethod, owner: NativeResourceOwner): (cluster: string) => number {
+  const buffer = OptimizedBuffer.create(4, 1, widthMethod, { owner });
   return (cluster: string) => {
     const encoded = buffer.encodeUnicode(cluster);
     if (!encoded) return 0;

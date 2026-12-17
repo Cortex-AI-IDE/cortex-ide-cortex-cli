@@ -2,7 +2,7 @@ import { useTerminalDimensions } from "@opentui/react";
 import type { FileDiff, ToolResult } from "../types/index";
 import { CodeBlock } from "./code-block";
 import { filetypeFor } from "./filetype";
-import { syntaxStyleFor } from "./syntax-style";
+import { useSyntaxStyle } from "./syntax-style";
 import type { Theme } from "./theme";
 import { MAX_DIFF_ROWS, parsePatch, truncatePatch } from "./transcript-helpers";
 
@@ -27,6 +27,7 @@ export function DiffView({
   paddingLeft?: number;
 }) {
   const { width } = useTerminalDimensions();
+  const syntaxStyle = useSyntaxStyle(t);
   const rows = parsePatch(diff.patch);
   if (rows.length === 0) return null;
 
@@ -56,7 +57,7 @@ export function DiffView({
           filetype={filetypeFor(diff.filePath)}
           flexShrink={0}
           fg={t.text}
-          syntaxStyle={syntaxStyleFor(t)}
+          syntaxStyle={syntaxStyle}
           view={split ? "split" : "unified"}
           showLineNumbers={true}
           wrapMode="word"

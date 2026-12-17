@@ -78,7 +78,10 @@ jobs:
           bun install --frozen-lockfile
 
       - name: Compile standalone binary
-        run: bun build --compile --outfile "release/${{ matrix.build_output }}" ./src/index.ts
+        # OpenTUI 0.9 imports its musl native package by name; fixing the libc
+        # at build time drops that branch, which nothing installs here.
+        shell: bash
+        run: bun build --compile --define 'process.env.OPENTUI_LIBC="glibc"' --outfile "release/${{ matrix.build_output }}" ./src/index.ts
 
       - name: Smoke test the binary
         shell: bash

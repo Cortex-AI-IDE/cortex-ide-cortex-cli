@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import { splitStreamBlocks } from "./stream-blocks";
-import { syntaxStyleFor } from "./syntax-style";
+import { useSyntaxStyle } from "./syntax-style";
 import type { Theme } from "./theme";
 
 function tableOptions(t: Theme) {
@@ -8,7 +8,8 @@ function tableOptions(t: Theme) {
     widthMode: "full" as const,
     columnFitter: "balanced" as const,
     wrapMode: "word" as const,
-    cellPadding: 1,
+    cellPaddingX: 1,
+    cellPaddingY: 0,
     borders: true,
     outerBorder: true,
     borderStyle: "rounded" as const,
@@ -18,11 +19,12 @@ function tableOptions(t: Theme) {
 
 export function Markdown({ content, t }: { content: string; t: Theme }) {
   const tables = useMemo(() => tableOptions(t), [t]);
+  const syntaxStyle = useSyntaxStyle(t);
 
   return (
     <markdown
       content={content}
-      syntaxStyle={syntaxStyleFor(t)}
+      syntaxStyle={syntaxStyle}
       conceal={true}
       // @ts-expect-error MarkdownProps omits inherited Renderable.selectable; needed for TUI text selection
       selectable={true}

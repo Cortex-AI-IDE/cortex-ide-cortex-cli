@@ -137,7 +137,8 @@ async function startInteractive(
 
   // Sized with "unicode": OpenTUI draws its screen buffers that way whatever
   // the text buffers use, and the padding has to match what reaches the screen.
-  if (widthRules) installWidthPadding(makeWidthPadder(widthRules, openTuiClusterWidth("unicode")));
+  if (widthRules)
+    installWidthPadding(makeWidthPadder(widthRules, openTuiClusterWidth("unicode", renderer.nativeScene)));
 
   // OpenTUI may clear the title when it enters the alternate screen; set it
   // again after the renderer owns the terminal.

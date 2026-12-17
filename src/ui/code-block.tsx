@@ -1,6 +1,6 @@
 import { cleanToolOutput } from "./ansi";
 import { filetypeFor } from "./filetype";
-import { syntaxStyleFor } from "./syntax-style";
+import { useSyntaxStyle } from "./syntax-style";
 import type { Theme } from "./theme";
 
 /**
@@ -28,6 +28,7 @@ export function CodeBlock({
   expanded?: boolean;
   maxLines?: number;
 }) {
+  const syntaxStyle = useSyntaxStyle(t);
   const lines = cleanToolOutput(content).split("\n");
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   if (lines.length === 0) return null;
@@ -39,12 +40,7 @@ export function CodeBlock({
   return (
     <box flexDirection="column" flexShrink={0}>
       <line-number fg={t.diffLineNumber} minWidth={LINE_NUMBER_MIN_WIDTH} paddingRight={1} flexShrink={0}>
-        <code
-          content={visible.join("\n")}
-          filetype={filetypeFor(filePath)}
-          syntaxStyle={syntaxStyleFor(t)}
-          conceal={false}
-        />
+        <code content={visible.join("\n")} filetype={filetypeFor(filePath)} syntaxStyle={syntaxStyle} conceal={false} />
       </line-number>
       {truncated && (
         <text fg={t.textDim}>
