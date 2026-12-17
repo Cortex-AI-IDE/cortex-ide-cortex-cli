@@ -2,6 +2,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  ACTIVE_SKILLS_INLINE_BUDGET_CHARS,
+  discoverSkills,
+  formatActiveSkillsPromptBlock,
+  planActiveSkills,
+} from "../utils/skills";
 import { executeSkill } from "./skill";
 
 const tempDirs: string[] = [];
@@ -127,5 +133,49 @@ describe("executeSkill", () => {
     const result = run(root, { name: "empty" });
     expect(result.success).toBe(false);
     expect(result.error).toContain("no readable body");
+  });
+
+  it("loads a long switched-on skill, which the system prompt only lists", () => {
+    const root = makeRoot();
+    writeSkill(root, "big", "A long skill", `LONG BODY ${"x".repeat(5_000)}`);
+    const result = run(root, { name: "big" }, ["big"]);
+
+    expect(result.success).toBe(true);
+    expect(result.output).not.toContain("SKILL ALREADY ACTIVE");
+    expect(result.output).toContain("LONG BODY");
+  });
+});
+
+describe("planActiveSkills and the Active Skills block", () => {
+  const discover = (root: string) =>
+    discoverSkills(root, { bundledDir: null, userSkillsDir: path.join(root, "no-user-skills") });
+
+  it("inlines short skills and lists long ones with their description and a load instruction", () => {
+    const root = makeRoot();
+    writeSkill(root, "small", "A short skill", "SHORT BODY");
+    writeSkill(root, "big", "A long skill", `LONG BODY ${"x".repeat(5_000)}`);
+    const skills = discover(root);
+
+    const plan = planActiveSkills(skills);
+    expect(plan.inlined.map((entry) => entry.skill.name)).toEqual(["small"]);
+    expect(plan.listed.map((skill) => skill.name)).toEqual(["big"]);
+
+    const block = formatActiveSkillsPromptBlock(skills);
+    expect(block).toContain("## Active Skills");
+    expect(block).toContain("SHORT BODY");
+    expect(block).not.toContain("LONG BODY");
+    expect(block).toContain("call `skill` with its name once");
+    expect(block).toContain(">A long skill</skill>");
+  });
+
+  it("keeps inlined skills within the shared budget, shortest first", () => {
+    const root = makeRoot();
+    for (const n of [1, 2, 3, 4]) writeSkill(root, `s${n}`, `Skill ${n}`, `${n}`.repeat(3_500));
+    const plan = planActiveSkills(discover(root));
+    const total = plan.inlined.reduce((sum, entry) => sum + entry.body.length, 0);
+
+    expect(total).toBeLessThanOrEqual(ACTIVE_SKILLS_INLINE_BUDGET_CHARS);
+    expect(plan.inlined).toHaveLength(3);
+    expect(plan.listed).toHaveLength(1);
   });
 });
