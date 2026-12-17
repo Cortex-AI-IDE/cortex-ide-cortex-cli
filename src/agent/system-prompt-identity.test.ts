@@ -4,7 +4,7 @@ import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase } from "../storage/db";
 import { pointHomeAt } from "../test/fake-home";
-import { buildSystemPrompt } from "./agent";
+import { buildSystemPrompt, identityReminder } from "./agent";
 
 const originalCwd = process.cwd();
 
@@ -38,5 +38,12 @@ describe("system prompt identity", () => {
     expect(prompt).toContain("Dubai");
     // Honest about the engine: the user's chosen model is named, not denied.
     expect(prompt).toContain("do not deny which model it is");
+  });
+
+  it("ends with a reminder naming the model actually in use", () => {
+    const reminder = identityReminder("qwen/qwen4-max", "OpenRouter");
+    expect(reminder).toContain("Pasons Group");
+    expect(reminder).toContain('the model "qwen/qwen4-max" through OpenRouter');
+    expect(reminder).toContain("Do not name any other model");
   });
 });

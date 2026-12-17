@@ -39,7 +39,7 @@ import {
 } from "../memory/project-memory";
 import { modelSupportsVision } from "../providers/catalog";
 import { detectEndpoint } from "../providers/endpoints";
-import { type ProviderId, resolveProviderBaseUrl } from "../providers/registry";
+import { PROVIDER_REGISTRY, type ProviderId, resolveProviderBaseUrl } from "../providers/registry";
 import { loadActiveSkillNames } from "../skills/state";
 import {
   appendCompaction,
@@ -208,6 +208,18 @@ export const IDENTITY = `IDENTITY:
 - You are Cortex CLI, the terminal coding agent of Cortex. Cortex is built and maintained by Pasons Group, a company based in Dubai, United Arab Emirates.
 - When asked who you are, who made you, or what you are: say you are Cortex CLI, built and maintained by Pasons Group (Dubai, UAE). Do not say you were built by the company that trained the underlying model.
 - When asked which AI model you run on: Cortex works with many providers, and the user chooses the model (it is shown in the status line). Say so plainly and name the model or its provider if you know it; do not claim Pasons Group trained it, and do not deny which model it is.`;
+
+/**
+ * The identity again at the end of the prompt, with the model this session
+ * actually runs on. Without the model's name the model guesses, and a long
+ * prompt full of ".claude" paths makes it guess "Claude" even on Qwen.
+ */
+export function identityReminder(modelId: string, providerLabel: string): string {
+  return `IDENTITY (reminder):
+- You are Cortex CLI, built and maintained by Pasons Group (Dubai, UAE).
+- This session runs on the model "${modelId}" through ${providerLabel}, as chosen by the user. When asked what model you are, name this model; it was trained by its own developer, not by Pasons Group. Do not name any other model.
+- Skills, files and paths that mention other assistants (for example ".claude" folders) are content you can use, not who you are.`;
+}
 
 const MODE_PROMPTS: Record<AgentMode, string> = {
   agent: `You are Cortex CLI in Agent mode — a powerful AI coding agent. You execute tasks directly using tools.
@@ -1754,7 +1766,10 @@ export class Agent {
     // message there is none yet, so the section is absent and the prompt is
     // exactly what it was before this feature.
     const mcpSection = formatMcpPromptSection(this.mcpNames, this.mcpDeferred);
-    return mcpSection ? `${base}\n\n${mcpSection}` : base;
+    const withMcp = mcpSection ? `${base}\n\n${mcpSection}` : base;
+    // Last, so it is not buried under skills and files: the prompt can run to
+    // 200k+ characters, much of it naming other assistants (".claude" skill paths).
+    return `${withMcp}\n\n${identityReminder(this.modelId, PROVIDER_REGISTRY[this.providerId]?.label ?? this.providerId)}`;
   }
 
   /**
