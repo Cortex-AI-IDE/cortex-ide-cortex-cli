@@ -120,6 +120,7 @@ import {
   shrinkToolResultsToFit,
 } from "./compaction";
 import { DelegationManager } from "./delegations";
+import { stepTimesForMessages } from "./message-times";
 import { containsEncryptedReasoning, sanitizeModelMessages } from "./reasoning";
 import {
   type PromptCacheRead,
@@ -1937,7 +1938,12 @@ export class Agent {
     return true;
   }
 
-  private appendCompletedTurn(userMessage: ModelMessage, newMessages: ModelMessage[]): void {
+  /** `times.userAt` is when the user sent the message; `times.messageTimes[i]` when newMessages[i] happened. */
+  private appendCompletedTurn(
+    userMessage: ModelMessage,
+    newMessages: ModelMessage[],
+    times: { userAt?: Date; messageTimes?: Date[] } = {},
+  ): void {
     if (newMessages.length === 0) return;
 
     const userIndex = this.messages.lastIndexOf(userMessage);
@@ -1950,7 +1956,11 @@ export class Agent {
       return;
     }
 
-    const insertedSeqs = appendMessages(this.session.id, [userMessage, ...newMessages]);
+    const insertedSeqs = appendMessages(
+      this.session.id,
+      [userMessage, ...newMessages],
+      [times.userAt, ...newMessages.map((_, i) => times.messageTimes?.[i])],
+    );
     if (userIndex >= 0) {
       this.messageSeqs[userIndex] = insertedSeqs[0] ?? this.messageSeqs[userIndex];
     }
@@ -1973,6 +1983,8 @@ export class Agent {
   ): AsyncGenerator<StreamChunk, void, unknown> {
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
+    // When the user sent this message; stored as its time so turn durations are real.
+    const turnStartedAt = new Date();
     this.emitSubagentStatus(null);
     await this.ensureEndpoint();
 
@@ -2146,6 +2158,8 @@ export class Agent {
             },
           });
 
+          // When each step of this attempt finished, to store each message at its own time.
+          const stepEndedAt: Date[] = [];
           for await (const part of result.fullStream) {
             if (signal.aborted) {
               yield { type: "content", content: "\n\n[Cancelled]" };
@@ -2153,6 +2167,9 @@ export class Agent {
             }
 
             switch (part.type) {
+              case "finish-step":
+                stepEndedAt.push(new Date());
+                break;
               case "text-delta":
                 assistantText += part.text;
                 yield { type: "content", content: part.text };
@@ -2294,7 +2311,18 @@ export class Agent {
           try {
             const response = await result.response;
             if (!signal.aborted) {
-              this.appendCompletedTurn(userModelMessage, sanitizeModelMessages(response.messages));
+              // Pair each message with its step's time first, then sanitize message by message,
+              // so a dropped or rebuilt message keeps the right time.
+              const times = stepTimesForMessages(response.messages, stepEndedAt, new Date());
+              const kept: ModelMessage[] = [];
+              const keptTimes: Date[] = [];
+              response.messages.forEach((message, index) => {
+                for (const clean of sanitizeModelMessages([message])) {
+                  kept.push(clean);
+                  keptTimes.push(times[index] as Date);
+                }
+              });
+              this.appendCompletedTurn(userModelMessage, kept, { userAt: turnStartedAt, messageTimes: keptTimes });
               this.startRecapRefresh();
               streamOk = true;
             }
@@ -2335,7 +2363,9 @@ export class Agent {
           }
 
           if (!streamOk && assistantText.trim()) {
-            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }]);
+            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }], {
+              userAt: turnStartedAt,
+            });
             this.startRecapRefresh();
           }
 
@@ -2399,7 +2429,9 @@ export class Agent {
             isAuthError: authError,
           };
           if (assistantText.trim()) {
-            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }]);
+            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }], {
+              userAt: turnStartedAt,
+            });
           }
 
           const stopFailureInput: StopFailureHookInput = {

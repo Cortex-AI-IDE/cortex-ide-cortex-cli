@@ -110,7 +110,17 @@ export function getNextMessageSequence(sessionId: string): number {
   return getNextSequence(getDatabase(), sessionId);
 }
 
-export function appendMessages(sessionId: string, messages: ModelMessage[]): number[] {
+/**
+ * Store `messages` in order. `createdAt[i]`, when given, is when message i
+ * happened; otherwise it is stamped with the time of this call. A turn is
+ * written in one call after it finishes, so without real times every message
+ * of the turn would share one timestamp.
+ */
+export function appendMessages(
+  sessionId: string,
+  messages: ModelMessage[],
+  createdAt?: (Date | undefined)[],
+): number[] {
   if (messages.length === 0) return [];
 
   const insertedSeqs: number[] = [];
@@ -147,9 +157,9 @@ export function appendMessages(sessionId: string, messages: ModelMessage[]): num
 
     messages.forEach((message, index) => {
       const seq = nextSeq + index;
-      const createdAt = new Date().toISOString();
+      const createdAtIso = (createdAt?.[index] ?? new Date()).toISOString();
       insertedSeqs.push(seq);
-      insertMessage.run(sessionId, seq, message.role, JSON.stringify(message), createdAt);
+      insertMessage.run(sessionId, seq, message.role, JSON.stringify(message), createdAtIso);
 
       if (message.role === "assistant" && Array.isArray(message.content)) {
         for (const part of message.content) {
@@ -161,14 +171,14 @@ export function appendMessages(sessionId: string, messages: ModelMessage[]): num
             part.toolName,
             JSON.stringify(part.input ?? {}),
             "completed",
-            createdAt,
-            createdAt,
+            createdAtIso,
+            createdAtIso,
           );
           updateToolCall.run(
             part.toolName,
             JSON.stringify(part.input ?? {}),
             "completed",
-            createdAt,
+            createdAtIso,
             sessionId,
             part.toolCallId,
           );
@@ -180,7 +190,16 @@ export function appendMessages(sessionId: string, messages: ModelMessage[]): num
           if (part.type !== "tool-result") continue;
           let toolCall = selectToolCall.get(sessionId, part.toolCallId) as StoredToolCallRow | undefined;
           if (!toolCall) {
-            insertToolCall.run(sessionId, seq, part.toolCallId, part.toolName, "{}", "completed", createdAt, createdAt);
+            insertToolCall.run(
+              sessionId,
+              seq,
+              part.toolCallId,
+              part.toolName,
+              "{}",
+              "completed",
+              createdAtIso,
+              createdAtIso,
+            );
             toolCall = selectToolCall.get(sessionId, part.toolCallId) as StoredToolCallRow | undefined;
           }
           if (!toolCall) continue;
@@ -191,7 +210,7 @@ export function appendMessages(sessionId: string, messages: ModelMessage[]): num
             getOutputKind(part.output),
             JSON.stringify(extracted ?? part.output),
             extracted ? Number(extracted.success) : Number(isOutputSuccess(part.output)),
-            createdAt,
+            createdAtIso,
           );
         }
       }
