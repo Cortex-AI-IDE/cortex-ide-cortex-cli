@@ -9,6 +9,7 @@
  */
 
 import type { ToolResult } from "../types/index";
+import { assertPublicFetchUrl } from "../utils/url-guard";
 
 export interface WebResult {
   title: string;
@@ -288,20 +289,37 @@ export async function webFetch(
     url = `https://${url}`;
   }
   try {
-    const res = await timedFetch(
-      options.fetchImpl ?? fetch,
-      url,
-      {
-        headers: {
-          "User-Agent": BROWSER_UA,
-          Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5",
-          "Accept-Language": "en-US,en;q=0.9",
+    let current = await assertPublicFetchUrl(url);
+    let requestUrl = url;
+    let res: Response | undefined;
+    // Follow redirects manually so every hop is re-validated against the
+    // private-address guard; redirect:"follow" would let a public URL bounce
+    // to an internal one.
+    for (let hop = 0; hop < 5; hop++) {
+      res = await timedFetch(
+        options.fetchImpl ?? fetch,
+        requestUrl,
+        {
+          headers: {
+            "User-Agent": BROWSER_UA,
+            Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5",
+            "Accept-Language": "en-US,en;q=0.9",
+          },
+          redirect: "manual",
         },
-        redirect: "follow",
-      },
-      FETCH_TIMEOUT_MS,
-      options.signal,
-    );
+        FETCH_TIMEOUT_MS,
+        options.signal,
+      );
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) break;
+        current = await assertPublicFetchUrl(new URL(location, current).href);
+        requestUrl = current.href;
+        continue;
+      }
+      break;
+    }
+    if (!res) return { success: false, error: `Failed to fetch ${url}: no response.` };
     if (!res.ok) return { success: false, error: `Failed to fetch ${url}: HTTP ${res.status}` };
     const type = (res.headers.get("content-type") ?? "").toLowerCase();
     const isText = !type || /text\/|json|xml|javascript/.test(type);
@@ -318,7 +336,7 @@ export async function webFetch(
       content.length > FETCH_MAX_CHARS
         ? `${content.slice(0, FETCH_MAX_CHARS)}\n\n[truncated at ${FETCH_MAX_CHARS} characters]`
         : content;
-    const finalUrl = res.url || url;
+    const finalUrl = res.url || requestUrl;
     return { success: true, output: `${title ? `# ${title}\n` : ""}${finalUrl}\n\n${clipped}` };
   } catch (err) {
     if (options.signal?.aborted) return { success: false, error: "Web fetch was cancelled." };

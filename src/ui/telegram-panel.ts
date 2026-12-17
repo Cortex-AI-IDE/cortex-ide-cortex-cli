@@ -90,7 +90,7 @@ export function buildTelegramPanelRows(
       value: pairing ? pairing.code : paired ? `${paired} chat${paired === 1 ? "" : "s"} paired` : "Not paired",
       description: pairing
         ? `Send /pair ${pairing.code} to ${status?.botUsername ? `@${status.botUsername}` : "your bot"}. ${describePairingCode(pairing, now)} Enter makes a new code.`
-        : "Makes a code; send /pair CODE to your bot from the phone to link that chat to this computer.",
+        : "Makes a code; send /pair CODE to your bot from the phone to link that chat to this computer. Note: an approved user's group messages also run turns, and replies go to the whole group — use a DM for private work.",
       kind: "action",
     },
     {

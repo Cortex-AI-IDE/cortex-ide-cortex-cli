@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FETCH_MAX_CHARS, htmlToText, parseDuckDuckGoHtml, webFetch, webSearch } from "./web";
 
+// Keep fetch tests hermetic: the SSRF guard resolves hostnames before fetching.
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+
 const DDG_HTML = `
 <div class="result results_links results_links_deep web-result">
   <h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fbun.sh%2Fdocs&amp;rut=abc">Bun <b>Docs</b></a></h2>
@@ -100,6 +105,21 @@ describe("webFetch", () => {
     const result = await webFetch("x.dev", { fetchImpl });
     expect(fetchImpl.mock.calls[0][0]).toBe("https://x.dev");
     expect(result).toEqual({ success: true, output: "# Hello\nhttps://x.dev/\n\nWorld" });
+  });
+
+  it("refuses cloud metadata and LAN addresses", async () => {
+    const result = await webFetch("http://169.254.169.254/latest/meta-data/");
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/private/);
+  });
+
+  it("refuses a redirect into a private address", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(new Response("", { status: 302, headers: { location: "http://10.0.0.5/" } }));
+    const result = await webFetch("https://93.184.216.34/", { fetchImpl });
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/private/);
   });
 
   it("refuses non-http schemes and binary content, and caps long pages", async () => {

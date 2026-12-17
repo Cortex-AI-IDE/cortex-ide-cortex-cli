@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { pairingLockRemaining, recordPairingFailure } from "../utils/pairing-throttle";
 import { loadUserSettings, type SlackPairingCode, saveUserSettings } from "../utils/settings";
 
 /**
@@ -89,7 +90,16 @@ export function redeemPairingCode(code: string, userId: string, channelId: strin
   if (pairing.expiresAt <= now) {
     return { ok: false, error: "That code has expired. Show a new one in Cortex CLI (/slack)." };
   }
+  const lockMs = pairingLockRemaining(pairing, now);
+  if (lockMs > 0) {
+    return {
+      ok: false,
+      error: `Too many pairing attempts. Try again in ${Math.ceil(lockMs / 60_000)} minutes.`,
+    };
+  }
   if (given !== pairing.code) {
+    const throttle = recordPairingFailure(pairing, now);
+    saveUserSettings({ slack: { ...settings.slack, pairing: { ...pairing, ...throttle } } });
     return { ok: false, error: "That code does not match. Check the code shown in Cortex CLI (/slack)." };
   }
 
@@ -100,7 +110,7 @@ export function redeemPairingCode(code: string, userId: string, channelId: strin
       ...settings.slack,
       approvedUserIds: [...approved],
       dmByUserId: { ...settings.slack?.dmByUserId, [userId]: channelId },
-      pairing: pairing.reusable ? pairing : undefined,
+      pairing: pairing.reusable ? { ...pairing, failedAttempts: 0, lockedUntil: 0 } : undefined,
     },
   });
   return { ok: true, userId, channelId };

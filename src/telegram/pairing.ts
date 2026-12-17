@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { pairingLockRemaining, recordPairingFailure } from "../utils/pairing-throttle";
 import { loadUserSettings, saveUserSettings, type TelegramPairingCode } from "../utils/settings";
 
 /**
@@ -87,7 +88,16 @@ export function redeemPairingCode(code: string, userId: number, now = Date.now()
   if (pairing.expiresAt <= now) {
     return { ok: false, error: "That code has expired. Show a new one in Cortex CLI (/telegram)." };
   }
+  const lockMs = pairingLockRemaining(pairing, now);
+  if (lockMs > 0) {
+    return {
+      ok: false,
+      error: `Too many pairing attempts. Try again in ${Math.ceil(lockMs / 60_000)} minutes.`,
+    };
+  }
   if (given !== pairing.code) {
+    const throttle = recordPairingFailure(pairing, now);
+    saveUserSettings({ telegram: { ...settings.telegram, pairing: { ...pairing, ...throttle } } });
     return { ok: false, error: "That code does not match. Check the code shown in Cortex CLI (/telegram)." };
   }
   const approved = new Set(settings.telegram?.approvedUserIds ?? []);
@@ -96,7 +106,7 @@ export function redeemPairingCode(code: string, userId: number, now = Date.now()
     telegram: {
       ...settings.telegram,
       approvedUserIds: [...approved],
-      pairing: pairing.reusable ? pairing : undefined,
+      pairing: pairing.reusable ? { ...pairing, failedAttempts: 0, lockedUntil: 0 } : undefined,
     },
   });
   return { ok: true, userId };

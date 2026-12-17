@@ -113,6 +113,10 @@ export interface TelegramPairingCode {
   expiresAt: number;
   /** Keep working after the first pairing, until it expires. */
   reusable: boolean;
+  /** Wrong-code counter for the brute-force throttle. */
+  failedAttempts?: number;
+  /** Epoch milliseconds; pairing is locked until then. */
+  lockedUntil?: number;
 }
 
 export interface TelegramNotificationSettings {
@@ -177,6 +181,10 @@ export interface SlackPairingCode {
   expiresAt: number;
   /** Keep working after the first pairing, until it expires. */
   reusable: boolean;
+  /** Wrong-code counter for the brute-force throttle. */
+  failedAttempts?: number;
+  /** Epoch milliseconds; pairing is locked until then. */
+  lockedUntil?: number;
 }
 
 export type McpRemoteTransport = "http" | "sse";
