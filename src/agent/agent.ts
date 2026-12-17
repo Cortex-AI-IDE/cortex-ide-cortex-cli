@@ -26,7 +26,14 @@ import {
   resolveModelRuntime,
 } from "../llm/client";
 import { getModelInfo, normalizeModelId } from "../llm/models";
-import { canRetryTurn, delay as retryDelay, retryDelayMs, retryNotice, STREAM_MAX_RETRIES } from "../llm/retry";
+import {
+  canReplayOverflow,
+  canRetryTurn,
+  delay as retryDelay,
+  retryDelayMs,
+  retryNotice,
+  STREAM_MAX_RETRIES,
+} from "../llm/retry";
 import { createTools } from "../llm/tools";
 import { shutdownWorkspaceLspManager } from "../lsp/runtime";
 import { formatMcpPromptSection, planMcpTools, searchMcpTools } from "../mcp/defer";
@@ -2304,11 +2311,16 @@ export class Agent {
                 // The overflow arrives here, not as a throw; result.response then fails
                 // with "No output generated", which the throw-path check never matches.
                 if (
-                  !attemptedOverflowRecovery &&
-                  finishedSteps === 0 &&
-                  !assistantText.trim() &&
-                  modelInfo &&
-                  isContextLimitError(part.error)
+                  canReplayOverflow(
+                    {
+                      attempted: attemptedOverflowRecovery,
+                      finishedSteps,
+                      toolCalls: activeToolCalls.length,
+                      assistantText,
+                      hasModelInfo: Boolean(modelInfo),
+                    },
+                    part.error,
+                  )
                 ) {
                   overflowInStream = true;
                   break;
@@ -2399,10 +2411,16 @@ export class Agent {
             }
           } catch (responseError: unknown) {
             if (
-              !attemptedOverflowRecovery &&
-              !assistantText.trim() &&
-              modelInfo &&
-              isContextLimitError(responseError)
+              canReplayOverflow(
+                {
+                  attempted: attemptedOverflowRecovery,
+                  finishedSteps,
+                  toolCalls: activeToolCalls.length,
+                  assistantText,
+                  hasModelInfo: Boolean(modelInfo),
+                },
+                responseError,
+              )
             ) {
               attemptedOverflowRecovery = true;
               continue;
@@ -2467,7 +2485,18 @@ export class Agent {
             continue;
           }
 
-          if (!attemptedOverflowRecovery && !assistantText.trim() && modelInfo && isContextLimitError(err)) {
+          if (
+            canReplayOverflow(
+              {
+                attempted: attemptedOverflowRecovery,
+                finishedSteps,
+                toolCalls: activeToolCalls.length,
+                assistantText,
+                hasModelInfo: Boolean(modelInfo),
+              },
+              err,
+            )
+          ) {
             attemptedOverflowRecovery = true;
             continue;
           }
@@ -2805,11 +2834,6 @@ function combineAbortSignals(...signals: Array<AbortSignal | undefined>): AbortS
 
 /** Tokens of recent conversation `/compact` keeps verbatim (automatic compaction keeps more). */
 const MANUAL_COMPACT_KEEP_TOKENS = 4_000;
-
-function isContextLimitError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /(context|token|prompt).*(limit|length|large|window|overflow)|too many tokens|maximum context/i.test(message);
-}
 
 function isAuthenticationError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
