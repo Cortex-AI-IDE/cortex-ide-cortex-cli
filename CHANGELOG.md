@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.37] - 2026-12-17
+
+### Security
+- MCP servers defined by a project's own files (`.cortex/mcp.json`, `.mcp.json`, `.cursor/mcp.json`) no longer run just because you opened the folder. Each one needs an explicit approval, remembered per workspace and fingerprinted over its command/URL/env, so a changed definition asks again. Interactive sessions list the pending servers and ask once; headless, scheduled, and bridge runs skip unapproved servers and say so on the first turn. Your own `~/.cortex/mcp.json` servers are unaffected.
+- A project's `.cortex/cli/settings.json` can now only tighten the sandbox, never loosen it: it cannot turn off a sandbox you chose, enable network access or host-browser commands you did not opt into, add port forwards or secret mappings, or widen your allowed-host list. Guest-contained fields (checkpoint, shell init, resource caps downward) still apply.
+- Sandbox hardening in the bash tool: settings values interpolated into the sandbox wrapper are shell-quoted (a repo file could previously inject host commands through `allowedHosts`/`from`/secrets); the host-browser allowlist no longer lets a second command ride along after a newline, `&`, or process substitution, or match a binary that merely starts with a safe name; and the git mutation guard checks every segment of a compound command, so `git status && git push` is blocked.
+- `web_fetch` refuses private and reserved addresses (cloud metadata first among them) and re-validates every redirect hop, so a public URL cannot bounce the fetch into internal services. Loopback stays allowed — checking your own dev server is a normal workflow.
+- Telegram and Slack pairing locks for 15 minutes after 5 wrong codes, so a code cannot be ground down for its whole lifetime; a successful pairing clears the counter.
+- Schedule records are written 0600 (they can contain sensitive instructions).
+
+### Fixed
+- Process warnings no longer paint over the input area mid-session: while interactive, Node/Bun warnings are routed to the log, and the renderer's resize-listener cap is lifted so a long transcript of diffs no longer triggers `MaxListenersExceededWarning`.
+- Context-overflow recovery can no longer replay a turn after tools already ran. All three recovery sites now require that nothing was shown and no tool ran, so a mid-turn overflow cannot re-issue the same writes and shell commands.
+- A turn that fails mid-way keeps its tool history: the next turn knows which edits and commands already happened instead of silently redoing them. Partial tool calls without results are dropped so history never orphans a tool call.
+- Timed-out commands kill the whole process tree, not just the shell — a timed-out `sleep` or dev server no longer survives as an orphan — and the result says it timed out. The same tree-kill now backs cancellation, hooks, and LSP shutdown.
+- A provider that goes silent during a delegated sub-agent task no longer hangs the whole turn: sub-agent streams get their own stall watchdog (the parent's disarms while a tool is pending).
+- The desktop helper (`agent-desktop`) times out after 60 s instead of hanging the tool call.
+- Headless JSON mode emits the partial streamed text before the error event; previously a failed step's text was lost.
+- `--max-tool-rounds` rejects 0, negatives, fractions, and garbage with a clear error instead of silently falling back to 400.
+- `cd dir && rest` works like a shell: the directory changes and the rest runs there. Other `cd` compounds run in the shell instead of failing with a path error.
+- The schedule daemon cannot be spawned twice by concurrent starts (exclusive start lock), and a pidfile whose PID was reused by an unrelated process is detected as stale instead of being reported as the daemon — or killed as it.
+
+### Changed
+- Structural cleanup, no behavior change: the desktop tool registrations, input helpers, shared pairing mechanics, MCP config parsing, the tool-view chain, and the whole modal cluster moved out of the giant files into dedicated modules (`llm/computer-tools.ts`, `ui/input-helpers.ts`, `utils/channel-pairing.ts`, `utils/mcp-config.ts`, `ui/transcript-views.tsx`, `ui/modals.tsx`). `app.tsx` drops from 7,746 to 6,188 lines.
+- Test coverage of the riskiest modules closed (grep tool, account auth store, storage database, agent-loop failure paths) and the coverage ratchet raised from 59/49/63/60 to 68/58/71/70; the suite is now 158 files / 1,334 tests.
+- The shared CLI/Desktop state files document their last-writer-wins concurrency contract; the dead `hasAnsi` export was removed.
+
 ## [1.1.36] - 2026-12-17
 
 ### Fixed
