@@ -34,13 +34,22 @@ export function syntaxStyleFor(t: Theme, owner: NativeResourceOwner): SyntaxStyl
       "markup.heading.1": { fg: RGBA.fromHex(t.mdHeading), bold: true },
       "markup.heading.2": { fg: RGBA.fromHex(t.mdHeading), bold: true },
       "markup.heading.3": { fg: RGBA.fromHex(t.mdHeading), bold: true },
+      // OpenTUI 0.9 names bold "markup.strong"; "markup.bold" stays for other grammars.
+      "markup.strong": { fg: RGBA.fromHex(t.mdBold), bold: true },
       "markup.bold": { fg: RGBA.fromHex(t.mdBold), bold: true },
       "markup.italic": { fg: RGBA.fromHex(t.mdItalic), italic: true },
-      "markup.raw": { fg: RGBA.fromHex(t.mdCode) },
+      "markup.strikethrough": { fg: RGBA.fromHex(t.textMuted), dim: true },
+      // An inline code chip, unless the theme gives it the page colour (Classic): then no fill, so it
+      // reads the same on raised surfaces too.
+      "markup.raw":
+        t.mdCodeInlineBg === t.background
+          ? { fg: RGBA.fromHex(t.mdCode) }
+          : { fg: RGBA.fromHex(t.mdCode), bg: RGBA.fromHex(t.mdCodeInlineBg) },
       "markup.link": { fg: RGBA.fromHex(t.mdLink), underline: true },
-      "markup.link.label": { fg: RGBA.fromHex(t.mdLinkText) },
+      "markup.link.url": { fg: RGBA.fromHex(t.mdLink), underline: true },
+      "markup.link.label": { fg: RGBA.fromHex(t.mdLinkText), underline: true },
       "markup.list": { fg: RGBA.fromHex(t.mdListBullet) },
-      "markup.quote": { fg: RGBA.fromHex(t.mdItalic), italic: true },
+      "markup.quote": { fg: RGBA.fromHex(t.mdQuote), italic: true },
       "markup.separator": { fg: RGBA.fromHex(t.mdHr) },
       code: { fg: RGBA.fromHex(t.mdCodeBlockFg), bg: RGBA.fromHex(t.mdCodeBlockBg) },
       keyword: { fg: RGBA.fromHex(t.synKeyword) },

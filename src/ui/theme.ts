@@ -1,5 +1,5 @@
 import { mixOklab } from "./color/oklab";
-import { type Palette, type Tokens, tokensFrom } from "./color/tokens";
+import { type Palette, scale, step, type Tokens, tokensFrom } from "./color/tokens";
 
 /** The original hand-tuned Cortex theme on pure black, kept as "Cortex Classic". */
 export const classic = {
@@ -50,6 +50,10 @@ export const classic = {
   mdLinkText: "#d4a0d4",
   mdHr: "#333333",
   mdListBullet: "#666666",
+  // Added with the Phase 3 markdown renderer; chosen so Classic looks as before.
+  mdCodeInlineBg: "#000000",
+  mdQuote: "#e5c07b",
+  mdHeadingBar: "#5c9cf5",
   synKeyword: "#c678dd",
   synString: "#98c379",
   synFunction: "#61afef",
@@ -120,16 +124,21 @@ function fromPalette(p: Palette): Theme {
     diffHeaderFg: p.fgDim,
     diffSeparator: p.surface,
     diffSeparatorFg: p.muted,
-    mdHeading: p.fg,
-    mdBold: p.orange,
-    mdItalic: p.yellow,
-    mdCode: p.green,
-    mdCodeBlockBg: p.bgAlt,
-    mdCodeBlockFg: p.fg,
-    mdLink: p.blue,
-    mdLinkText: p.purple,
-    mdHr: p.border,
-    mdListBullet: p.muted,
+    // Prose stays in the text colour: bold and italic are carried by weight and
+    // slant, not by hue, so a reply reads as one voice (docs/plans/tui-design-v2-plan.md §2.2).
+    mdHeading: k.text.base,
+    mdBold: k.text.base,
+    mdItalic: k.text.base,
+    mdCode: step(scale(p.str, p.bg, p.fg), 9, 2),
+    mdCodeInlineBg: k.background.raised.base,
+    mdCodeBlockBg: k.background.raised.base,
+    mdCodeBlockFg: k.text.base,
+    mdLink: k.text.faint,
+    mdLinkText: p.accent,
+    mdHr: k.border.base,
+    mdListBullet: k.text.faint,
+    mdQuote: k.text.muted,
+    mdHeadingBar: p.accent,
     synKeyword: p.kw,
     synString: p.str,
     synFunction: p.fn,
