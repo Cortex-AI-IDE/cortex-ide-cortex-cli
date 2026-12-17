@@ -271,6 +271,8 @@ export interface UserSettings {
   defaultModel?: string;
   /** `/theme` choice, an id from ui/theme.ts THEME_OPTIONS. */
   colorTheme?: string;
+  /** `false` turns off UI motion (fades, shimmer, spinner movement). Unset means on. */
+  animations?: boolean;
   recapsEnabled?: boolean;
   resumeLatest?: boolean;
   sandboxMode?: SandboxMode;

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { motionSupport } from "../motion/enabled.js";
 import { largeSpinnerRows } from "../spinner-draw.js";
 import {
   blendColor,
@@ -42,8 +43,15 @@ function subscribeSpinnerClock(onTick: () => void): () => void {
   };
 }
 
+/** With animations off, spinners hold one still frame and never start the ticker. */
+const subscribeStill = (): (() => void) => () => {};
+
+function clockSubscriber(): (onTick: () => void) => () => void {
+  return motionSupport().animations ? subscribeSpinnerClock : subscribeStill;
+}
+
 function useSpinnerClock(): number {
-  return useSyncExternalStore(subscribeSpinnerClock, () => spinnerNow);
+  return useSyncExternalStore(clockSubscriber(), () => spinnerNow);
 }
 
 /**
@@ -52,7 +60,7 @@ function useSpinnerClock(): number {
  * Object.is, so a tick that would draw the identical frame costs no render.
  */
 function useSpinnerFrame(kind: SpinnerKind): SpinnerFrame {
-  return useSyncExternalStore(subscribeSpinnerClock, () => spinnerFrame(kind, spinnerNow));
+  return useSyncExternalStore(clockSubscriber(), () => spinnerFrame(kind, spinnerNow));
 }
 
 /**
