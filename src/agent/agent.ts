@@ -81,6 +81,7 @@ import type {
 } from "../types/index";
 import { ensureCortexDirs, scratchRulesSection } from "../utils/cortex-dirs";
 import { loadCustomInstructions } from "../utils/instructions";
+import { createLogger } from "../utils/logger";
 import {
   type CustomSubagentConfig,
   getCurrentModel,
@@ -89,6 +90,7 @@ import {
   getProviderId,
   loadMcpServers,
   loadRecapsEnabled,
+  loadUnapprovedProjectMcpServers,
   loadValidSubAgents,
   type SandboxMode,
   type SandboxSettings,
@@ -133,6 +135,8 @@ import {
   withTurnContext,
 } from "./turn-context";
 import { buildVisionUserMessages } from "./vision-input";
+
+const logger = createLogger();
 
 const MAX_TOOL_ROUNDS = 400;
 /** xAI models for the built-in sub-agents; other providers run them on the chat's own model. */
@@ -1747,7 +1751,12 @@ export class Agent {
    */
   warmMcp(): void {
     if (this.mode !== "agent") return;
-    void this.mcpPool.toolSet(loadMcpServers()).catch(() => {});
+    void this.mcpPool.toolSet(loadMcpServers()).catch((err: unknown) => {
+      logger.warn({
+        event: "mcp_warm_failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
   }
 
   /**
@@ -1769,6 +1778,20 @@ export class Agent {
     // Connections stay open for the session (McpPool); only new or changed
     // servers are started, all at once, so a turn no longer waits on them.
     const bundle = await this.mcpPool.toolSet(loadMcpServers());
+    // Unapproved project servers are never spawned; say so on the first turn
+    // instead of silently dropping them.
+    const pendingProject = loadUnapprovedProjectMcpServers();
+    const errors =
+      pendingProject.length > 0
+        ? [
+            ...bundle.errors,
+            `Skipped ${pendingProject.length} unapproved project MCP server(s): ${pendingProject
+              .map((s) => s.id)
+              .join(
+                ", ",
+              )}. They would run on your machine, so Cortex only connects them after you approve them in an interactive session.`,
+          ]
+        : bundle.errors;
     const plan = planMcpTools({
       tools: bundle.tools,
       contextWindow,
@@ -1782,7 +1805,7 @@ export class Agent {
     if (!plan.deferred) {
       return {
         tools: capToolOutputs(plan.tools),
-        errors: bundle.errors,
+        errors,
         close: async () => {},
         deferred: false,
         names: plan.names,
@@ -1819,7 +1842,7 @@ export class Agent {
 
     return {
       tools: capToolOutputs({ ...plan.tools, mcp_tool_search: searchTool }),
-      errors: bundle.errors,
+      errors,
       close: async () => {},
       deferred: true,
       names: plan.names,

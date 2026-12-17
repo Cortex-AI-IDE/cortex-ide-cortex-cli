@@ -33,6 +33,7 @@ import { processAtMentions } from "./utils/at-mentions.js";
 import { deferStartupTask } from "./utils/deferred-task";
 import { runScriptManagedUninstall } from "./utils/install-manager";
 import { createLogger } from "./utils/logger";
+import { approveProjectMcpServers } from "./utils/mcp-trust";
 import { getPerfTrace } from "./utils/perf-trace";
 import {
   cleanApiKey,
@@ -46,6 +47,7 @@ import {
   getSlackBotToken,
   getTelegramBotToken,
   loadResumeLatest,
+  loadUnapprovedProjectMcpServers,
   mergeSandboxSettings,
   type SandboxMode,
   type SandboxSettings,
@@ -306,6 +308,48 @@ async function promptWorkspaceTrust(
   }
 }
 
+/**
+ * Project MCP definitions are repo-committed and would spawn on the host.
+ * Offer an explicit, remembered approval before the first connect; skipping
+ * leaves them disabled (the agent surfaces a warning on the first turn).
+ */
+async function promptProjectMcpApproval(): Promise<void> {
+  const pending = loadUnapprovedProjectMcpServers();
+  if (pending.length === 0) return;
+  if (!process.stdin.isTTY || !process.stderr.isTTY) return;
+
+  const lines = ["", "This folder defines MCP servers that would run on your machine:", ""];
+  for (const server of pending) {
+    const detail =
+      server.transport === "stdio"
+        ? `${server.command ?? ""} ${(server.args ?? []).join(" ")}`.trim()
+        : (server.url ?? server.transport);
+    lines.push(`  ${server.id}: ${detail}`);
+  }
+  lines.push(
+    "",
+    "Approve them for this folder? The answer is saved; a changed command asks again.",
+    "",
+    "  [y] Approve and remember",
+    "  [n] Skip — these servers stay disabled       (default)",
+    "",
+    "Choice [y/N]: ",
+  );
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = await new Promise<string>((resolve) => {
+      rl.question(lines.join("\n"), resolve);
+    });
+    const normalized = answer.trim().toLowerCase();
+    if (normalized === "y" || normalized === "yes") {
+      approveProjectMcpServers(pending);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 async function resolveWorkspaceTrustSandboxMode(sandboxMode: SandboxMode, options: CliOptions): Promise<SandboxMode> {
   if (sandboxMode === "shuru" || hasExplicitSandboxOption(options)) return sandboxMode;
   if (process.env.CORTEX_TRUST_WORKSPACE) return sandboxMode;
@@ -532,6 +576,7 @@ program
 
     const initialMessage = message.length > 0 ? message.join(" ") : undefined;
     config.sandboxMode = await resolveWorkspaceTrustSandboxMode(config.sandboxMode, options);
+    await promptProjectMcpApproval();
     logger.debug({ event: "cli_mode", mode: "interactive", sandboxMode: config.sandboxMode });
     await startInteractive(
       config.apiKey,

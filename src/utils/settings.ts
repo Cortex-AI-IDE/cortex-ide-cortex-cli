@@ -21,6 +21,7 @@ import {
   resolveProviderId,
 } from "../providers/registry";
 import type { AgentMode, ReasoningEffort } from "../types/index";
+import { isProjectMcpServerApproved } from "./mcp-trust";
 import {
   clearSharedSecret,
   readSharedMcp,
@@ -1463,8 +1464,8 @@ function readMcpFile(file: string): Record<string, Record<string, unknown>> {
   }
 }
 
-/** User-level shared MCP plus the project's own files, project winning. */
-function loadProjectMcpServers(): McpServerConfig[] {
+/** The project's own MCP files. These are untrusted: see loadMcpServers. */
+export function loadProjectMcpServers(): McpServerConfig[] {
   const cwd = process.cwd();
   const servers = new Map<string, McpServerConfig>();
   for (const file of [
@@ -1499,8 +1500,21 @@ export function loadMcpServers(): McpServerConfig[] {
     if (!entry || typeof entry !== "object") continue;
     byId.set(id, mcpConfigFromEntry(id, entry, shared.cortex?.servers?.[id]));
   }
-  for (const server of loadProjectMcpServers()) byId.set(server.id, server);
+  // Project definitions are untrusted: only approved servers participate,
+  // so an unapproved override cannot shadow the user's own server either.
+  for (const server of loadProjectMcpServers()) {
+    if (isProjectMcpServerApproved(server)) byId.set(server.id, server);
+  }
   return [...byId.values()];
+}
+
+/**
+ * Enabled project MCP servers that have no approval for this workspace yet.
+ * The interactive CLI offers to approve them; unattended runs skip them and
+ * surface a warning instead of spawning them.
+ */
+export function loadUnapprovedProjectMcpServers(): McpServerConfig[] {
+  return loadProjectMcpServers().filter((server) => server.enabled && !isProjectMcpServerApproved(server));
 }
 
 export function saveMcpServers(servers: McpServerConfig[]): void {
