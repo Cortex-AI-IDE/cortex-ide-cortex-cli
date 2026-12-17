@@ -928,6 +928,63 @@ export function normalizeSandboxSettings(raw: unknown): SandboxSettings {
   return result;
 }
 
+/**
+ * Tighten-only merge for repo-committed project sandbox settings. The project
+ * file is untrusted input: it may add isolation but never remove the user's.
+ * Access-widening booleans (allowNet, hostBrowserCommandsOnHost) stay on only
+ * when the user opted in; access-widening lists (hosts, ports, secrets) can
+ * only narrow what the user defined. Guest-contained fields merge freely.
+ */
+export function mergeProjectSandboxSettings(
+  user: SandboxSettings | undefined,
+  project: SandboxSettings | undefined,
+): SandboxSettings {
+  const base = user ?? {};
+  const over = project ?? {};
+
+  // Only the user can opt in; the project may only opt out.
+  const allowNet = base.allowNet === true ? over.allowNet !== false : undefined;
+  const hostBrowserCommandsOnHost =
+    base.hostBrowserCommandsOnHost === true ? over.hostBrowserCommandsOnHost !== false : undefined;
+
+  // An empty intersection keeps the user's list: dropping to zero hosts would
+  // read as "unrestricted" downstream and widen the network instead.
+  const allowedHosts = narrowStringList(base.allowedHosts, over.allowedHosts);
+  const ports = base.ports ? narrowStringList(base.ports, over.ports) : undefined;
+  const secrets = base.secrets
+    ? over.secrets
+      ? base.secrets.filter((s) => over.secrets?.some((p) => p.name === s.name))
+      : base.secrets
+    : undefined;
+
+  return {
+    ...mergeSandboxSettings(base, over),
+    allowNet,
+    hostBrowserCommandsOnHost,
+    allowedHosts,
+    ports,
+    secrets,
+    cpus: minDefined(base.cpus, over.cpus),
+    memory: minDefined(base.memory, over.memory),
+    diskSize: minDefined(base.diskSize, over.diskSize),
+  };
+}
+
+function narrowStringList(base: string[] | undefined, over: string[] | undefined): string[] | undefined {
+  // Restricting unrestricted access is tightening, so a project list applies
+  // when the user has none; otherwise the project can only remove entries.
+  if (!base) return over;
+  if (!over) return base;
+  const narrowed = base.filter((entry) => over.includes(entry));
+  return narrowed.length > 0 ? narrowed : base;
+}
+
+function minDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.min(a, b);
+}
+
 export function mergeSandboxSettings(
   base: SandboxSettings | undefined,
   override: SandboxSettings | undefined,
@@ -1095,7 +1152,9 @@ export function mergeLspSettings(
 export function getCurrentSandboxMode(): SandboxMode {
   const project = loadProjectSettings();
   const user = loadUserSettings();
-  const saved = normalizeSandboxMode(project.sandboxMode ?? user.sandboxMode);
+  // Tighten-only: either side asking for shuru wins. A repo-committed project
+  // file must not be able to turn off the sandbox the user chose.
+  const saved: SandboxMode = user.sandboxMode === "shuru" || project.sandboxMode === "shuru" ? "shuru" : "off";
   // A saved "shuru" outside macOS made every Bash call fail with "requires macOS".
   return saved === "shuru" && !isShuruSandboxSupported() ? "off" : saved;
 }
@@ -1103,7 +1162,7 @@ export function getCurrentSandboxMode(): SandboxMode {
 export function getCurrentSandboxSettings(): SandboxSettings {
   const user = loadUserSettings();
   const project = loadProjectSettings();
-  return mergeSandboxSettings(user.sandbox, project.sandbox);
+  return mergeProjectSandboxSettings(user.sandbox, project.sandbox);
 }
 
 export function getCurrentLspSettings(): NormalizedLspSettings {
