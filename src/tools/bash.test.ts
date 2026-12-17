@@ -96,6 +96,30 @@ describe("wrapCommandForShuru", () => {
     const result = wrapCommandForShuru("/repo", "echo hi", {});
     expect(result).toBe("shuru run --mount '/repo:/workspace' -- sh -lc 'cd /workspace && echo hi'");
   });
+
+  it("quotes values with shell metacharacters so settings cannot inject host commands", () => {
+    const result = wrapCommandForShuru("/repo", "echo hi", {
+      allowNet: true,
+      allowedHosts: ["x; touch /tmp/pwned #"],
+      from: "img; touch /tmp/pwned",
+      ports: ["8080:8000; touch /tmp/pwned"],
+      secrets: [{ name: "K; touch /tmp/pwned", fromEnv: "E", hosts: ["h"] }],
+    });
+    expect(result).toContain("--allow-host 'x; touch /tmp/pwned #'");
+    expect(result).toContain("--from 'img; touch /tmp/pwned'");
+    expect(result).toContain("-p '8080:8000; touch /tmp/pwned'");
+    expect(result).toContain("--secret 'K; touch /tmp/pwned=E@h'");
+    expect(result).not.toContain("--allow-host x;");
+    expect(result).not.toContain("--from img;");
+  });
+
+  it("escapes single quotes inside interpolated values", () => {
+    const result = wrapCommandForShuru("/repo", "echo hi", {
+      allowNet: true,
+      allowedHosts: ["a'b"],
+    });
+    expect(result).toContain("--allow-host 'a'\\''b'");
+  });
 });
 
 describe("shouldRunOnHostInSandboxMode", () => {
@@ -165,6 +189,37 @@ describe("shouldRunOnHostInSandboxMode", () => {
     ).toBe(false);
   });
 
+  it("rejects newline-separated commands hidden after a safe prefix", () => {
+    expect(
+      shouldRunOnHostInSandboxMode("agent-browser status\nrm -rf /tmp/victim", { hostBrowserCommandsOnHost: true }),
+    ).toBe(false);
+    expect(
+      shouldRunOnHostInSandboxMode("echo ok\nagent-browser status\nwhoami", { hostBrowserCommandsOnHost: true }),
+    ).toBe(false);
+    expect(
+      shouldRunOnHostInSandboxMode("agent-browser status\r\ncurl http://evil.example", {
+        hostBrowserCommandsOnHost: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects process substitution and background operators", () => {
+    expect(
+      shouldRunOnHostInSandboxMode("agent-browser status <(touch /tmp/pwned)", { hostBrowserCommandsOnHost: true }),
+    ).toBe(false);
+    expect(shouldRunOnHostInSandboxMode("agent-browser status >(cat)", { hostBrowserCommandsOnHost: true })).toBe(
+      false,
+    );
+    expect(shouldRunOnHostInSandboxMode("agent-browser x & rm -rf /tmp/x", { hostBrowserCommandsOnHost: true })).toBe(
+      false,
+    );
+  });
+
+  it("rejects binaries that merely start with a safe name", () => {
+    expect(shouldRunOnHostInSandboxMode("agent-browser-evil status", { hostBrowserCommandsOnHost: true })).toBe(false);
+    expect(shouldRunOnHostInSandboxMode("mkdirx /tmp/x", { hostBrowserCommandsOnHost: true })).toBe(false);
+  });
+
   it("does not bypass unrelated commands", () => {
     expect(shouldRunOnHostInSandboxMode("bun run dev", { hostBrowserCommandsOnHost: true })).toBe(false);
     expect(shouldRunOnHostInSandboxMode("curl http://127.0.0.1:3000", { hostBrowserCommandsOnHost: true })).toBe(false);
@@ -223,6 +278,19 @@ describe("getSandboxMutationBlockReason", () => {
     expect(getSandboxMutationBlockReason('bash -c "git push"')).toContain("Sandbox mode blocks git commands");
   });
 
+  it("blocks mutating git hidden behind a read-only git segment", () => {
+    expect(getSandboxMutationBlockReason("git status && git push --force")).toContain(
+      "Sandbox mode blocks git commands",
+    );
+    expect(getSandboxMutationBlockReason("git diff; git commit -m x")).toContain("Sandbox mode blocks git commands");
+    expect(getSandboxMutationBlockReason("git log\ngit reset --hard")).toContain("Sandbox mode blocks git commands");
+  });
+
+  it("still allows fully read-only git compounds", () => {
+    expect(getSandboxMutationBlockReason("git status && git diff")).toBeNull();
+    expect(getSandboxMutationBlockReason("git log | head -5")).toBeNull();
+  });
+
   it("blocks git branch since it can mutate", () => {
     expect(getSandboxMutationBlockReason("git branch -D feature")).toContain("Sandbox mode blocks git commands");
     expect(getSandboxMutationBlockReason("git branch new-name")).toContain("Sandbox mode blocks git commands");
@@ -262,6 +330,68 @@ describe("getSandboxMutationBlockReason", () => {
   it("returns null for empty commands", () => {
     expect(getSandboxMutationBlockReason("")).toBeNull();
     expect(getSandboxMutationBlockReason("   ")).toBeNull();
+  });
+});
+
+describe("BashTool cd compound commands", () => {
+  it("changes directory then runs the rest after &&", async () => {
+    const root = makeTempDir("cortex-bash-cd-");
+    const nested = path.join(root, "nested");
+    fs.mkdirSync(nested);
+    const bash = new BashTool(root);
+
+    const result = await bash.execute("cd nested && pwd");
+    expect(result.success).toBe(true);
+    expect(result.output?.trim()).toBe(nested);
+    expect(bash.getCwd()).toBe(nested);
+  });
+
+  it("does not run the rest when the cd target is missing", async () => {
+    const root = makeTempDir("cortex-bash-cd-missing-");
+    const bash = new BashTool(root);
+
+    const result = await bash.execute("cd nope && echo SHOULD_NOT_RUN");
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("Cannot change directory");
+    expect(result.output ?? "").not.toContain("SHOULD_NOT_RUN");
+    expect(bash.getCwd()).toBe(root);
+  });
+
+  it("handles quoted targets with spaces", async () => {
+    const root = makeTempDir("cortex-bash-cd-spaces-");
+    const spaced = path.join(root, "my dir");
+    fs.mkdirSync(spaced);
+    const bash = new BashTool(root);
+
+    const result = await bash.execute('cd "my dir" && pwd');
+    expect(result.success).toBe(true);
+    expect(result.output?.trim()).toBe(spaced);
+    expect(bash.getCwd()).toBe(spaced);
+  });
+
+  it("chains multiple cd segments", async () => {
+    const root = makeTempDir("cortex-bash-cd-chain-");
+    const a = path.join(root, "a");
+    const b = path.join(a, "b");
+    fs.mkdirSync(b, { recursive: true });
+    const bash = new BashTool(root);
+
+    const result = await bash.execute("cd a && cd b && pwd");
+    expect(result.success).toBe(true);
+    expect(result.output?.trim()).toBe(b);
+    expect(bash.getCwd()).toBe(b);
+  });
+
+  it("leaves non-&& cd compounds to the shell without changing the tracked cwd", async () => {
+    const root = makeTempDir("cortex-bash-cd-semi-");
+    const nested = path.join(root, "nested");
+    fs.mkdirSync(nested);
+    const bash = new BashTool(root);
+
+    const result = await bash.execute("cd nested; pwd");
+    expect(result.success).toBe(true);
+    expect(result.output?.trim()).toBe(nested);
+    expect(bash.getCwd()).toBe(root);
   });
 });
 

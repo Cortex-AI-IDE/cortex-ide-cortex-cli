@@ -56,32 +56,37 @@ export class BashTool {
   async execute(command: string, timeout = 30_000, abortSignal?: AbortSignal): Promise<ToolResult> {
     try {
       if (command.startsWith("cd ")) {
-        const dir = command
-          .substring(3)
-          .trim()
-          .replace(/^["']|["']$/g, "");
-        try {
-          const nextCwd = path.resolve(this.cwd, dir);
-          const info = await stat(nextCwd);
-          if (!info.isDirectory()) {
-            return { success: false, error: `Cannot change directory: ${nextCwd} is not a directory` };
+        const compound = splitCdCompound(command);
+        if (compound) {
+          const dir = compound.target.replace(/^["']|["']$/g, "");
+          try {
+            const nextCwd = path.resolve(this.cwd, dir);
+            const info = await stat(nextCwd);
+            if (!info.isDirectory()) {
+              return { success: false, error: `Cannot change directory: ${nextCwd} is not a directory` };
+            }
+            const oldCwd = this.cwd;
+            this.cwd = nextCwd;
+
+            const cwdInput: CwdChangedHookInput = {
+              hook_event_name: "CwdChanged",
+              old_cwd: oldCwd,
+              new_cwd: nextCwd,
+              cwd: nextCwd,
+            };
+            executeEventHooks(cwdInput, nextCwd).catch(() => {});
+
+            // Shell-like `cd dir && rest`: the rest runs in the new directory.
+            if (compound.rest) {
+              return this.execute(compound.rest, timeout, abortSignal);
+            }
+            return { success: true, output: `Changed directory to: ${this.cwd}` };
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            return { success: false, error: `Cannot change directory: ${msg}` };
           }
-          const oldCwd = this.cwd;
-          this.cwd = nextCwd;
-
-          const cwdInput: CwdChangedHookInput = {
-            hook_event_name: "CwdChanged",
-            old_cwd: oldCwd,
-            new_cwd: nextCwd,
-            cwd: nextCwd,
-          };
-          executeEventHooks(cwdInput, nextCwd).catch(() => {});
-
-          return { success: true, output: `Changed directory to: ${this.cwd}` };
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          return { success: false, error: `Cannot change directory: ${msg}` };
         }
+        // Other cd compounds fall through to the shell unchanged.
       }
 
       if (abortSignal?.aborted) {
@@ -483,22 +488,22 @@ function formatAge(start: Date): string {
 export function wrapCommandForShuru(cwd: string, command: string, settings: SandboxSettings = {}): string {
   const parts: string[] = ["shuru", "run"];
 
-  if (settings.cpus) parts.push("--cpus", String(settings.cpus));
-  if (settings.memory) parts.push("--memory", String(settings.memory));
-  if (settings.diskSize) parts.push("--disk-size", String(settings.diskSize));
+  if (settings.cpus) parts.push("--cpus", quoteIfNeeded(String(settings.cpus)));
+  if (settings.memory) parts.push("--memory", quoteIfNeeded(String(settings.memory)));
+  if (settings.diskSize) parts.push("--disk-size", quoteIfNeeded(String(settings.diskSize)));
   if (settings.allowNet) parts.push("--allow-net");
   if (settings.allowedHosts) {
-    for (const host of settings.allowedHosts) parts.push("--allow-host", host);
+    for (const host of settings.allowedHosts) parts.push("--allow-host", quoteIfNeeded(host));
   }
   if (settings.ports) {
-    for (const port of settings.ports) parts.push("-p", port);
+    for (const port of settings.ports) parts.push("-p", quoteIfNeeded(port));
   }
   if (settings.secrets) {
     for (const s of settings.secrets) {
-      parts.push("--secret", `${s.name}=${s.fromEnv}@${s.hosts.join(",")}`);
+      parts.push("--secret", quoteIfNeeded(`${s.name}=${s.fromEnv}@${s.hosts.join(",")}`));
     }
   }
-  if (settings.from) parts.push("--from", settings.from);
+  if (settings.from) parts.push("--from", quoteIfNeeded(settings.from));
 
   const mountArg = `${cwd}:/workspace`;
   parts.push("--mount", shellQuote(mountArg));
@@ -515,8 +520,15 @@ export function wrapCommandForShuru(cwd: string, command: string, settings: Sand
   return parts.join(" ");
 }
 
+// Each alternative must match its WHOLE segment: a prefix match would let
+// `agent-browser status\nrm -rf ~` or `agent-browser-evil` ride along on host.
 const HOST_SAFE_SEGMENT_RE =
-  /^\s*(?:(?:npx(?:\s+-y)?|bunx)\s+)?agent-browser\b|^\s*mkdir\s|^\s*sleep\s|^\s*echo\s|^\s*true\s*$|^\s*$/;
+  /^\s*(?:(?:(?:npx(?:\s+-y)?|bunx)\s+)?agent-browser|mkdir|sleep|echo)(?:\s.*)?$|^\s*true\s*$|^\s*$/;
+
+/** Split on every shell control operator, newlines included, so no segment hides a second command. */
+function splitShellSegments(command: string): string[] {
+  return command.split(/\s*(?:&&|\|\||;|>>?|\||&|\n|\r)\s*/);
+}
 
 export function shouldRunOnHostInSandboxMode(command: string, settings: SandboxSettings = {}): boolean {
   if (!settings.hostBrowserCommandsOnHost) {
@@ -525,10 +537,11 @@ export function shouldRunOnHostInSandboxMode(command: string, settings: SandboxS
   if (!/\bagent-browser\b/.test(command)) {
     return false;
   }
-  if (/\$\(|`/.test(command)) {
+  // Command substitution in any form: $(...), backticks, <(...), >(...).
+  if (/\$\(|`|<\(|>\(/.test(command)) {
     return false;
   }
-  const segments = command.split(/\s*(?:&&|\|\||;|\|[^|]|>>?)\s*/);
+  const segments = splitShellSegments(command);
   return segments.every((segment) => HOST_SAFE_SEGMENT_RE.test(segment));
 }
 
@@ -556,6 +569,43 @@ export function wrapHostBrowserCommand(command: string): string {
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+// Bare words made only of these characters cannot alter shell parsing; anything
+// else (spaces, ;, |, &, $, quotes, ...) must be single-quoted. Settings values
+// can come from repo-committed project files, so they are untrusted input.
+const BARE_WORD_RE = /^[A-Za-z0-9_./:@=,-]+$/;
+
+function quoteIfNeeded(value: string): string {
+  return BARE_WORD_RE.test(value) ? value : shellQuote(value);
+}
+
+/**
+ * Parse `cd <target>` and `cd <target> && <rest>` (quote-aware). Returns null
+ * for other compounds (`cd x; y`, pipes, ...) so the shell runs the whole line
+ * and the cd applies only within that invocation.
+ */
+function splitCdCompound(command: string): { target: string; rest: string } | null {
+  const body = command.slice(3);
+  let quote: string | null = null;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "&" && body[i + 1] === "&") {
+      return { target: body.slice(0, i).trim(), rest: body.slice(i + 2).trim() };
+    }
+    if (ch === ";" || ch === "|" || ch === "&" || ch === "\n" || ch === "\r") {
+      return null;
+    }
+  }
+  return { target: body.trim(), rest: "" };
 }
 
 function shellPathForScript(value: string): string {
@@ -603,6 +653,18 @@ function getSandboxUnsupportedReason(): string | null {
 export function getSandboxMutationBlockReason(command: string, settings: SandboxSettings = {}): string | null {
   const trimmed = command.trim();
   if (!trimmed) return null;
+
+  // Check every segment: `git status && git push` must not pass on the
+  // strength of its read-only first half.
+  for (const segment of splitShellSegments(trimmed)) {
+    const reason = mutationBlockReasonForSegment(segment, settings);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+function mutationBlockReasonForSegment(trimmed: string, settings: SandboxSettings): string | null {
+  if (!trimmed.trim()) return null;
 
   if (/\bgit\s+/.test(trimmed) && !/\bgit\s+(status|diff|log|show|rev-parse|grep|ls-files)\b/.test(trimmed)) {
     return [
