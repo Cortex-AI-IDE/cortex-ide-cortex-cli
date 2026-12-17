@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.34] - 2026-12-17
+
+### Added
+- A new default theme, **Cortex** ("Graphite & Synapse"), built on a perceptual OKLab colour system: every derived tint (diff rows, dim text, chips, rails) mixes in OKLab so it keeps its hue in all themes, and each hue carries a 12-step scale with semantic roles (text, raised surfaces, accent, signal, feedback, syntax). Text measures 14.7:1 against the background, muted 6.2:1, accent 8.6:1, and derived text colours keep a 4.5:1 WCAG floor, so inline code chips and links pass in every theme. The previous default stays available unchanged as **Cortex Classic**; prompt-mode colours (Agent, Plan, Ask) come from the theme, and `/theme` previews cross-fade.
+- Motion through the transcript, behind one switch (`CORTEX_NO_ANIMATION=1` or `animations: false` in user settings): new blocks fade in over 200 ms while streaming, busy labels shimmer, a turn rail runs down the agent rows with an accent band conducting while the agent works and a glow once when the turn finishes (played on the last footer only, so reopening a session plays none), selection highlights and `/theme` swatches ease background changes over 90 ms, scrollbars take the theme's thumb and track in all 11 scrollboxes, and modal scrims use the theme background at 80% instead of fixed black, so light themes dim toward white. Spinners still move with motion off, and colour-blended effects additionally need a truecolor terminal, where 256-colour blending snaps and reads as flicker.
+- Turn footers show how long a turn took. Messages are stored with a time of their own instead of one stamp for the whole turn: the agent records when the user sent the message and when each stream step finished, and maps SDK messages onto steps. Existing sessions keep their old timestamps and their footers still show the tool count only.
+- `bun run check:ui` renders the transcript through OpenTUI under Bun with a temporary HOME and checks heading bars, bold, code chips, table colour, streaming rebuilds, block fade, live and settle rails and eased selection. It is mutation-tested. Measured idle CPU (~2%) and streaming cost (median ~1 ms, p95 <= 3 ms at 120 columns with all motion on) match the previous release.
+
+### Changed
+- Markdown is restyled: prose stays in the text colour with weight and slant carrying bold and italic, inline code is a tinted chip on a raised fill, quotes are muted, bullets faint and links use the accent. Headings level 1-2 get an accent bar, fenced code sits on a raised panel with its language at the top right, and table cells use the theme text colour. Cortex Classic keeps its colours.
+- The live reply renders in OpenTUI's native streaming mode, so unfinished emphasis and table rows draw as they will end up, replacing the block split that benchmarked the same (~0.8 ms median per update).
+- The status line shows a Signal dot while a turn is live, in a fixed-width slot so nothing shifts; below 100 columns the key hints drop first so they no longer run into the model name.
+- OpenTUI upgraded to 0.9.18: syntax styles are keyed to the renderer's scene, tables pad horizontally only, and the status row gets a second line so its text no longer draws over its rule.
+
+### Fixed
+- Bold had lost its colour since the upgrade: OpenTUI 0.9 names the style `markup.strong`, which the theme did not map.
+- A turn that narrates before calling tools no longer ends early. Text written before the first tool call kept closing the turn, so the common "narrate, call tools, answer" pattern never got a footer; an unknown duration (<0.1 s) is left out of the footer instead of showing "0.0s".
+
 ## [1.1.33] - 2026-12-15
 
 ### Fixed

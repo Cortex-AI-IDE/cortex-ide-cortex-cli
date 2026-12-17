@@ -1,8 +1,8 @@
 # Cortex CLI: Project Index
 
-> Indexed: **2026-12-15** against the live tree. Previous pass 2026-12-09 at v1.1.32.
+> Indexed: **2026-12-17** against the live tree. Previous pass 2026-12-15 at v1.1.33.
 > Workspace: `/mnt/cortex-hdd/cortex_linux/cortex/cortex_cli` (NTFS external HDD, writable)
-> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.33** (`package.json`), tag `cortex@1.1.33`
+> Product: **Cortex CLI** (binary name `cortex`, npm `@cortex-ide/cli`) v**1.1.34** (`package.json`), tag `cortex@1.1.34`
 > VCS: git, branch **`main`**, **1,3xx tracked files**. macOS and Linux only: Windows support was removed in 1.1.32.
 > Sibling projects: `../cortex-djnago-main/` (the Django server this CLI talks to), `../cortex_desktop_linux/cortex_desktop_linux/` (the desktop IDE it shares account state and project layout with)
 > Workspace level index: `../PROJECT_INDEX.md` covers all three halves and the wire contract between them
@@ -23,7 +23,7 @@ A terminal AI coding agent written in **TypeScript and React for the terminal**,
 | Account | Optional. `cortex login` writes `~/.cortex/auth.json` — the same file Cortex Desktop uses, so one sign-in covers both and they count as one device |
 | Plan | $5/month or $49/year. Gates only the hosted services: Telegram and Slack bridges, Telegram voice notes, web search and web fetch |
 | Distribution | Four binaries (linux x64/arm64, darwin arm64/x64), npm `@cortex-ide/cli`, Homebrew tap, and the `curl | bash` installer served by the Django server |
-| Tests | **138** vitest files under `src/` + 3 under `scripts/`, **1197** tests. CI runs the suite with v8 coverage on Ubuntu (floor: statements 59 / branches 49 / functions 63 / lines 60) and now blocks on macOS too |
+| Tests | **139** vitest files under `src/` + 3 under `scripts/`, **1214** tests. CI runs the suite with v8 coverage on Ubuntu (floor: statements 59 / branches 49 / functions 63 / lines 60) and now blocks on macOS too |
 | Licence | MIT |
 
 ### Code size (live count, 2026-12-06)
@@ -516,7 +516,7 @@ bun run lint
 | File | Purpose |
 |---|---|
 | `README.md` | Full user documentation: install, providers, account, slash commands, configuration, tools, skills |
-| `CHANGELOG.md` | Keep-a-Changelog history, newest first, 1.1.32 at the top |
+| `CHANGELOG.md` | Keep-a-Changelog history, newest first, 1.1.34 at the top |
 | `CLAUDE.md`, `AGENTS.md` | Instructions for AI agents working in this repo |
 | `docs/plans/` | Design notes: `cortex-port-plan.md`, `cli-version-notice.md`, `cli-download-tracking-plan.md`, `cortex-spinners-v2-plan.md`; plus `cortex-spinners-demo.gif` in `docs/` |
 | `LICENSE` | MIT, with the grok-cli attribution |
