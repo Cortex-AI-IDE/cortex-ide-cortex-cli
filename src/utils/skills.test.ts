@@ -198,6 +198,16 @@ describe("loadSkillBody and injection", () => {
     expect(prompt).toContain("Body text");
     expect(prompt).toContain("Arguments: src/app.ts");
   });
+  it("returns an empty body when the skill file is gone", () => {
+    const missing = {
+      name: "gone",
+      description: "d",
+      skillMdPath: "/nonexistent/gone/SKILL.md",
+      rootDir: "/nonexistent/gone",
+      scope: "bundled" as const,
+    };
+    expect(loadSkillBody(missing)).toBe("");
+  });
 });
 
 describe("prompt formatting", () => {
@@ -207,6 +217,12 @@ describe("prompt formatting", () => {
     skillMdPath: `/x/${name}/SKILL.md`,
     rootDir: `/x/${name}`,
     scope: "bundled" as const,
+  });
+
+  it("explains where to add skills when none are found", () => {
+    const listing = formatSkillsForChat([], "/proj");
+    expect(listing).toContain("No Agent Skills found.");
+    expect(listing).toContain("agentskills.io");
   });
 
   it("counts scopes and marks the active set in the chat listing", () => {
