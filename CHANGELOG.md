@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.38] - 2026-12-18
+
+### Changed
+- MCP servers start only when a turn needs them. Opening the CLI no longer launches every configured server, and a message no longer waits for all of them to connect; the model starts one through `mcp_tool_search` and can call its tools in the same turn through `mcp_call`. A server you name in your message starts for that turn automatically. The system prompt lists the configured servers by name without their schemas, so a request that needs none of them carries none of their cost.
+- The eager MCP schema budget is capped at 8,000 tokens. It used to scale with the model window (10% of 1M is 100k), so with a few shared servers nothing was ever deferred and even "hi" carried every schema. One small server still fits; a browser or desktop-control server is deferred.
+- Skills reach the model only when you pick one for a message. The skill catalogue and the switched-on skill bodies are no longer pasted into every system prompt (switched-on skills alone were 417k characters per request). `/skills` and the `/` menu add a skill to the message being written; there is no ON/OFF state to keep in sync any more.
+- MCP tool cost is estimated from the real JSON schema length when it is available, instead of a flat 150-token guess per tool.
+
+### Fixed
+- A side-by-side diff is shown only when both sides have lines. A new file or a pure addition used to leave the left half blank and squeeze the code into the right half; those now use one full-width column.
+- A slash command typed or pasted in full (`/compact`, `/skills`, and the rest) now runs the same handler as picking it from the `/` menu. Before, a command typed in full could be sent to the model as plain text.
+
 ## [1.1.37] - 2026-12-17
 
 ### Security
