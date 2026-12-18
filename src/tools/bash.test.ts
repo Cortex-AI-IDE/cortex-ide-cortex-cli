@@ -15,7 +15,9 @@ const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
-  return dir;
+  // macOS symlinks /var to /private/var, and `pwd` prints the resolved path,
+  // so compare against the real path or every cwd assertion fails there.
+  return fs.realpathSync(dir);
 }
 
 afterEach(() => {

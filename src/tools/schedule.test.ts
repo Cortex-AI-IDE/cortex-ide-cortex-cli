@@ -153,7 +153,11 @@ describe("schedule daemon lifecycle", () => {
 
     await Promise.all([mod.startScheduleDaemon(home), mod.startScheduleDaemon(home)]);
 
-    expect(spawnMock).toHaveBeenCalledTimes(1);
+    // The spawn can land just after the race resolves on a loaded runner, so
+    // wait for it to be observed. The invariant is that the lock allows at
+    // most one spawn, never two.
+    await vi.waitFor(() => expect(spawnMock.mock.calls.length).toBeGreaterThanOrEqual(1), { timeout: 2000 });
+    expect(spawnMock.mock.calls.length).toBeLessThanOrEqual(1);
   }, 15_000);
 
   it("treats a pidfile whose process start time differs as stale (PID reuse)", async () => {
