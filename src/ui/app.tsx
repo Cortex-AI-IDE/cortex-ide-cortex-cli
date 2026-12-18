@@ -3644,7 +3644,23 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           return;
         }
 
-        // Enter — select current option
+        // Multi-select: space ticks the focused option; enter moves on (ticking the
+        // focused option first when nothing is ticked yet, so one press can answer).
+        if (q.type === "multiselect" && key.name === "space") {
+          handlePlanSelect(q, pqs.selected, options, showCustom);
+          return;
+        }
+        if (q.type === "multiselect" && key.name === "return" && pqs.selected < options.length) {
+          const focused = options[pqs.selected];
+          setPqs((s) => {
+            const existing = (s.answers[q.id] as string[] | undefined) ?? [];
+            const answers = existing.length === 0 && focused ? { ...s.answers, [q.id]: [focused.id] } : s.answers;
+            return { ...s, answers, tab: Math.min(s.tab + 1, planTabCount - 1), selected: 0 };
+          });
+          return;
+        }
+
+        // Enter — pick the focused option (single choice moves on by itself)
         if (key.name === "return") {
           handlePlanSelect(q, pqs.selected, options, showCustom);
           return;
@@ -4793,7 +4809,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                 />
                 {/* The live turn: everything still in progress, on a rail carrying the conduction pulse. */}
                 {(isProcessing || streamContent || streamReasoning || activeToolCalls.length > 0 || activeSubagent) && (
-                  <Railed color={t.textDim} glow={t.accent} mode="live">
+                  // While a question waits on the user the turn is not working: the rail rests.
+                  <Railed color={t.textDim} glow={t.accent} mode={showPlanPanel ? "still" : "live"}>
                     {liveTurnSourceLabel && (activeToolCalls.length > 0 || streamContent || isProcessing) && (
                       <box paddingLeft={3} marginTop={1} flexShrink={0}>
                         <text fg={t.textMuted}>{liveTurnSourceLabel}</text>
@@ -4818,8 +4835,15 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                           id={undefined}
                         />
                       ) : (
-                        <InlineTool key={tc.id} t={t} pending toolName={tc.function.name}>
-                          {toolLabel(tc)}
+                        <InlineTool
+                          key={tc.id}
+                          t={t}
+                          // A question waiting on the user is not work in progress: no spinner.
+                          pending={!(showPlanPanel && tc.function.name === "ask_user")}
+                          glyph={tc.function.name === "ask_user" ? "?" : undefined}
+                          toolName={tc.function.name}
+                        >
+                          {showPlanPanel && tc.function.name === "ask_user" ? "Waiting for your answer" : toolLabel(tc)}
                         </InlineTool>
                       ),
                     )}
@@ -4890,6 +4914,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
                   t={t}
                   inputRef={inputRef}
                   isProcessing={isProcessing}
+                  waitingForAnswer={showPlanPanel}
                   showModelPicker={showModelPicker}
                   showSkillsModal={showSkillsModal}
                   showSandboxPicker={showSandboxPicker}
