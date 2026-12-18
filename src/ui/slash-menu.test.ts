@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   composeSlashMenuItems,
   filterSlashMenuItems,
+  findSlashMenuCommand,
   formatSlashHelp,
   MCP_MENU_ITEM_PREFIX,
   PALETTE_CHROME_ROWS,
@@ -115,31 +116,25 @@ describe("composeSlashMenuItems", () => {
     { id: "github", label: "GitHub", enabled: true },
     { id: "linear", label: "Linear", enabled: false },
   ];
-  const compose = (query: string, active: string[] = ["design-taste-frontend", "tdd"]) =>
-    composeSlashMenuItems({ query, skills, active, servers });
-  const skillIds = (query: string, active?: string[]) =>
-    compose(query, active)
+  const compose = (query: string) => composeSlashMenuItems({ query, skills, servers });
+  const skillIds = (query: string) =>
+    compose(query)
       .map((i) => i.id)
       .filter((id) => id.startsWith(SKILL_MENU_ITEM_PREFIX));
 
-  it("shows only the commands on a bare slash, however many skills are on", () => {
+  it("shows only the commands on a bare slash", () => {
     expect(compose("").map((i) => i.id)).toEqual(SLASH_MENU_ITEMS.map((i) => i.id));
   });
 
-  it("lists every switched-on skill, and only those, when searching for skills", () => {
+  it("lists installed skills when searching for skills, with no ON/OFF shortlist", () => {
     const ids = compose("ski").map((i) => i.id);
     expect(ids[0]).toBe("skills");
-    expect(skillIds("ski")).toEqual([`${SKILL_MENU_ITEM_PREFIX}design-taste-frontend`, `${SKILL_MENU_ITEM_PREFIX}tdd`]);
+    expect(skillIds("ski")).toEqual(skills.map((s) => `${SKILL_MENU_ITEM_PREFIX}${s.name}`));
   });
 
-  it("never offers a skill that is not switched on, even when its name matches", () => {
-    expect(skillIds("skill-creator")).toEqual([]);
-    expect(skillIds("css")).toEqual([]);
-    expect(skillIds("ski", [])).toEqual([]);
-  });
-
-  it("finds a switched-on skill by its own name", () => {
+  it("finds any installed skill by its own name", () => {
     expect(skillIds("design")).toEqual([`${SKILL_MENU_ITEM_PREFIX}design-taste-frontend`]);
+    expect(skillIds("css")).toEqual([`${SKILL_MENU_ITEM_PREFIX}css-alpha-masking`]);
   });
 
   it("offers enabled MCP servers as tags, never disabled ones, and never on a bare slash", () => {
@@ -201,5 +196,25 @@ describe("grouped command menu", () => {
     expect(text.startsWith(`${SLASH_MENU_GROUPS[0]}\n`)).toBe(true);
     expect(text).toContain("\n\nCortex\n");
     expect(text.trimEnd().endsWith("/exit — Quit the CLI")).toBe(true);
+  });
+});
+
+describe("findSlashMenuCommand", () => {
+  it("maps every menu command typed in full to its menu row", () => {
+    for (const item of SLASH_MENU_ITEMS) {
+      expect(findSlashMenuCommand(`/${item.id}`)?.id).toBe(item.id);
+    }
+  });
+
+  it("accepts aliases and any case, and ignores surrounding spaces", () => {
+    expect(findSlashMenuCommand("  /COMPACT ")?.id).toBe("compact");
+    expect(findSlashMenuCommand("/summary")?.id).toBe("recaps");
+    expect(findSlashMenuCommand("/mode")?.id).toBe("models");
+  });
+
+  it("leaves text with arguments or unknown names to the other handlers", () => {
+    expect(findSlashMenuCommand("/compact now please")).toBeNull();
+    expect(findSlashMenuCommand("/frontend-design")).toBeNull();
+    expect(findSlashMenuCommand("compact")).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import type { ChatEntry, ToolCall } from "../types/index";
+import type { ChatEntry, FileDiff, ToolCall } from "../types/index";
 import { cleanToolOutput } from "./ansi";
 
 /**
@@ -328,4 +328,16 @@ export function trunc(s: string, n: number): string {
 
 export function truncateLine(s: string, n: number): string {
   return trunc(s.replace(/\s+/g, " ").trim(), n);
+}
+
+/** Below this width a side by side diff leaves both halves too narrow to read. */
+export const SPLIT_DIFF_MIN_WIDTH = 110;
+
+/**
+ * Side by side only when both sides have lines and the window is wide enough.
+ * A new file or a pure addition/removal left one half blank and squeezed the
+ * code into the other.
+ */
+export function showSplitDiff(width: number, diff: Pick<FileDiff, "additions" | "removals">): boolean {
+  return width >= SPLIT_DIFF_MIN_WIDTH && diff.additions > 0 && diff.removals > 0;
 }

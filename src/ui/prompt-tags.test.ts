@@ -94,7 +94,6 @@ describe("buildTaggedPrompt", () => {
     const result = buildTaggedPrompt({
       tags: { skills: ["tdd"], mcp: [], message: "fix the bug" },
       skills: all,
-      activeNames: [],
       mcpIds: [],
       loadBody: load,
     });
@@ -106,17 +105,16 @@ describe("buildTaggedPrompt", () => {
     expect(result.text.trimEnd().endsWith("fix the bug")).toBe(true);
   });
 
-  it("does not resend a skill that is already switched on", () => {
+  it("sends every tagged skill's body, since nothing else carries skills to the model", () => {
     const result = buildTaggedPrompt({
       tags: { skills: ["design-taste-frontend", "tdd"], mcp: [], message: "build it" },
       skills: all,
-      activeNames: ["design-taste-frontend"],
       mcpIds: [],
       loadBody: load,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.text).not.toContain("BODY OF design-taste-frontend");
+    expect(result.text).toContain("BODY OF design-taste-frontend");
     expect(result.text).toContain("BODY OF tdd");
   });
 
@@ -124,7 +122,6 @@ describe("buildTaggedPrompt", () => {
     const result = buildTaggedPrompt({
       tags: { skills: [], mcp: ["github"], message: "list open issues" },
       skills: all,
-      activeNames: [],
       mcpIds: ["github", "context7"],
       loadBody: load,
     });
@@ -137,7 +134,6 @@ describe("buildTaggedPrompt", () => {
     const result = buildTaggedPrompt({
       tags: { skills: ["tdd"], mcp: [], message: "  " },
       skills: all,
-      activeNames: [],
       mcpIds: [],
       loadBody: load,
     });
@@ -145,7 +141,7 @@ describe("buildTaggedPrompt", () => {
   });
 
   it("refuses a skill or server it cannot find", () => {
-    const base = { skills: all, activeNames: [], mcpIds: ["github"], loadBody: load };
+    const base = { skills: all, mcpIds: ["github"], loadBody: load };
     expect(buildTaggedPrompt({ ...base, tags: { skills: ["nope"], mcp: [], message: "x" } })).toEqual({
       ok: false,
       error: 'No skill named "nope". Run /skills to see them.',

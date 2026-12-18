@@ -21,7 +21,6 @@ import { getAnyModelInfo, modelsForProvider, onCatalogChange } from "../provider
 import { getDynamicProvider, onDynamicProvidersChange, parseDynamicModelId } from "../providers/dynamic";
 import { getKeyProviders, type KeyProviderRow, keyProvidersFor } from "../providers/key-providers";
 import type { ProviderId } from "../providers/registry";
-import { loadActiveSkillNames, toggleSkill } from "../skills/state";
 import { createSlackBridge, type SlackBridgeHandle, type SlackBridgeStatus } from "../slack/bridge";
 import { isSlackAppToken, isSlackBotToken } from "../slack/config";
 import {
@@ -187,11 +186,12 @@ import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal"
 import { buildSessionInfo, extractMcpServerNames } from "./session-info";
 import { SessionInfoPanel } from "./session-info-panel";
 import { SkillsModal } from "./skills-modal";
-import { openSkillsPicker, toggleSkillsPickerRow } from "./skills-picker";
+import { openSkillsPicker } from "./skills-picker";
 import { buildSkillPreview, buildSkillRows, formatSkillDetail } from "./skills-rows";
 import { buildSlackPanelRows, slackPanelPatch } from "./slack-panel";
 import {
   composeSlashMenuItems,
+  findSlashMenuCommand,
   formatSlashHelp,
   MCP_MENU_ITEM_PREFIX,
   parseProjectCommand,
@@ -442,12 +442,15 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [skillsNotice, setSkillsNotice] = useState<string | null>(null);
   /** The footer message outlives one keystroke; this clears it. */
   const skillsNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Mirrors skills-state.json so toggling a row redraws without a disk read per keystroke. */
-  const [activeSkills, setActiveSkills] = useState<string[]>(() => loadActiveSkillNames());
-  /** Rebuilt only when the search or the active set changes; discoverSkills walks the disk. */
+  /** Skills picked for a message in this session, for the session panel. */
+  const [usedSkills, setUsedSkills] = useState<string[]>([]);
+  const noteSkillsUsed = useCallback((names: readonly string[]) => {
+    if (names.length) setUsedSkills((prev) => [...new Set([...prev, ...names])]);
+  }, []);
+  /** Rebuilt only when the search changes; discoverSkills walks the disk. */
   const skillsRows = useMemo(
-    () => buildSkillRows(discoverSkills(agent.getCwd()), skillsSearchQuery, activeSkills),
-    [agent, skillsSearchQuery, activeSkills],
+    () => buildSkillRows(discoverSkills(agent.getCwd()), skillsSearchQuery),
+    [agent, skillsSearchQuery],
   );
   /** The highlighted row's body, read on demand and capped, so a 400-line skill stays cheap. */
   const skillsPreview = useMemo(() => {
@@ -503,11 +506,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [todos, setTodos] = useState<TodoItem[]>(() => remainingTodos(loadTodos(agent.getCwd())));
   const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null);
   const askResolveRef = useRef<((answer: string) => void) | null>(null);
-
-  // Start MCP servers while the user is still typing the first message.
-  useEffect(() => {
-    agent.warmMcp();
-  }, [agent]);
 
   // ask_user shows its questions in the same panel as plan questions; the
   // tool resolves when the user submits or dismisses the panel.
@@ -716,17 +714,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   // Desktop's model dropdown: every catalog group, routed to its provider.
   const filteredModels = filterPickerEntries(buildPickerEntries(catalogVersion), modelSearchQuery);
   const filteredModelIds = filteredModels.map((m) => m.model.id);
-  // Commands, switched-on skills first, other skills once the query means
-  // something, and enabled MCP servers; see composeSlashMenuItems.
+  // Commands, skills once the query means something, and enabled MCP servers;
+  // see composeSlashMenuItems.
   const filteredSlashItems = useMemo(() => {
     if (!showSlashMenu) return SLASH_MENU_ITEMS;
     return composeSlashMenuItems({
       query: slashSearchQuery,
       skills: discoverSkills(agent.getCwd()),
-      active: activeSkills,
       servers: mcpServers,
     });
-  }, [showSlashMenu, slashSearchQuery, activeSkills, mcpServers, agent]);
+  }, [showSlashMenu, slashSearchQuery, mcpServers, agent]);
   const mcpRows = buildMcpBrowseRows(mcpServers, POPULAR_MCP_CATALOG, mcpSearchQuery);
   const mcpEditorFields = mcpEditorDraft.transport === "stdio" ? MCP_STDIO_FIELDS : MCP_REMOTE_FIELDS;
 
@@ -2898,6 +2895,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     }
   }, []);
 
+  /** handleSlashMenuSelect is declared below handleCommand; typed commands reach it here. */
+  const slashMenuSelectRef = useRef<((item: SlashMenuItem) => void) | null>(null);
+
   const handleCommand = useCallback(
     (cmd: string): boolean => {
       const c = cmd.trim().toLowerCase();
@@ -2958,15 +2958,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       const skillsCommand = parseSkillsCommand(cmd);
       if (skillsCommand) {
         const skills = discoverSkills(agent.getCwd());
-        const known = skills.map((skill) => skill.name);
         if (!skillsCommand.query) {
           // A picker, not a wall of text. Listing 248 skills used to print about
           // 850 lines into the transcript, and every later turn paid for them again.
-          const opened = openSkillsPicker(skills, loadActiveSkillNames());
+          const opened = openSkillsPicker(skills);
           setSkillsSearchQuery(opened.query);
           setSkillsModalIndex(opened.index);
           setSkillsNotice(null);
-          setActiveSkills(opened.active);
           setShowSkillsModal(true);
           return true;
         }
@@ -2978,13 +2976,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           ]);
           return true;
         }
-        const result = toggleSkill(skill.name, undefined, known);
-        setActiveSkills(result.active);
-        const row = buildSkillRows(skills, "", result.active).find((entry) => entry.name === skill.name);
-        setMessages((prev) => [
-          ...prev,
-          buildAssistantEntry(row ? formatSkillDetail(row) : `${skill.name} is ${result.nowActive ? "on" : "off"}.`),
-        ]);
+        const row = buildSkillRows(skills, "").find((entry) => entry.name === skill.name);
+        setMessages((prev) => [...prev, buildAssistantEntry(row ? formatSkillDetail(row) : skill.name)]);
         return true;
       }
 
@@ -3007,6 +3000,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           ]);
           return true;
         }
+        noteSkillsUsed([skill.name]);
         processMessage(buildSkillInjectionPrompt(skill, skillInvoke.args));
         return true;
       }
@@ -3114,10 +3108,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         processMessage(buildCustomSubagentSlashPrompt(customSubagentCommand.agentName, customSubagentCommand.prompt));
         return true;
       }
+      const menuCommand = findSlashMenuCommand(c);
+      if (menuCommand && slashMenuSelectRef.current) {
+        slashMenuSelectRef.current(menuCommand);
+        return true;
+      }
       return false;
     },
     [
       agent,
+      noteSkillsUsed,
       runAccountCommand,
       beginTelegramFromConnect,
       beginSlackFromConnect,
@@ -3251,12 +3251,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           // Open the picker. This path is the one the "/" palette actually
           // dispatches, so printing the listing here would keep the 850-line
           // dump alive even though the typed-text path already opens the modal.
-          const skills = discoverSkills(agent.getCwd());
-          const opened = openSkillsPicker(skills, loadActiveSkillNames());
+          const opened = openSkillsPicker(discoverSkills(agent.getCwd()));
           setSkillsSearchQuery(opened.query);
           setSkillsModalIndex(opened.index);
           setSkillsNotice(null);
-          setActiveSkills(opened.active);
           setShowSkillsModal(true);
           break;
         }
@@ -3322,6 +3320,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       startupConfig.version,
     ],
   );
+  slashMenuSelectRef.current = handleSlashMenuSelect;
 
   const blockPrompt =
     showConnectModal ||
@@ -3457,12 +3456,12 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         cwd: agent.getCwd(),
         branch: gitBranch,
         version: CLI_VERSION,
-        skills: activeSkills,
+        skills: usedSkills,
         mcp: extractMcpServerNames(messages),
       },
       os.homedir(),
     );
-  }, [sessionTitle, contextStats, agent, gitBranch, sessionId, messages, activeSkills]);
+  }, [sessionTitle, contextStats, agent, gitBranch, sessionId, messages, usedSkills]);
 
   /** Jump to a projected row; the scrollbox keeps the latest row sticky. */
   const jumpToRow = useCallback(
@@ -4077,13 +4076,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           setSkillsModalIndex((i) => Math.min(Math.max(0, skillsRows.length - 1), i + 1));
           return;
         }
-        if (isSpaceKey) {
+        if (isSpaceKey || key.name === "return") {
+          // Adds the skill to the message being written, like picking it in "/".
           if (currentRow) {
-            // From the file, not the list read when the picker opened, so a
-            // skill switched in Desktop meanwhile is not switched back.
-            const { next, notice } = toggleSkillsPickerRow(loadActiveSkillNames(), currentRow.name);
-            setActiveSkills(next);
-            flash(notice);
+            const typed = inputRef.current?.plainText ?? "";
+            inputRef.current?.clear();
+            inputRef.current?.insertText(appendTag(tagPrefix(typed), skillTag(currentRow.name)));
+            setShowSkillsModal(false);
+            setSkillsNotice(null);
           }
           return;
         }
@@ -4733,7 +4733,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       const tagged = buildTaggedPrompt({
         tags: { ...tags, message: processAtMentions(tags.message, agent.getCwd()).enhancedMessage },
         skills: discoverSkills(agent.getCwd()),
-        activeNames: loadActiveSkillNames(),
         mcpIds: loadMcpServers()
           .filter((server) => server.enabled)
           .map((server) => server.id),
@@ -4745,6 +4744,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         return;
       }
       enhancedMessage = tagged.text;
+      noteSkillsUsed(tags.skills);
     }
     if (isProcessingRef.current) {
       queuedMessagesRef.current.push({ text: enhancedMessage, displayText });
@@ -4757,6 +4757,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     agent,
     clearLiveTurnUi,
     handleCommand,
+    noteSkillsUsed,
     openApiKeyModal,
     processMessage,
     replacePasteBlocks,
@@ -5084,7 +5085,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           rows={skillsRows}
           selectedIndex={skillsModalIndex}
           searchQuery={skillsSearchQuery}
-          activeCount={activeSkills.length}
           preview={skillsPreview}
           notice={skillsNotice}
         />

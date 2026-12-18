@@ -1,6 +1,6 @@
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useEffect, useRef } from "react";
-import { previewLineEntries, type SkillPreview, type SkillRow, skillRowMarker } from "./skills-rows";
+import { previewLineEntries, type SkillPreview, type SkillRow } from "./skills-rows";
 import { scrimColor, scrollbarStyle } from "./surfaces";
 import type { Theme } from "./theme";
 
@@ -31,8 +31,9 @@ function formatBytes(bytes: number): string {
  *
  * Two panes on purpose. The list stays put on the left while the highlighted
  * skill is described on the right, so reading about a skill never costs you
- * your scroll position or the search you typed. Space is the only key that
- * changes anything; `o` and `c` hand the file to the editor or the clipboard.
+ * your scroll position or the search you typed. Enter adds the highlighted
+ * skill to the message being written; `o` and `c` hand the file to the editor
+ * or the clipboard.
  */
 export function SkillsModal({
   t,
@@ -41,7 +42,6 @@ export function SkillsModal({
   rows,
   selectedIndex,
   searchQuery,
-  activeCount,
   preview,
   notice,
 }: {
@@ -51,7 +51,6 @@ export function SkillsModal({
   rows: SkillRow[];
   selectedIndex: number;
   searchQuery: string;
-  activeCount: number;
   preview: SkillPreview | null;
   notice: string | null;
 }) {
@@ -74,7 +73,6 @@ export function SkillsModal({
   // otherwise the text wraps and rows collide with the ones below.
   const detailInner = Math.max(8, detailWidth - 4);
   const overlayBg = scrimColor(t);
-  const offCount = Math.max(0, rows.length - rows.filter((r) => r.active).length);
 
   return (
     <box
@@ -98,8 +96,7 @@ export function SkillsModal({
         <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
           <text fg={t.primary}>
             <b>{"Skills"}</b>
-            <span style={{ fg: t.textMuted }}>{`  ${rows.length} shown \u00b7 ${activeCount} on`}</span>
-            <span style={{ fg: t.textMuted }}>{` \u00b7 ${offCount} off`}</span>
+            <span style={{ fg: t.textMuted }}>{`  ${rows.length} shown \u00b7 used only when you pick one`}</span>
           </text>
           <text fg={t.textMuted}>{"esc"}</text>
         </box>
@@ -120,8 +117,8 @@ export function SkillsModal({
                 // description from the columns the name actually leaves behind,
                 // never from a fixed number, or long names wrap and collide.
                 const listInner = Math.max(8, listWidth - 3);
-                const rowName = shorten(row.name, Math.max(4, listInner - 6));
-                const descBudget = listInner - (6 + rowName.length + 2);
+                const rowName = shorten(row.name, Math.max(4, listInner - 2));
+                const descBudget = listInner - (rowName.length + 2);
                 const rowDesc = descBudget > 2 ? shorten(row.description, descBudget) : "";
                 return (
                   <box
@@ -132,8 +129,7 @@ export function SkillsModal({
                     paddingLeft={2}
                     paddingRight={1}
                   >
-                    <text fg={selected || row.active ? t.primary : t.textMuted}>
-                      {`${skillRowMarker(row.active)} `}
+                    <text fg={selected ? t.primary : t.textMuted}>
                       <b>{rowName}</b>
                       {rowDesc ? <span style={{ fg: t.textMuted }}>{`  ${rowDesc}`}</span> : null}
                     </text>
@@ -163,10 +159,7 @@ export function SkillsModal({
                 </box>
                 <box flexShrink={0} paddingTop={1}>
                   <text>
-                    <span style={{ fg: selectedRow.active ? t.primary : t.textMuted }}>
-                      {selectedRow.active ? "on" : "off"}
-                    </span>
-                    <span style={{ fg: t.textMuted }}>{`  \u00b7  ${selectedRow.scope}`}</span>
+                    <span style={{ fg: t.textMuted }}>{selectedRow.scope}</span>
                   </text>
                 </box>
                 <box flexShrink={0} paddingTop={1}>
@@ -209,8 +202,8 @@ export function SkillsModal({
               <span style={{ fg: t.accent }}>{notice}</span>
             ) : (
               <>
-                <span style={{ fg: t.primary }}>{"space "}</span>
-                <span style={{ fg: t.textMuted }}>{"on for every message \u00b7 "}</span>
+                <span style={{ fg: t.primary }}>{"enter "}</span>
+                <span style={{ fg: t.textMuted }}>{"use in this message \u00b7 "}</span>
                 <span style={{ fg: t.primary }}>{"\u2303o "}</span>
                 <span style={{ fg: t.textMuted }}>{"edit \u00b7 "}</span>
                 <span style={{ fg: t.primary }}>{"\u2303y "}</span>

@@ -5,8 +5,8 @@ import { type DiscoveredSkill, stripFrontmatter } from "../utils/skills";
 /**
  * Rows for the `/skills` picker.
  *
- * Kept free of any opentui import so the filtering and the active markers can be
- * tested without a renderer. The modal only reads what this returns.
+ * Kept free of any opentui import so the filtering can be tested without a
+ * renderer. The modal only reads what this returns.
  */
 export interface SkillRow {
   name: string;
@@ -14,35 +14,27 @@ export interface SkillRow {
   description: string;
   scope: DiscoveredSkill["scope"];
   skillMdPath: string;
-  active: boolean;
 }
 
-function toRow(skill: DiscoveredSkill, active: ReadonlySet<string>): SkillRow {
+function toRow(skill: DiscoveredSkill): SkillRow {
   return {
     name: skill.name,
     slug: slugifySkillName(skill.name),
     description: skill.description,
     scope: skill.scope,
     skillMdPath: skill.skillMdPath,
-    active: active.has(skill.name),
   };
 }
 
 /**
  * Filter and sort the skills for the picker.
  *
- * Order is alphabetical whether or not a search is running, so toggling a row
- * with space never makes it jump out from under the cursor. Filtering is
+ * Order is alphabetical whether or not a search is running. Filtering is
  * separator-insensitive: `3d website` still finds `3d-website-architect`.
  * Description text is searched too, because a user often remembers what a skill
  * does rather than what it is called.
  */
-export function buildSkillRows(
-  skills: readonly DiscoveredSkill[],
-  query: string,
-  activeNames: readonly string[],
-): SkillRow[] {
-  const active = new Set(activeNames);
+export function buildSkillRows(skills: readonly DiscoveredSkill[], query: string): SkillRow[] {
   const needle = query.trim().toLowerCase();
   const slugNeedle = needle ? slugifySkillName(needle) : "";
 
@@ -54,26 +46,7 @@ export function buildSkillRows(
       })
     : skills;
 
-  return [...matched].sort((a, b) => a.name.localeCompare(b.name)).map((skill) => toRow(skill, active));
-}
-
-/** The box the picker draws in front of a row. */
-export function skillRowMarker(active: boolean): string {
-  return active ? "[x]" : "[ ]";
-}
-
-/**
- * Where the cursor should land when the picker opens.
- *
- * The list is alphabetical and 251 rows long, so row 0 is whatever sorts first,
- * not what the user switched on. Opening at the top meant a selected skill sat
- * hundreds of rows below the fold and looked missing. Start on the first active
- * row instead, which scrolls it into view and makes the preview show something
- * the user recognises. Falls back to the top when nothing is on.
- */
-export function firstActiveIndex(rows: readonly SkillRow[]): number {
-  const index = rows.findIndex((row) => row.active);
-  return index < 0 ? 0 : index;
+  return [...matched].sort((a, b) => a.name.localeCompare(b.name)).map(toRow);
 }
 
 /**
@@ -130,12 +103,12 @@ export function previewLineEntries(lines: string[]): { key: string; line: string
 /** Detail card printed in chat by `/skills <name>`. */
 export function formatSkillDetail(row: SkillRow): string {
   return [
-    `${row.name}  [${row.scope}]  ${row.active ? "on" : "off"}`,
+    `${row.name}  [${row.scope}]`,
     "",
     row.description,
     "",
     row.skillMdPath,
     "",
-    "space toggles it in the picker \u00b7 /skills <name> toggles it from chat",
+    `Use it in a message: type /${row.slug} or pick it in /skills`,
   ].join("\n");
 }

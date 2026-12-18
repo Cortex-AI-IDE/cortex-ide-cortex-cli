@@ -10,16 +10,15 @@ import { Markdown } from "./markdown";
 import { spinnerForTool } from "./spinners";
 import { useSyntaxStyle } from "./syntax-style";
 import type { Theme } from "./theme";
-import { MAX_DIFF_ROWS, parsePatch, toolGlyph, toolRailTone, truncatePatch } from "./transcript-helpers";
+import { MAX_DIFF_ROWS, parsePatch, showSplitDiff, toolGlyph, toolRailTone, truncatePatch } from "./transcript-helpers";
+
+export { SPLIT_DIFF_MIN_WIDTH } from "./transcript-helpers";
 
 /**
  * Rich transcript views extracted from app.tsx. Each view is self-contained:
  * theme, helpers and types only, so the main component no longer owns their
  * rendering details.
  */
-
-/** Below this width a side by side diff leaves both halves too narrow to read. */
-export const SPLIT_DIFF_MIN_WIDTH = 110;
 
 export function DiffView({
   t,
@@ -39,7 +38,7 @@ export function DiffView({
 
   const overBudget = rows.length > MAX_DIFF_ROWS && !expanded;
   const shown = overBudget ? truncatePatch(diff.patch, MAX_DIFF_ROWS) : { patch: diff.patch, hidden: 0 };
-  const split = width >= SPLIT_DIFF_MIN_WIDTH;
+  const split = showSplitDiff(width, diff);
 
   return (
     <box paddingLeft={paddingLeft} marginTop={0} flexShrink={0}>

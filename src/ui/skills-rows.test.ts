@@ -3,14 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { DiscoveredSkill } from "../utils/skills";
-import {
-  buildSkillPreview,
-  buildSkillRows,
-  firstActiveIndex,
-  formatSkillDetail,
-  previewLineEntries,
-  skillRowMarker,
-} from "./skills-rows";
+import { buildSkillPreview, buildSkillRows, formatSkillDetail, previewLineEntries } from "./skills-rows";
 
 function skill(
   name: string,
@@ -34,87 +27,55 @@ const SKILLS: DiscoveredSkill[] = [
 
 describe("buildSkillRows", () => {
   it("returns every skill in alphabetical order when the query is empty", () => {
-    const rows = buildSkillRows(SKILLS, "", []);
+    const rows = buildSkillRows(SKILLS, "");
     expect(rows.map((r) => r.name)).toEqual(["3d-website-architect", "code-review", "tool-ordering", "writing-beats"]);
   });
 
-  it("marks the active set and leaves the rest off", () => {
-    const rows = buildSkillRows(SKILLS, "", ["code-review", "writing-beats"]);
-    expect(rows.filter((r) => r.active).map((r) => r.name)).toEqual(["code-review", "writing-beats"]);
-    expect(rows.filter((r) => !r.active).map((r) => r.name)).toEqual(["3d-website-architect", "tool-ordering"]);
-  });
-
   it("filters by name substring", () => {
-    const rows = buildSkillRows(SKILLS, "review", []);
+    const rows = buildSkillRows(SKILLS, "review");
     expect(rows.map((r) => r.name)).toEqual(["code-review"]);
   });
 
   it("matches across name separators so spaces find hyphenated skills", () => {
-    const rows = buildSkillRows(SKILLS, "3d website", []);
+    const rows = buildSkillRows(SKILLS, "3d website");
     expect(rows.map((r) => r.name)).toEqual(["3d-website-architect"]);
   });
 
   it("falls back to description text when no name matches", () => {
-    const rows = buildSkillRows(SKILLS, "aloud", []);
+    const rows = buildSkillRows(SKILLS, "aloud");
     expect(rows.map((r) => r.name)).toEqual(["writing-beats"]);
   });
 
   it("returns an empty list rather than throwing when nothing matches", () => {
-    expect(buildSkillRows(SKILLS, "zzzznothing", [])).toEqual([]);
+    expect(buildSkillRows(SKILLS, "zzzznothing")).toEqual([]);
   });
 
   it("keeps the scope and path so the modal can show where a skill came from", () => {
-    const rows = buildSkillRows(SKILLS, "", []);
+    const rows = buildSkillRows(SKILLS, "");
     const user = rows.find((r) => r.name === "writing-beats");
     expect(user?.scope).toBe("user");
     expect(user?.skillMdPath).toContain("writing-beats/SKILL.md");
   });
 
-  it("does not reorder rows when a skill is toggled, so space never moves the cursor", () => {
-    const before = buildSkillRows(SKILLS, "", []).map((r) => r.name);
-    const after = buildSkillRows(SKILLS, "", ["code-review"]).map((r) => r.name);
-    expect(after).toEqual(before);
-  });
-
   it("survives an empty skill list", () => {
-    expect(buildSkillRows([], "", [])).toEqual([]);
+    expect(buildSkillRows([], "")).toEqual([]);
   });
 
   it("is stable when the same query runs twice", () => {
-    expect(buildSkillRows(SKILLS, "e", [])).toEqual(buildSkillRows(SKILLS, "e", []));
-  });
-});
-
-describe("skillRowMarker", () => {
-  it("uses a checked box when active and an empty box when not", () => {
-    expect(skillRowMarker(true)).toBe("[x]");
-    expect(skillRowMarker(false)).toBe("[ ]");
+    expect(buildSkillRows(SKILLS, "e")).toEqual(buildSkillRows(SKILLS, "e"));
   });
 });
 
 describe("formatSkillDetail", () => {
-  it("names the skill, its scope, its state and its file", () => {
-    const row = buildSkillRows(SKILLS, "", ["code-review"])[1];
+  it("names the skill, its scope and its file, and how to use it", () => {
+    const row = buildSkillRows(SKILLS, "")[1];
     if (!row) throw new Error("row missing");
     const text = formatSkillDetail(row);
     expect(text).toContain("code-review");
     expect(text).toContain("bundled");
-    expect(text).toContain("on");
     expect(text).toContain("SKILL.md");
-  });
-
-  it("says off for a skill that is not active", () => {
-    const row = buildSkillRows(SKILLS, "", [])[0];
-    if (!row) throw new Error("row missing");
-    expect(formatSkillDetail(row)).toContain("off");
-  });
-
-  it("explains how to toggle from the picker and from chat", () => {
-    const row = buildSkillRows(SKILLS, "", [])[1];
-    if (!row) throw new Error("row missing");
-    const text = formatSkillDetail(row);
-    expect(text).toContain("space");
-    expect(text).toContain("/skills");
+    expect(text).toContain("/code-review");
+    expect(text).not.toMatch(/\b(on|off)\b/);
   });
 });
 
@@ -169,37 +130,6 @@ describe("buildSkillPreview", () => {
   it("trims trailing blank lines so the panel does not end in empty space", () => {
     const preview = buildSkillPreview(writeSkillFile("# Title\n\nlast\n\n\n"), 12);
     expect(preview?.lines).toEqual(["# Title", "", "last"]);
-  });
-});
-
-describe("firstActiveIndex", () => {
-  const skills = [
-    skill("aaa-first"),
-    skill("design-taste-frontend"),
-    skill("design-taste-frontend-v1"),
-    skill("zzz-last"),
-  ];
-
-  it("lands on the first switched-on row, not on row 0", () => {
-    // Alphabetical order puts design-taste-frontend at index 1. Opening at row 0
-    // meant the user's selection sat below the fold and looked missing.
-    const rows = buildSkillRows(skills, "", ["design-taste-frontend"]);
-    expect(firstActiveIndex(rows)).toBe(1);
-    expect(rows[firstActiveIndex(rows)].name).toBe("design-taste-frontend");
-  });
-
-  it("finds an active row that sorts far down the list", () => {
-    const rows = buildSkillRows(skills, "", ["zzz-last"]);
-    expect(firstActiveIndex(rows)).toBe(3);
-  });
-
-  it("falls back to the top when nothing is on", () => {
-    expect(firstActiveIndex(buildSkillRows(skills, "", []))).toBe(0);
-  });
-
-  it("picks the earliest active row when several are on", () => {
-    const rows = buildSkillRows(skills, "", ["design-taste-frontend", "zzz-last"]);
-    expect(rows[firstActiveIndex(rows)].name).toBe("design-taste-frontend");
   });
 });
 
