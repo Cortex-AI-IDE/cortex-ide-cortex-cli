@@ -28,6 +28,14 @@ export const MCP_EAGER_FLOOR_TOKENS = 4_000;
 /** Above the floor, the budget scales with the model's window. */
 export const MCP_EAGER_FRACTION = 0.1;
 
+/**
+ * Never more than this, whatever the window. 10% of a 1M-token model is 100k,
+ * so with four shared servers (85 tools, about 22k tokens of schemas) nothing
+ * was deferred and every request, even "hi", carried them all. One small
+ * server still fits; a browser or desktop-control server does not.
+ */
+export const MCP_EAGER_CEILING_TOKENS = 8_000;
+
 /** Rough parameter-schema cost per tool, in tokens. */
 const TOKENS_PER_TOOL_SCHEMA = 150;
 
@@ -38,11 +46,25 @@ const CHARS_PER_TOKEN = 4;
 export const MCP_SEARCH_DEFAULT_LIMIT = 5;
 export const MCP_SEARCH_MAX_LIMIT = 25;
 
+/** Length of an MCP tool's JSON schema, or null when it is not available synchronously. */
+function schemaChars(tool: unknown): number | null {
+  const schema = (tool as { inputSchema?: { jsonSchema?: unknown } } | null)?.inputSchema?.jsonSchema;
+  if (!schema || typeof schema !== "object" || typeof (schema as { then?: unknown }).then === "function") return null;
+  try {
+    return JSON.stringify(schema).length;
+  } catch {
+    return null;
+  }
+}
+
 export function estimateMcpTokens(tools: ToolSet): number {
   let tokens = 0;
   for (const [name, tool] of Object.entries(tools)) {
     const description = typeof tool?.description === "string" ? tool.description : "";
-    tokens += Math.ceil((name.length + description.length) / CHARS_PER_TOKEN) + TOKENS_PER_TOOL_SCHEMA;
+    const schema = schemaChars(tool);
+    tokens +=
+      Math.ceil((name.length + description.length) / CHARS_PER_TOKEN) +
+      (schema === null ? TOKENS_PER_TOOL_SCHEMA : Math.ceil(schema / CHARS_PER_TOKEN));
   }
   return tokens;
 }
@@ -51,7 +73,10 @@ export function shouldDeferMcp(tools: ToolSet, contextWindow?: number): boolean 
   const names = Object.keys(tools);
   if (names.length === 0) return false;
   const window = Number.isFinite(contextWindow) && (contextWindow ?? 0) > 0 ? (contextWindow as number) : 128_000;
-  const budget = Math.max(MCP_EAGER_FLOOR_TOKENS, Math.floor(window * MCP_EAGER_FRACTION));
+  const budget = Math.min(
+    MCP_EAGER_CEILING_TOKENS,
+    Math.max(MCP_EAGER_FLOOR_TOKENS, Math.floor(window * MCP_EAGER_FRACTION)),
+  );
   return estimateMcpTokens(tools) > budget;
 }
 

@@ -1,13 +1,11 @@
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { type ToolSet, tool } from "ai";
-import * as os from "os";
 import { z } from "zod";
 import { checkAccess } from "../account/subscription";
 import { executePostToolFailureHooks, executePostToolHooks, executePreToolHooks } from "../hooks/index";
 import { isLspToolEnabled, queryLsp } from "../lsp/runtime";
 import { LSP_TOOL_OPERATIONS } from "../lsp/types";
 import type { ProviderId } from "../providers/registry";
-import { loadActiveSkillNames } from "../skills/state";
 import { type AskUserHandler, executeAskUser, MAX_OPTIONS, MAX_QUESTIONS } from "../tools/ask-user";
 import type { BashTool } from "../tools/bash";
 import { isDesktopControlSupported } from "../tools/computer";
@@ -16,13 +14,11 @@ import { executeGlob } from "../tools/glob";
 import { executeGrep } from "../tools/grep";
 import type { ReadTracker } from "../tools/read-tracker";
 import type { ScheduleDaemonStatus, ScheduleManager, StoredSchedule } from "../tools/schedule";
-import { executeSkill } from "../tools/skill";
 import { executeTodoWrite } from "../tools/todos";
 import { capToolOutputs } from "../tools/tool-output";
 import { webFetch, webSearch } from "../tools/web";
 import type { AgentMode, TaskRequest, ToolResult } from "../types/index";
 import { type CustomSubagentConfig, loadValidSubAgents } from "../utils/settings";
-import { discoverSkills } from "../utils/skills";
 import type { LlmProvider } from "./client";
 import { registerComputerTools } from "./computer-tools";
 
@@ -218,27 +214,7 @@ export function createTools(
       },
     }),
 
-    skill: tool({
-      description: [
-        "Load one engineering skill, a proven working method, into this conversation.",
-        "The system prompt lists skills with one-line descriptions; when the current task matches a skill's purpose (debugging a reported bug, planning a multi-step change, reviewing code, designing frontend, writing tests...), call skill with its name BEFORE diving in, then follow the returned instructions for the rest of the task.",
-        "It also returns the skill's folder, where its references/, templates/ and scripts/ live.",
-        "Call with no name (or an unknown name) to get the list of available skills.",
-      ].join(" "),
-      inputSchema: z.object({
-        name: z.string().optional().describe("Skill name exactly as listed, e.g. 'debugging-and-error-recovery'"),
-      }),
-      execute: async ({ name }) => {
-        const cwdPath = cwd();
-        const discovered = discoverSkills(cwdPath);
-        const active = loadActiveSkillNames(
-          os.homedir(),
-          discovered.map((entry) => entry.name),
-        );
-        return executeSkill({ name }, cwdPath, active);
-      },
-    }),
-
+    // No skill tool: a skill reaches the model only when the user picks it.
     ask_user: tool({
       description:
         "Ask the user 1-4 multiple-choice questions and wait for their answers. Use when a decision is genuinely theirs (approach choice, ambiguous requirement, permission for a risky action); do not ask for facts you can look up yourself. The user sees ONLY the question panel, so make it self-explanatory: each question says what you found or what the situation is and what you need decided, and every option says what you will do if it is chosen. The user can always type their own answer instead.",

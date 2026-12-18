@@ -44,7 +44,16 @@ import {
 } from "../llm/retry";
 import { createTools } from "../llm/tools";
 import { shutdownWorkspaceLspManager } from "../lsp/runtime";
-import { formatMcpPromptSection, planMcpTools, searchMcpTools } from "../mcp/defer";
+import { planMcpTools, searchMcpTools } from "../mcp/defer";
+import {
+  describeMcpTool,
+  formatLazyMcpSection,
+  onlyNamesServers,
+  serverOfTool,
+  serversForQuery,
+  serversNamedIn,
+  withoutServerNames,
+} from "../mcp/lazy";
 import { McpPool } from "../mcp/pool";
 import {
   getMemoryFilePath,
@@ -55,7 +64,6 @@ import {
 import { modelSupportsVision } from "../providers/catalog";
 import { detectEndpoint } from "../providers/endpoints";
 import { type ProviderId, resolveProviderBaseUrl } from "../providers/registry";
-import { loadActiveSkillNames } from "../skills/state";
 import {
   appendCompaction,
   appendMessages,
@@ -96,7 +104,6 @@ import type {
 } from "../types/index";
 import { ensureCortexDirs, scratchRulesSection } from "../utils/cortex-dirs";
 import { loadCustomInstructions } from "../utils/instructions";
-import { createLogger } from "../utils/logger";
 import {
   type CustomSubagentConfig,
   getCurrentModel,
@@ -107,16 +114,11 @@ import {
   loadRecapsEnabled,
   loadUnapprovedProjectMcpServers,
   loadValidSubAgents,
+  type McpServerConfig,
   type SandboxMode,
   type SandboxSettings,
 } from "../utils/settings";
 import { runSideQuestion, type SideQuestionResult } from "../utils/side-question";
-import {
-  discoverSkills,
-  formatActiveSkillsPromptBlock,
-  formatSkillSuggestions,
-  formatSkillsForPrompt,
-} from "../utils/skills";
 import { buildVerifyDetectPrompt, normalizeVerifyRecipe, prepareVerifySandbox } from "../verify/entrypoint";
 import { runVerifyOrchestration } from "../verify/orchestrator";
 import {
@@ -151,8 +153,6 @@ import {
   withTurnContext,
 } from "./turn-context";
 import { buildVisionUserMessages } from "./vision-input";
-
-const logger = createLogger();
 
 const MAX_TOOL_ROUNDS = 400;
 /** xAI models for the built-in sub-agents; other providers run them on the chat's own model. */
@@ -408,11 +408,8 @@ function modePrompt(mode: AgentMode): string {
 }
 
 /**
- * Text of the most recent user message.
- *
- * The skill router ranks against this, so the catalogue spends its description
- * budget on the skills that plausibly match what was actually asked. Returns ""
- * when there is no user text, which makes the router fall back to names.
+ * Text of the most recent user message. Returns "" when there is no user text.
+ * MCP servers the user names in it start for that turn.
  */
 function lastUserText(messages: readonly ModelMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -443,13 +440,8 @@ export function buildSystemPrompt(
   subagents?: CustomSubagentConfig[],
   sandboxSettings?: SandboxSettings,
   previousRecap?: string | null,
-  /**
-   * What the user asked this turn. Only used to rank the skill router: with
-   * 248 skills installed, describing all of them costs ~8k tokens per request,
-   * so the prompt ranks against the request and keeps descriptions for the 30
-   * most plausible. Empty means no ranking, and the router falls back to names.
-   */
-  query = "",
+  /** Unused since skills left the prompt; kept so callers keep their argument order. */
+  _query = "",
   /** Project memory to show; undefined reads MEMORY.md now. The agent passes a per-session snapshot. */
   memoryOverride?: string | null,
 ): string {
@@ -458,17 +450,8 @@ export function buildSystemPrompt(
     ? `\n\nCUSTOM INSTRUCTIONS:\n${custom}\n\nFollow the above alongside standard instructions.\n`
     : "";
 
-  const discoveredSkills = discoverSkills(cwd);
-  const activeSkillNames = loadActiveSkillNames(
-    undefined,
-    discoveredSkills.map((skill) => skill.name),
-  );
-  const skillsText = formatSkillsForPrompt(discoveredSkills, activeSkillNames, query);
-  const skillsSection = skillsText ? `\n\n${skillsText}\n` : "";
-  const activeSkillsText = formatActiveSkillsPromptBlock(
-    discoveredSkills.filter((skill) => activeSkillNames.includes(skill.name)),
-  );
-  const activeSkillsSection = activeSkillsText ? `\n\n${activeSkillsText}\n` : "";
+  // No skills here: switched-on skills pasted 417K chars into every request.
+  // A skill reaches the model only in the message the user picked it for.
   const subagentsSection = formatCustomSubagentsPromptSection(subagents ?? loadValidSubAgents());
   const sandboxSection = formatSandboxPromptSection(sandboxMode, sandboxSettings);
 
@@ -489,7 +472,7 @@ export function buildSystemPrompt(
     ? `\n\nPREVIOUS SESSION RECAP (what was already done in this project's last session):\n${previousRecap}`
     : "";
 
-  return `${modePrompt(mode)}${sandboxSection}${customSection}${skillsSection}${activeSkillsSection}${subagentsSection}${memorySection}${previousRecapSection}${scratchSection}${planSection}
+  return `${modePrompt(mode)}${sandboxSection}${customSection}${subagentsSection}${memorySection}${previousRecapSection}${scratchSection}${planSection}
 
 Current working directory: ${cwd}
 ${describePlatform()}`;
@@ -704,6 +687,8 @@ export class Agent {
    * result become a real, callable tool on the next message.
    */
   private loadedMcpTools = new Set<string>();
+  /** MCP servers started this session, on demand; nothing starts before it is needed. */
+  private startedMcpServers = new Set<string>();
   /** Repeat reads of unchanged files; cleared whenever old tool results leave the history. */
   private readTracker = new ReadTracker();
   /** MCP connections kept for the session, shared with sub-agents; closed in cleanup(). */
@@ -1743,16 +1728,7 @@ export class Agent {
 
   /** What changes per request, sent on the latest user message (withTurnContext). */
   private buildTurnContext(): string {
-    const skills = discoverSkills(this.bash.getCwd());
-    const active = loadActiveSkillNames(
-      undefined,
-      skills.map((skill) => skill.name),
-    );
-    const parts = [
-      formatSkillSuggestions(skills, active, lastUserText(this.messages)) ?? "",
-      resumeTodoReminder(loadTodos(this.bash.getCwd())),
-    ].filter(Boolean);
-    return parts.join("\n\n");
+    return resumeTodoReminder(loadTodos(this.bash.getCwd()));
   }
 
   /** The system prompt a chat turn sends (also what compaction measures against). */
@@ -1766,42 +1742,30 @@ export class Agent {
         loadValidSubAgents(),
         this.bash.getSandboxSettings(),
         this.previousRecap,
-        // No per-request ranking here: the system prompt must be identical every
-        // turn so the provider can cache it. Ranked skills go in the turn context.
+        // Identical every turn so the provider can cache it.
         "",
         this.projectMemory(),
       ),
       this.modelId,
     );
-    // Names and deferral state come from the last MCP build. On the very first
-    // message there is none yet, so the section is absent and the prompt is
-    // exactly what it was before this feature.
-    const mcpSection = formatMcpPromptSection(this.mcpNames, this.mcpDeferred);
+    // Configured servers by name (none are running yet), plus what has started.
+    const mcpSection =
+      this.mode === "agent"
+        ? formatLazyMcpSection(
+            loadMcpServers().filter((server) => server.enabled),
+            this.mcpNames,
+            this.mcpDeferred,
+          )
+        : "";
     return mcpSection ? `${base}\n\n${mcpSection}` : base;
   }
 
   /**
-   * Connect the configured MCP servers in the background, so the first message
-   * does not wait for them to start. Errors are reported on the first turn.
-   */
-  warmMcp(): void {
-    if (this.mode !== "agent") return;
-    void this.mcpPool.toolSet(loadMcpServers()).catch((err: unknown) => {
-      logger.warn({
-        event: "mcp_warm_failed",
-        error: err instanceof Error ? err.message : String(err),
-      });
-    });
-  }
-
-  /**
-   * MCP tools for this step, with deferral above the context budget.
-   *
-   * Below budget every tool is sent with its parameters, as before. Above it
-   * only the tools the model has already loaded are sent, plus a search tool:
-   * sending a browser server's 25 full schemas every step is what pushed turns
-   * past the window. `loadedMcpTools` is on the instance, so a search result
-   * becomes callable on the next message.
+   * MCP tools for this step. Nothing starts until it is needed: only servers
+   * the model started with `mcp_tool_search` (or the user named) are
+   * connected, and `mcp_call` runs a tool found earlier in the same turn.
+   * Started servers keep the deferral rules: above the context budget only
+   * the tools already loaded are sent with their parameters.
    */
   private async buildMcpTools(contextWindow?: number): Promise<{
     tools: ToolSet;
@@ -1810,9 +1774,16 @@ export class Agent {
     deferred: boolean;
     names: string[];
   }> {
-    // Connections stay open for the session (McpPool); only new or changed
-    // servers are started, all at once, so a turn no longer waits on them.
-    const bundle = await this.mcpPool.toolSet(loadMcpServers());
+    const configured = loadMcpServers().filter((server) => server.enabled);
+    if (configured.length === 0) {
+      this.mcpNames = [];
+      this.mcpDeferred = false;
+      return { tools: {}, errors: [], close: async () => {}, deferred: false, names: [] };
+    }
+    const query = lastUserText(this.messages);
+    for (const server of serversNamedIn(query, configured)) this.startedMcpServers.add(server.id);
+
+    const bundle = await this.startedMcpTools(configured);
     // Unapproved project servers are never spawned; say so on the first turn
     // instead of silently dropping them.
     const pendingProject = loadUnapprovedProjectMcpServers();
@@ -1827,60 +1798,114 @@ export class Agent {
               )}. They would run on your machine, so Cortex only connects them after you approve them in an interactive session.`,
           ]
         : bundle.errors;
-    const plan = planMcpTools({
-      tools: bundle.tools,
-      contextWindow,
-      loaded: this.loadedMcpTools,
-      query: lastUserText(this.messages),
-    });
-
+    const plan = planMcpTools({ tools: bundle.tools, contextWindow, loaded: this.loadedMcpTools, query });
     this.mcpNames = plan.names;
     this.mcpDeferred = plan.deferred;
 
-    if (!plan.deferred) {
-      return {
-        tools: capToolOutputs(plan.tools),
-        errors,
-        close: async () => {},
-        deferred: false,
-        names: plan.names,
-      };
-    }
-
+    const serverList = configured.map((server) => server.id).join(", ");
     const searchTool = tool({
       description: [
-        `Load the definition of a connected MCP tool. ${plan.names.length} tools are available but their parameters are not loaded, to keep each request small.`,
-        "Pass `select:mcp_<server>__<tool>` for an exact tool, comma-separated for several, or keywords such as `screenshot element`.",
-        "The matching tools become callable from your next message; call this before using any MCP tool you have not loaded.",
+        `Start an MCP server and find its tools. Configured servers (not running until needed): ${serverList}.`,
+        "Pass the server name plus what you need (`playwright screenshot`), just the server name to list its tools, or `select:mcp_<server>__<tool>` for exact tools.",
+        "Returns matching tools with parameters; call one right away with mcp_call.",
       ].join(" "),
       inputSchema: z.object({
-        query: z.string().describe("select:mcp__server__tool, a comma-separated list, or keywords"),
+        query: z.string().describe("server name and keywords, a server name alone, or select:mcp_<server>__<tool>"),
       }),
-      execute: async ({ query }) => {
-        const hits = searchMcpTools(bundle.tools, query);
-        if (hits.length === 0) {
-          return {
-            success: false,
-            error: `No MCP tool matched "${query}". Try keywords or select:mcp__<server>__<tool>.`,
-          };
+      execute: async ({ query: search }) => this.searchMcp(search),
+    });
+    const callTool = tool({
+      description:
+        "Run a tool of an MCP server started with mcp_tool_search, by its full name (mcp_<server>__<tool>) and arguments.",
+      inputSchema: z.object({
+        name: z.string().describe("full tool name from mcp_tool_search, e.g. mcp_playwright__browser_navigate"),
+        arguments: z.record(z.string(), z.unknown()).optional().describe("the tool's arguments"),
+      }),
+      execute: async ({ name, arguments: args }, options) => {
+        const servers = loadMcpServers().filter((server) => server.enabled);
+        const { tools } = await this.startedMcpTools(servers);
+        const target = tools[name] as { execute?: (input: unknown, opts: unknown) => Promise<unknown> } | undefined;
+        if (!target?.execute) {
+          return { success: false, error: `${name} is not a started MCP tool. Call mcp_tool_search first.` };
         }
-        for (const hit of hits) this.loadedMcpTools.add(hit.name);
-        return {
-          success: true,
-          output: [
-            `Loaded ${hits.length} MCP tool(s). They are callable from your next message:`,
-            ...hits.map((hit) => `- ${hit.name}: ${hit.description}`),
-          ].join("\n"),
-        };
+        this.loadedMcpTools.add(name);
+        return target.execute(args ?? {}, options);
       },
     });
 
     return {
-      tools: capToolOutputs({ ...plan.tools, mcp_tool_search: searchTool }),
+      tools: capToolOutputs({ ...plan.tools, mcp_tool_search: searchTool, mcp_call: callTool }),
       errors,
       close: async () => {},
-      deferred: true,
+      deferred: plan.deferred,
       names: plan.names,
+    };
+  }
+
+  /** Tools of the servers started this session; a server that failed to start is forgotten. */
+  private async startedMcpTools(configured: readonly McpServerConfig[]): Promise<{ tools: ToolSet; errors: string[] }> {
+    const started = configured.filter((server) => this.startedMcpServers.has(server.id));
+    if (started.length === 0) return { tools: {}, errors: [] };
+    const bundle = await this.mcpPool.toolSet(started);
+    for (const server of started) {
+      if (!Object.keys(bundle.tools).some((name) => serverOfTool(name, [server]))) {
+        this.startedMcpServers.delete(server.id);
+      }
+    }
+    return bundle;
+  }
+
+  private async searchMcp(query: string): Promise<ToolResult> {
+    const configured = loadMcpServers().filter((server) => server.enabled);
+    if (configured.length === 0) return { success: false, error: "No MCP servers are configured." };
+    const wanted = serversForQuery(query, configured);
+    if (wanted.length === 0) {
+      // Starting every server to answer one vague search is what this avoids.
+      return {
+        success: false,
+        error: `Name the server to start in the query. Configured: ${configured.map((s) => (s.label && s.label !== s.id ? `${s.id} (${s.label})` : s.id)).join(", ")}.`,
+      };
+    }
+    for (const server of wanted) this.startedMcpServers.add(server.id);
+
+    const { tools, errors } = await this.startedMcpTools(configured);
+    const ofWanted: ToolSet = {};
+    for (const [name, mcpTool] of Object.entries(tools)) {
+      if (serverOfTool(name, wanted)) ofWanted[name] = mcpTool;
+    }
+    const failed = errors.length > 0 ? `\nCould not start: ${errors.join(" | ")}` : "";
+    if (Object.keys(ofWanted).length === 0) {
+      return { success: false, error: `No tools available from ${wanted.map((s) => s.id).join(", ")}.${failed}` };
+    }
+
+    if (onlyNamesServers(query, wanted)) {
+      return {
+        success: true,
+        output:
+          [
+            `Started ${wanted.map((s) => s.id).join(", ")}. Tools (search with keywords or select: to get parameters):`,
+            ...Object.entries(ofWanted).map(
+              ([name, mcpTool]) => `- ${name}: ${String(mcpTool.description ?? "").slice(0, 120)}`,
+            ),
+          ].join("\n") + failed,
+      };
+    }
+
+    const hits = searchMcpTools(ofWanted, withoutServerNames(query, wanted));
+    if (hits.length === 0) {
+      return {
+        success: false,
+        error: `No MCP tool matched "${query}". Search with the server name alone to list its tools.${failed}`,
+      };
+    }
+    for (const hit of hits) this.loadedMcpTools.add(hit.name);
+    return {
+      success: true,
+      output:
+        [
+          `Found ${hits.length} tool(s). Call one now with mcp_call { name, arguments }; from the next message they are also direct tools:`,
+          ...hits.map((hit) => describeMcpTool(hit.name, ofWanted[hit.name])),
+        ].join("\n") + failed,
     };
   }
 

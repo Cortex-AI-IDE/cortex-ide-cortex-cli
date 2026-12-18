@@ -5,9 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildSkillInjectionPrompt,
   discoverSkills,
-  formatActiveSkillsPromptBlock,
   formatSkillsForChat,
-  formatSkillsForPrompt,
   loadSkillBody,
   resolveSkill,
   slugifySkillName,
@@ -209,71 +207,6 @@ describe("prompt formatting", () => {
     skillMdPath: `/x/${name}/SKILL.md`,
     rootDir: `/x/${name}`,
     scope: "bundled" as const,
-  });
-
-  it("emits a described catalogue when the library is small", () => {
-    const text = formatSkillsForPrompt([make("a")]) ?? "";
-    expect(text).toContain("<name>a</name>");
-    expect(text).toContain("<description>desc</description>");
-    expect(text).toContain("`skill`");
-  });
-
-  it("never repeats the absolute path, the tool returns the folder instead", () => {
-    const text = formatSkillsForPrompt([make("a")]) ?? "";
-    expect(text).not.toContain("/x/a/SKILL.md");
-  });
-
-  it("excludes active skills, whose bodies are already inlined", () => {
-    const text = formatSkillsForPrompt([make("a"), make("b")], ["a"]) ?? "";
-    expect(text).toContain("<name>b</name>");
-    expect(text).not.toContain("<name>a</name>");
-  });
-
-  it("returns null when every skill is active, so nothing is left to route", () => {
-    expect(formatSkillsForPrompt([make("a")], ["a"])).toBeNull();
-  });
-
-  it("keeps every description while the inactive set is at the limit", () => {
-    const many = Array.from({ length: 40 }, (_, i) => make(`s${i}`));
-    const text = formatSkillsForPrompt(many, [], "anything") ?? "";
-    expect(text.match(/<description>/g)).toHaveLength(40);
-    expect(text).not.toContain("Also installed");
-  });
-
-  it("switches to top-30 descriptions plus bare names past the limit", () => {
-    const many = Array.from({ length: 60 }, (_, i) => ({
-      ...make(`tailwind-helper-${i}`),
-      description: "tailwind css layout helper",
-    }));
-    const text = formatSkillsForPrompt(many, [], "tailwind layout helper") ?? "";
-    expect(text.match(/<description>/g)).toHaveLength(30);
-    expect(text).toContain("Also installed");
-    expect(text).toContain("tailwind-helper-59");
-  });
-
-  it("keeps the block cheap: under 1.5k tokens is the goal, names only is far below", () => {
-    const many = Array.from({ length: 248 }, (_, i) => ({
-      ...make(`skill-${i}`),
-      description: "a reasonably long description that would cost real tokens every turn if repeated for all of them",
-    }));
-    const text = formatSkillsForPrompt(many, [], "") ?? "";
-    expect(text).not.toContain("<description>");
-    expect(text.length).toBeLessThan(4_000);
-  });
-
-  it("emits no active block when nothing is active", () => {
-    expect(formatActiveSkillsPromptBlock([])).toBe("");
-  });
-
-  it("inlines the body of each active skill", () => {
-    const root = makeTempDir("cortex-skill-active-");
-    writeSkill(root, "code-review", "Review diffs", "Always check the diff.\n");
-    const skill = discoverSkills(root, { bundledDir: null, userSkillsDir: path.join(root, "none") })[0];
-    const block = formatActiveSkillsPromptBlock([skill as NonNullable<typeof skill>]);
-
-    expect(block).toContain("## Active Skills");
-    expect(block).toContain("Always check the diff.");
-    expect(block).toContain('<skill name="code-review"');
   });
 
   it("counts scopes and marks the active set in the chat listing", () => {

@@ -42,7 +42,7 @@ describe("system prompt skills", () => {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  it("describes the skills a request plausibly matches", () => {
+  it("sends no skill text and no skill list, whatever the request", () => {
     writeSkill(tempCwd, "my-test-skill", "Follow these test steps.");
 
     const prompt = buildSystemPrompt(
@@ -56,67 +56,22 @@ describe("system prompt skills", () => {
       "follow the test steps",
     );
 
-    expect(prompt).toContain("## Skills available on demand");
-    expect(prompt).toContain("<name>my-test-skill</name>");
-    expect(prompt).not.toContain("## Active Skills");
-  });
-
-  it("falls back to names only when there is no request to rank against", () => {
-    writeSkill(tempCwd, "my-test-skill", "Follow these test steps.");
-
-    // No query, and the bundled 248 are present, so nothing is worth a
-    // description: the block degrades instead of describing all of them.
-    const prompt = buildSystemPrompt(tempCwd, "agent", "off");
-
-    expect(prompt).toContain("Also installed");
-    expect(prompt).toContain("my-test-skill");
+    expect(prompt).not.toContain("my-test-skill");
+    expect(prompt).not.toContain("Skills available on demand");
     expect(prompt).not.toContain("<available_skills>");
+    expect(prompt).not.toContain("Also installed");
   });
 
-  it("inlines the body of an active skill and drops it from the router", () => {
+  it("leaves out a skill switched on in the old ON/OFF state too", () => {
+    // skills-state.json is shared with Desktop and may still list ON skills;
+    // pasting them into every request is what filled a 128K window.
     writeSkill(tempCwd, "my-test-skill", "Follow these test steps.");
     saveActiveSkillNames(["my-test-skill"], tempHome);
 
     const prompt = buildSystemPrompt(tempCwd, "agent", "off");
 
-    expect(prompt).toContain("## Active Skills");
-    expect(prompt).toContain("Follow these test steps.");
-    // The body is inlined above, so listing the name in the router as well
-    // would be the duplication the desktop Skill tool had to remove.
-    expect(prompt).not.toContain("<name>my-test-skill</name>");
-    // The frontmatter must not leak into the injected body.
-    expect(prompt).not.toContain("description: Test skill for prompt injection");
-  });
-
-  it("keeps descriptions for the skills the request matches once past 40 inactive", () => {
-    for (let i = 0; i < 45; i += 1) {
-      writeSkill(tempCwd, `filler-${i}`, "filler body", "An unrelated workflow that never matches");
-    }
-    writeSkill(tempCwd, "pdf-report", "report body", "Create PDF reports with reportlab");
-
-    const prompt = buildSystemPrompt(
-      tempCwd,
-      "agent",
-      "off",
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      "make a pdf report",
-    );
-
-    // Ranked in, so it keeps its description...
-    expect(prompt).toContain("<description>Create PDF reports with reportlab</description>");
-    // ...while everything else stays reachable as a bare name.
-    expect(prompt).toContain("Also installed");
-  });
-
-  it("ignores an active name that no longer resolves", () => {
-    writeSkill(tempCwd, "my-test-skill", "Follow these test steps.");
-    saveActiveSkillNames(["deleted-skill"], tempHome);
-
-    const prompt = buildSystemPrompt(tempCwd, "agent", "off");
-
     expect(prompt).not.toContain("## Active Skills");
+    expect(prompt).not.toContain("Follow these test steps.");
+    expect(prompt).not.toContain("my-test-skill");
   });
 });

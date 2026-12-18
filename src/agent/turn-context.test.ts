@@ -1,6 +1,5 @@
 import type { ModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
-import { formatSkillSuggestions } from "../utils/skills";
 import {
   promptCacheRead,
   resumeTodoReminder,
@@ -9,37 +8,6 @@ import {
   withAnthropicCacheHints,
   withTurnContext,
 } from "./turn-context";
-
-const make = (name: string, description = "desc") => ({
-  name,
-  description,
-  skillMdPath: `/x/${name}/SKILL.md`,
-  rootDir: `/x/${name}`,
-  scope: "bundled" as const,
-});
-
-describe("formatSkillSuggestions", () => {
-  const many = [
-    ...Array.from({ length: 50 }, (_, i) => make(`filler-${i}`, "unrelated thing")),
-    make("tailwind-layout", "tailwind css layout helper"),
-  ];
-
-  it("names the skills that fit this request when the library is past the describe limit", () => {
-    const text = formatSkillSuggestions(many, [], "fix the tailwind layout") ?? "";
-    expect(text).toContain("<name>tailwind-layout</name>");
-    expect(text).toContain("tailwind css layout helper");
-  });
-
-  it("is empty for a small library (the system prompt already describes every skill) or no request", () => {
-    expect(formatSkillSuggestions([make("a")], [], "anything")).toBeNull();
-    expect(formatSkillSuggestions(many, [], "")).toBeNull();
-  });
-
-  it("leaves out switched-on skills", () => {
-    const text = formatSkillSuggestions(many, ["tailwind-layout"], "fix the tailwind layout") ?? "";
-    expect(text).not.toContain("<name>tailwind-layout</name>");
-  });
-});
 
 describe("withTurnContext", () => {
   it("adds the context to the latest user message of the request only", () => {

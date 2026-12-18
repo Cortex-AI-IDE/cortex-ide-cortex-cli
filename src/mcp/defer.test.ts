@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   estimateMcpTokens,
   formatMcpPromptSection,
+  MCP_EAGER_CEILING_TOKENS,
   MCP_EAGER_FLOOR_TOKENS,
   mentionedMcpTools,
   planMcpTools,
@@ -51,9 +52,21 @@ describe("shouldDeferMcp", () => {
   });
 
   it("scales the budget with the window, so a bigger model defers later", () => {
-    const tools = manyTools(100);
-    expect(shouldDeferMcp(tools, 128_000)).toBe(true);
-    expect(shouldDeferMcp(tools, 200_000)).toBe(false);
+    const tools = manyTools(40);
+    expect(shouldDeferMcp(tools, 40_000)).toBe(true);
+    expect(shouldDeferMcp(tools, 100_000)).toBe(false);
+  });
+
+  it("caps the budget, so a 1M-token model still defers a large catalogue", () => {
+    const tools = manyTools(60);
+    expect(estimateMcpTokens(tools)).toBeGreaterThan(MCP_EAGER_CEILING_TOKENS);
+    expect(shouldDeferMcp(tools, 1_000_000)).toBe(true);
+  });
+
+  it("counts a real JSON schema instead of the flat allowance", () => {
+    const schema = { type: "object", properties: { selector: { type: "string", description: "x".repeat(4000) } } };
+    const tools = { mcp__browser__click: { description: "Click", inputSchema: { jsonSchema: schema } } };
+    expect(estimateMcpTokens(tools as unknown as ToolSet)).toBeGreaterThan(1000);
   });
 });
 
