@@ -1,8 +1,10 @@
 import { APICallError } from "ai";
 import { describe, expect, it } from "vitest";
 import {
+  canReplayOverflow,
   canRetryTurn,
   delay,
+  isContextLimitError,
   isTransientApiError,
   retryDelayMs,
   retryNotice,
@@ -163,5 +165,59 @@ describe("canRetryTurn", () => {
   it("refuses failures that would fail again: auth, validation, missing model", () => {
     expect(canRetryTurn(clean, apiError(401))).toBe(false);
     expect(canRetryTurn(clean, new Error("model not found"))).toBe(false);
+  });
+});
+
+describe("isContextLimitError", () => {
+  it("recognizes provider overflow phrasings", () => {
+    expect(isContextLimitError(new Error("prompt is too long: maximum context length exceeded"))).toBe(true);
+    expect(isContextLimitError(new Error("too many tokens in the request"))).toBe(true);
+    expect(isContextLimitError(new Error("context window overflow"))).toBe(true);
+  });
+
+  it("leaves other failures alone", () => {
+    expect(isContextLimitError(new Error("401 unauthorized"))).toBe(false);
+    expect(isContextLimitError(new Error("rate limit exceeded"))).toBe(false);
+  });
+});
+
+/**
+ * Overflow recovery replays the whole turn after compacting. The replay is
+ * only safe under the same invariant as canRetryTurn: nothing shown, no tool
+ * run. A step that already executed tools must never be replayed, or the
+ * model re-issues the same writes and shell commands.
+ */
+describe("canReplayOverflow", () => {
+  const clean = { attempted: false, finishedSteps: 0, toolCalls: 0, assistantText: "", hasModelInfo: true };
+  const overflow = new Error("prompt is too long: maximum context length exceeded");
+
+  it("replays a context overflow when nothing has been shown or run", () => {
+    expect(canReplayOverflow(clean, overflow)).toBe(true);
+  });
+
+  it("refuses once a step finished — its tools already ran and would run again", () => {
+    expect(canReplayOverflow({ ...clean, finishedSteps: 1 }, overflow)).toBe(false);
+  });
+
+  it("refuses while a tool call is active, even before its step finishes", () => {
+    expect(canReplayOverflow({ ...clean, toolCalls: 1 }, overflow)).toBe(false);
+  });
+
+  it("refuses once text reached the user, so output is never duplicated", () => {
+    expect(canReplayOverflow({ ...clean, assistantText: "partial answer" }, overflow)).toBe(false);
+    expect(canReplayOverflow({ ...clean, assistantText: "   \n " }, overflow)).toBe(true);
+  });
+
+  it("refuses a second recovery attempt", () => {
+    expect(canReplayOverflow({ ...clean, attempted: true }, overflow)).toBe(false);
+  });
+
+  it("refuses without model info to compact against", () => {
+    expect(canReplayOverflow({ ...clean, hasModelInfo: false }, overflow)).toBe(false);
+  });
+
+  it("refuses failures that are not context overflows", () => {
+    expect(canReplayOverflow(clean, apiError(503))).toBe(false);
+    expect(canReplayOverflow(clean, new Error("401 unauthorized"))).toBe(false);
   });
 });

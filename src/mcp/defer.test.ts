@@ -2,7 +2,7 @@ import type { ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 import {
   estimateMcpTokens,
-  formatMcpPromptSection,
+  MCP_EAGER_CEILING_TOKENS,
   MCP_EAGER_FLOOR_TOKENS,
   mentionedMcpTools,
   planMcpTools,
@@ -51,9 +51,45 @@ describe("shouldDeferMcp", () => {
   });
 
   it("scales the budget with the window, so a bigger model defers later", () => {
-    const tools = manyTools(100);
-    expect(shouldDeferMcp(tools, 128_000)).toBe(true);
-    expect(shouldDeferMcp(tools, 200_000)).toBe(false);
+    const tools = manyTools(40);
+    expect(shouldDeferMcp(tools, 40_000)).toBe(true);
+    expect(shouldDeferMcp(tools, 100_000)).toBe(false);
+  });
+
+  it("caps the budget, so a 1M-token model still defers a large catalogue", () => {
+    const tools = manyTools(60);
+    expect(estimateMcpTokens(tools)).toBeGreaterThan(MCP_EAGER_CEILING_TOKENS);
+    expect(shouldDeferMcp(tools, 1_000_000)).toBe(true);
+  });
+
+  it("counts a real JSON schema instead of the flat allowance", () => {
+    const schema = { type: "object", properties: { selector: { type: "string", description: "x".repeat(4000) } } };
+    const tools = { mcp__browser__click: { description: "Click", inputSchema: { jsonSchema: schema } } };
+    expect(estimateMcpTokens(tools as unknown as ToolSet)).toBeGreaterThan(1000);
+  });
+
+  it("falls back to the flat allowance for a missing, thenable or circular schema", () => {
+    const circular: Record<string, unknown> = { type: "object" };
+    circular.self = circular;
+    const tools = {
+      mcp__a__none: { description: "No schema" },
+      mcp__b__thenable: { description: "Thenable", inputSchema: { jsonSchema: Promise.resolve({}) } },
+      mcp__c__circular: { description: "Circular", inputSchema: { jsonSchema: circular } },
+    };
+    // Each falls back to a fixed allowance, so the total stays small and finite.
+    const tokens = estimateMcpTokens(tools as unknown as ToolSet);
+    expect(tokens).toBeGreaterThan(0);
+    expect(tokens).toBeLessThan(2000);
+  });
+
+  it("counts a tool that has no description at all", () => {
+    expect(estimateMcpTokens({ mcp__x__bare: {} } as unknown as ToolSet)).toBeGreaterThan(0);
+  });
+
+  it("defaults the window when it is missing or not a number", () => {
+    const tools = fakeTools([[github, "list issues"]]);
+    expect(shouldDeferMcp(tools, Number.NaN)).toBe(false);
+    expect(shouldDeferMcp(tools, 0)).toBe(false);
   });
 });
 
@@ -76,9 +112,27 @@ describe("mentionedMcpTools", () => {
   it("ignores a name that is not available", () => {
     expect(mentionedMcpTools("call mcp__nope__thing", available).size).toBe(0);
   });
+
+  it("matches a server phrase against mcp__server__tool names too", () => {
+    const doubleUnderscore = new Set(["mcp__github__list_issues"]);
+    const found = mentionedMcpTools("use the github mcp server", doubleUnderscore);
+    expect([...found]).toEqual(["mcp__github__list_issues"]);
+  });
 });
 
 describe("planMcpTools", () => {
+  it("returns an empty plan for no tools", () => {
+    const plan = planMcpTools({ tools: {} as ToolSet, contextWindow: 128_000, loaded: new Set() });
+    expect(plan).toEqual({ tools: {}, deferred: false, names: [] });
+  });
+
+  it("skips a loaded name that is no longer among the tools", () => {
+    const tools = manyTools(100);
+    const loaded = new Set(["mcp__server__gone", "mcp__server__tool_0"]);
+    const plan = planMcpTools({ tools, contextWindow: 128_000, loaded });
+    expect(Object.keys(plan.tools)).toEqual(["mcp__server__tool_0"]);
+  });
+
   it("sends everything when the budget allows", () => {
     const tools = fakeTools([
       [github, "list issues"],
@@ -154,45 +208,16 @@ describe("searchMcpTools", () => {
 
   it("returns nothing for an empty query", () => {
     expect(searchMcpTools(tools, "  ")).toEqual([]);
+    expect(searchMcpTools(tools, undefined as unknown as string)).toEqual([]);
+  });
+
+  it("handles a tool with no description", () => {
+    const bare = { mcp__x__do: {} } as unknown as ToolSet;
+    expect(searchMcpTools(bare, "do").map((hit) => hit.name)).toEqual(["mcp__x__do"]);
   });
 
   it("caps the result count", () => {
     const many = manyTools(40, "a screenshot tool");
     expect(searchMcpTools(many, "screenshot", 3)).toHaveLength(3);
-  });
-});
-
-describe("formatMcpPromptSection", () => {
-  it("is empty with no tools", () => {
-    expect(formatMcpPromptSection([], false)).toBe("");
-  });
-
-  it("groups tools by server", () => {
-    const text = formatMcpPromptSection([github, context7], false);
-    expect(text).toContain("`github` (1 tools): list_issues");
-    expect(text).toContain("`context7` (1 tools): query_docs");
-  });
-
-  it("tells the model to search first when deferred", () => {
-    const text = formatMcpPromptSection([github], true);
-    expect(text).toContain("listed by NAME only");
-    expect(text).toContain("mcp_tool_search");
-    expect(text).toContain("select:mcp_");
-  });
-
-  it("says the tools are directly callable when not deferred", () => {
-    const text = formatMcpPromptSection([github], false);
-    expect(text).toContain("already in your function list");
-    expect(text).not.toContain("mcp_tool_search");
-  });
-});
-
-describe("mentionedMcpTools with the CLI's real tool names", () => {
-  // runtime.ts names tools mcp_<server>__<tool>: one underscore after "mcp".
-  const real = new Set(["mcp_github__list_issues", "mcp_github__create_issue", "mcp_context7__query_docs"]);
-
-  it("loads every tool of a server named in the phrase", () => {
-    const found = mentionedMcpTools("Use the github MCP server for this request.", real);
-    expect([...found].sort()).toEqual(["mcp_github__create_issue", "mcp_github__list_issues"]);
   });
 });

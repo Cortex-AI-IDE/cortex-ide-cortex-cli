@@ -301,27 +301,24 @@ export interface McpServerLike {
 /**
  * Every row the "/" menu shows for `query`.
  *
- * A bare "/" shows only the commands. Skill rows are the switched-on skills
- * only (skills are switched on in /skills): searching for "skills" lists all
- * of them, any other search lists those whose name matches. Enabled MCP
- * servers appear when the query matches their id or label, or "mcp".
+ * A bare "/" shows only the commands. Skill rows come from every installed
+ * skill: searching for "skills" lists the first of them, any other search
+ * lists those whose name matches. There is no ON/OFF shortlist: picking a
+ * skill here is the only way it reaches the model. Enabled MCP servers appear
+ * when the query matches their id or label, or "mcp".
  */
 export function composeSlashMenuItems(options: {
   query: string;
   skills: SkillLike[];
-  active: readonly string[];
   servers: readonly McpServerLike[];
 }): SlashMenuItem[] {
-  const { skills, active, servers } = options;
+  const { skills, servers } = options;
   const query = options.query.trim().replace(/^\/+/, "").toLowerCase();
   if (!query) return SLASH_MENU_ITEMS;
 
-  const activeSkills = skills.filter((skill) => active.includes(skill.name));
   let skillItems: SlashMenuItem[] = [];
   if (query.length >= SKILL_MENU_MIN_QUERY) {
-    skillItems = "skills".startsWith(query)
-      ? activeSkills.map(skillMenuItem)
-      : buildSkillMenuItems(activeSkills, query, activeSkills.length);
+    skillItems = buildSkillMenuItems(skills, "skills".startsWith(query) ? "" : query);
   }
 
   const mcpItems: SlashMenuItem[] = servers
@@ -339,15 +336,27 @@ export function composeSlashMenuItems(options: {
       description: fitText(`MCP server · ${server.label}`, 90),
     }));
 
-  // Commands rank by score, then the few MCP servers, then switched-on skills.
+  // Commands rank by score, then the few MCP servers, then skills.
   return [...filterSlashMenuItems(SLASH_MENU_ITEMS, query), ...mcpItems, ...skillItems];
+}
+
+/**
+ * The menu command a typed "/name" stands for, by id or alias, or null.
+ * Typed or pasted commands go through the same handler as the menu; without
+ * this, "/compact" typed in full was sent to the model as a plain message.
+ */
+export function findSlashMenuCommand(text: string): SlashMenuItem | null {
+  const match = /^\/([a-z0-9-]+)$/i.exec(text.trim());
+  if (!match?.[1]) return null;
+  const name = match[1].toLowerCase();
+  return SLASH_MENU_ITEMS.find((item) => item.id === name || item.aliases?.includes(name)) ?? null;
 }
 
 /** Buffer to stop the slash menu from calling the scorer on an empty query. */
 export const SKILL_MENU_MIN_QUERY = 2;
 
 /**
- * `/skills` with no argument lists everything; `/skills <name>` toggles one.
+ * `/skills` with no argument opens the picker; `/skills <name>` shows one.
  * Returns null when the text is some other command.
  */
 export function parseSkillsCommand(cmd: string): { query: string | null } | null {

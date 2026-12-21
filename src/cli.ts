@@ -33,6 +33,7 @@ import { processAtMentions } from "./utils/at-mentions.js";
 import { deferStartupTask } from "./utils/deferred-task";
 import { runScriptManagedUninstall } from "./utils/install-manager";
 import { createLogger } from "./utils/logger";
+import { approveProjectMcpServers } from "./utils/mcp-trust";
 import { getPerfTrace } from "./utils/perf-trace";
 import {
   cleanApiKey,
@@ -46,6 +47,7 @@ import {
   getSlackBotToken,
   getTelegramBotToken,
   loadResumeLatest,
+  loadUnapprovedProjectMcpServers,
   mergeSandboxSettings,
   type SandboxMode,
   type SandboxSettings,
@@ -53,6 +55,8 @@ import {
   saveProviderApiKey,
 } from "./utils/settings";
 import { setTerminalTitle } from "./utils/terminal-title";
+import { parseMaxToolRounds } from "./utils/tool-rounds";
+import { routeProcessWarningsToLog } from "./utils/tui-warnings";
 import { runSelfUpdate } from "./utils/update-check";
 import { createUpdateProgressReporter } from "./utils/update-progress";
 import {
@@ -126,6 +130,12 @@ async function startInteractive(
   // screen (ui/text-width.ts); null means it already agrees with OpenTUI.
   // CORTEX_NO_WIDTH_FIX=1 turns it off.
   const widthRules = process.env.CORTEX_NO_WIDTH_FIX ? null : await probeWidthRules();
+
+  // Process warnings (e.g. MaxListenersExceededWarning) print to stderr by
+  // default, which paints over the TUI — a warning once landed right on the
+  // composer. While the UI owns the terminal they go to the log file instead.
+  routeProcessWarningsToLog(logger);
+
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
     // Lets terminals (Kitty, iTerm2, WezTerm, …) report Command as `super` on KeyEvent — needed for ⌘C in the TUI.
@@ -134,6 +144,12 @@ async function startInteractive(
       alternateKeys: true,
     },
   });
+
+  // Every mounted useTerminalDimensions subscriber (app, composer, one per
+  // DiffView in the transcript) holds a legitimate "resize" listener that is
+  // removed on unmount. Long sessions legitimately exceed EventEmitter's
+  // default cap of 10, so the cap is lifted rather than the fan-out reduced.
+  renderer.setMaxListeners(0);
 
   // Sized with "unicode": OpenTUI draws its screen buffers that way whatever
   // the text buffers use, and the padding has to match what reaches the screen.
@@ -293,6 +309,48 @@ async function promptWorkspaceTrust(
   }
 }
 
+/**
+ * Project MCP definitions are repo-committed and would spawn on the host.
+ * Offer an explicit, remembered approval before the first connect; skipping
+ * leaves them disabled (the agent surfaces a warning on the first turn).
+ */
+async function promptProjectMcpApproval(): Promise<void> {
+  const pending = loadUnapprovedProjectMcpServers();
+  if (pending.length === 0) return;
+  if (!process.stdin.isTTY || !process.stderr.isTTY) return;
+
+  const lines = ["", "This folder defines MCP servers that would run on your machine:", ""];
+  for (const server of pending) {
+    const detail =
+      server.transport === "stdio"
+        ? `${server.command ?? ""} ${(server.args ?? []).join(" ")}`.trim()
+        : (server.url ?? server.transport);
+    lines.push(`  ${server.id}: ${detail}`);
+  }
+  lines.push(
+    "",
+    "Approve them for this folder? The answer is saved; a changed command asks again.",
+    "",
+    "  [y] Approve and remember",
+    "  [n] Skip — these servers stay disabled       (default)",
+    "",
+    "Choice [y/N]: ",
+  );
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = await new Promise<string>((resolve) => {
+      rl.question(lines.join("\n"), resolve);
+    });
+    const normalized = answer.trim().toLowerCase();
+    if (normalized === "y" || normalized === "yes") {
+      approveProjectMcpServers(pending);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 async function resolveWorkspaceTrustSandboxMode(sandboxMode: SandboxMode, options: CliOptions): Promise<SandboxMode> {
   if (sandboxMode === "shuru" || hasExplicitSandboxOption(options)) return sandboxMode;
   if (process.env.CORTEX_TRUST_WORKSPACE) return sandboxMode;
@@ -392,7 +450,13 @@ function resolveConfig(options: CliOptions) {
   // Server-defined providers keep one key per provider, so the key follows the model.
   const apiKey =
     cleanApiKey(stringOption(options.apiKey) || "") || (model ? getModelApiKey(providerId, model) : getApiKey());
-  const maxToolRounds = parseInt(stringOption(options.maxToolRounds) || "400", 10) || 400;
+  let maxToolRounds: number;
+  try {
+    maxToolRounds = parseMaxToolRounds(stringOption(options.maxToolRounds));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
   const sandboxMode = resolveCliSandboxMode(options.sandbox) || getCurrentSandboxMode();
 
   const cliOverrides: SandboxSettings = {};
@@ -519,6 +583,7 @@ program
 
     const initialMessage = message.length > 0 ? message.join(" ") : undefined;
     config.sandboxMode = await resolveWorkspaceTrustSandboxMode(config.sandboxMode, options);
+    await promptProjectMcpApproval();
     logger.debug({ event: "cli_mode", mode: "interactive", sandboxMode: config.sandboxMode });
     await startInteractive(
       config.apiKey,

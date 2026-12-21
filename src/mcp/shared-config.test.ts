@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { approveProjectMcpServers } from "../utils/mcp-trust";
 import type { McpServerConfig } from "../utils/settings";
 
 let home = "";
@@ -93,6 +94,9 @@ describe("shared MCP store", () => {
       path.join(project, ".cortex", "mcp.json"),
       JSON.stringify({ mcpServers: { github: { command: "project-command" } } }),
     );
+    // Project servers now need an explicit workspace approval before they
+    // load; the override-by-id semantics below are unchanged once approved.
+    approveProjectMcpServers(settings.loadUnapprovedProjectMcpServers());
 
     const loaded = settings.loadMcpServers().find((s) => s.id === "github");
     expect(loaded?.command).toBe("project-command");
@@ -104,6 +108,7 @@ describe("shared MCP store", () => {
       path.join(project, ".mcp.json"),
       JSON.stringify({ mcpServers: { claude: { command: "claude-mcp" } } }),
     );
+    approveProjectMcpServers(settings.loadUnapprovedProjectMcpServers());
     expect(settings.loadMcpServers().find((s) => s.id === "claude")?.command).toBe("claude-mcp");
   });
 });

@@ -137,6 +137,37 @@ export function canRetryTurn(state: TurnRetryState, error: unknown): boolean {
   );
 }
 
+/** Provider-side context/token overflow — the one 400-class failure worth compacting for. */
+export function isContextLimitError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /(context|token|prompt).*(limit|length|large|window|overflow)|too many tokens|maximum context/i.test(message);
+}
+
+export interface OverflowReplayState {
+  /** A recovery replay was already attempted this turn. */
+  attempted: boolean;
+  finishedSteps: number;
+  toolCalls: number;
+  assistantText: string;
+  hasModelInfo: boolean;
+}
+
+/**
+ * The single gate for overflow recovery, which replays the whole turn after
+ * compacting. Same invariant as canRetryTurn: nothing shown, no tool run —
+ * otherwise the replay re-issues side-effecting tools that already executed.
+ */
+export function canReplayOverflow(state: OverflowReplayState, error: unknown): boolean {
+  return (
+    !state.attempted &&
+    state.finishedSteps === 0 &&
+    state.toolCalls === 0 &&
+    state.assistantText.trim() === "" &&
+    state.hasModelInfo &&
+    isContextLimitError(error)
+  );
+}
+
 /** User-facing line shown in the transcript when a turn is retried. */
 export function retryNotice(attempt: number, delayMs: number, limit = TURN_RETRY_LIMIT): string {
   const seconds = Math.max(1, Math.round(delayMs / 1_000));

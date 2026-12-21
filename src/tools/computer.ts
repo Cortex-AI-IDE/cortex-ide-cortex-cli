@@ -484,6 +484,9 @@ function buildClickArgs(input: ComputerClickInput): string[] | null {
 }
 
 function resolveOutputPath(cwd: string, outputPath: string): string {
+  // Desktop automation writes where the caller asks: relative paths resolve
+  // against the workspace, absolute paths are an explicit user/model choice
+  // (same trust model as the file tools), not a traversal bug.
   const resolved = isAbsolute(outputPath) ? outputPath : resolve(cwd, outputPath);
   mkdirSync(dirname(resolved), { recursive: true });
   return resolved;
@@ -551,7 +554,14 @@ function parseAgentDesktopJson(stdout: string): AgentDesktopJson | null {
   }
 }
 
-async function runAgentDesktop(args: string[], cwd: string, abortSignal?: AbortSignal): Promise<AgentDesktopRunResult> {
+/** A hung desktop helper must fail the tool call, not hang it forever. */
+const AGENT_DESKTOP_TIMEOUT_MS = 60_000;
+
+export async function runAgentDesktop(
+  args: string[],
+  cwd: string,
+  abortSignal?: AbortSignal,
+): Promise<AgentDesktopRunResult> {
   const invoker = resolveAgentDesktopInvoker();
   try {
     return await new Promise<AgentDesktopRunResult>((resolveResult) => {
@@ -563,6 +573,7 @@ async function runAgentDesktop(args: string[], cwd: string, abortSignal?: AbortS
           cwd,
           env: buildAgentDesktopEnv(),
           maxBuffer: 10 * 1024 * 1024,
+          timeout: AGENT_DESKTOP_TIMEOUT_MS,
         },
         (error, stdout, stderr) => {
           if (settled) return;
@@ -573,7 +584,9 @@ async function runAgentDesktop(args: string[], cwd: string, abortSignal?: AbortS
               success: false,
               stdout: stdout ?? "",
               stderr: stderr ?? "",
-              error: error.message,
+              error: error.killed
+                ? `agent-desktop timed out after ${AGENT_DESKTOP_TIMEOUT_MS / 1000}s and was stopped.`
+                : error.message,
             });
             return;
           }

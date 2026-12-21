@@ -19,8 +19,11 @@ async function importScheduleModule(options: { home?: string; spawnMock?: Return
   if (options.home) {
     vi.doMock("os", async () => {
       const actual = await vi.importActual<typeof import("os")>("os");
+      // schedule.ts uses the default import (`os.homedir()`), so the mock
+      // must override `default` too or the module reads the real home.
       return {
         ...actual,
+        default: { ...actual, homedir: () => options.home! },
         homedir: () => options.home!,
       };
     });
@@ -139,5 +142,60 @@ describe("schedule helpers", () => {
       "--max-tool-rounds",
       "123",
     ]);
+  });
+});
+
+describe("schedule daemon lifecycle", () => {
+  it("spawns only one daemon when two starts race", async () => {
+    const home = makeTempDir("cortex-daemon-race-");
+    const spawnMock = vi.fn(() => ({ pid: 4194303, unref: vi.fn() }));
+    const mod = await importScheduleModule({ home, spawnMock });
+
+    await Promise.all([mod.startScheduleDaemon(home), mod.startScheduleDaemon(home)]);
+
+    // The spawn can land just after the race resolves on a loaded runner, so
+    // wait for it to be observed. The invariant is that the lock allows at
+    // most one spawn, never two.
+    await vi.waitFor(() => expect(spawnMock.mock.calls.length).toBeGreaterThanOrEqual(1), { timeout: 2000 });
+    expect(spawnMock.mock.calls.length).toBeLessThanOrEqual(1);
+  }, 15_000);
+
+  it("treats a pidfile whose process start time differs as stale (PID reuse)", async () => {
+    const home = makeTempDir("cortex-daemon-reuse-");
+    const mod = await importScheduleModule({ home });
+    const { spawn } = await import("child_process");
+    const child = spawn("sleep", ["5"], { stdio: "ignore" });
+    try {
+      const pidPath = mod.getScheduleDaemonPidPath();
+      fs.mkdirSync(path.dirname(pidPath), { recursive: true });
+      // A live process, but not the one the pidfile was written for.
+      fs.writeFileSync(pidPath, JSON.stringify({ pid: child.pid, startTime: "0" }));
+
+      const status = await mod.getScheduleDaemonStatus();
+      expect(status.running).toBe(false);
+      expect(fs.existsSync(pidPath)).toBe(false);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  it("round-trips its own pidfile with a matching start time", async () => {
+    const home = makeTempDir("cortex-daemon-roundtrip-");
+    const mod = await importScheduleModule({ home });
+
+    await mod.writeScheduleDaemonPid(process.pid);
+    expect(await mod.getScheduleDaemonStatus()).toEqual({ running: true, pid: process.pid });
+    await mod.removeScheduleDaemonPid();
+    expect(await mod.getScheduleDaemonStatus()).toEqual({ running: false, pid: null });
+  });
+
+  it("still honors a legacy plain-pid file while the process is alive", async () => {
+    const home = makeTempDir("cortex-daemon-legacy-");
+    const mod = await importScheduleModule({ home });
+    const pidPath = mod.getScheduleDaemonPidPath();
+    fs.mkdirSync(path.dirname(pidPath), { recursive: true });
+    fs.writeFileSync(pidPath, `${process.pid}\n`);
+
+    expect(await mod.getScheduleDaemonStatus()).toEqual({ running: true, pid: process.pid });
   });
 });

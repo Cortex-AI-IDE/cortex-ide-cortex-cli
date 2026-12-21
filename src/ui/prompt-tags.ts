@@ -85,18 +85,16 @@ export type TaggedPrompt = { ok: true; text: string } | { ok: false; error: stri
 export function buildTaggedPrompt(options: {
   tags: PromptTags;
   skills: DiscoveredSkill[];
-  activeNames: readonly string[];
   mcpIds: readonly string[];
   loadBody?: (skill: DiscoveredSkill) => string;
 }): TaggedPrompt {
-  const { tags, skills, activeNames, mcpIds, loadBody = loadSkillBody } = options;
+  const { tags, skills, mcpIds, loadBody = loadSkillBody } = options;
   if (!tags.message.trim()) return { ok: false, error: "Type your message after the tags, then press Enter." };
 
   const parts: string[] = [];
   for (const name of tags.skills) {
     const skill = resolveSkill(skills, name);
     if (!skill) return { ok: false, error: `No skill named "${name}". Run /skills to see them.` };
-    if (activeNames.includes(skill.name)) continue;
     parts.push(buildSkillInjectionPrompt(skill, "", loadBody(skill)));
   }
   for (const id of tags.mcp) {

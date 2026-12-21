@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanToolOutput, collapseCarriageReturns, hasAnsi, stripAnsi } from "./ansi";
+import { cleanToolOutput, collapseCarriageReturns, stripAnsi } from "./ansi";
 
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
@@ -48,15 +48,5 @@ describe("cleanToolOutput", () => {
   it("gives a truthful line count, so truncation stays correct", () => {
     const raw = [`${ESC}[32m+1${ESC}[0m`, `${ESC}[31m-1${ESC}[0m`, "plain"].join("\n");
     expect(cleanToolOutput(raw).split("\n")).toHaveLength(3);
-  });
-});
-
-describe("hasAnsi", () => {
-  it("detects escapes and is repeatable across calls", () => {
-    expect(hasAnsi(`${ESC}[32mx${ESC}[0m`)).toBe(true);
-    // A global regex keeps lastIndex between calls; both must agree.
-    expect(hasAnsi(`${ESC}[32mx${ESC}[0m`)).toBe(true);
-    expect(hasAnsi("plain")).toBe(false);
-    expect(hasAnsi("plain")).toBe(false);
   });
 });

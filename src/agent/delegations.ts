@@ -4,6 +4,7 @@ import { promises as fs } from "fs";
 import os from "os";
 import path from "path";
 import type { DelegationRun, DelegationStatus, TaskRequest, ToolResult } from "../types/index";
+import { resolveCliArgs } from "../utils/cli-invocation";
 import type { SandboxMode, SandboxSettings } from "../utils/settings";
 
 const ID_ADJECTIVES = ["brisk", "calm", "clever", "eager", "gentle", "keen", "lively", "nimble", "quiet", "steady"];
@@ -296,14 +297,6 @@ function randomId(): string {
 
 function pick(values: readonly string[]): string {
   return values[Math.floor(Math.random() * values.length)];
-}
-
-function resolveCliArgs(): string[] {
-  const entry = process.argv[1];
-  if (!entry) {
-    throw new Error("Could not resolve the CLI entrypoint for background delegation.");
-  }
-  return [entry];
 }
 
 function getProjectId(cwd: string): string {

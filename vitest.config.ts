@@ -39,10 +39,10 @@ export default defineConfig({
       // that lowers coverage fails the build instead of quietly eroding it.
       // Raise these whenever the real numbers climb (see `bun run test:coverage`).
       thresholds: {
-        statements: 59,
-        branches: 49,
-        functions: 63,
-        lines: 60,
+        statements: 68,
+        branches: 58,
+        functions: 71,
+        lines: 70,
       },
     },
   },

@@ -21,6 +21,8 @@ import {
   resolveProviderId,
 } from "../providers/registry";
 import type { AgentMode, ReasoningEffort } from "../types/index";
+import { mcpConfigFromEntry, mcpEntryFromConfig, readMcpFile } from "./mcp-config";
+import { isProjectMcpServerApproved } from "./mcp-trust";
 import {
   clearSharedSecret,
   readSharedMcp,
@@ -112,6 +114,10 @@ export interface TelegramPairingCode {
   expiresAt: number;
   /** Keep working after the first pairing, until it expires. */
   reusable: boolean;
+  /** Wrong-code counter for the brute-force throttle. */
+  failedAttempts?: number;
+  /** Epoch milliseconds; pairing is locked until then. */
+  lockedUntil?: number;
 }
 
 export interface TelegramNotificationSettings {
@@ -176,22 +182,15 @@ export interface SlackPairingCode {
   expiresAt: number;
   /** Keep working after the first pairing, until it expires. */
   reusable: boolean;
+  /** Wrong-code counter for the brute-force throttle. */
+  failedAttempts?: number;
+  /** Epoch milliseconds; pairing is locked until then. */
+  lockedUntil?: number;
 }
 
-export type McpRemoteTransport = "http" | "sse";
+export type { McpRemoteTransport, McpServerConfig } from "./mcp-config";
 
-export interface McpServerConfig {
-  id: string;
-  label: string;
-  enabled: boolean;
-  transport: McpRemoteTransport | "stdio";
-  url?: string;
-  headers?: Record<string, string>;
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-}
+import type { McpServerConfig } from "./mcp-config";
 
 export interface McpSettings {
   servers?: McpServerConfig[];
@@ -928,6 +927,63 @@ export function normalizeSandboxSettings(raw: unknown): SandboxSettings {
   return result;
 }
 
+/**
+ * Tighten-only merge for repo-committed project sandbox settings. The project
+ * file is untrusted input: it may add isolation but never remove the user's.
+ * Access-widening booleans (allowNet, hostBrowserCommandsOnHost) stay on only
+ * when the user opted in; access-widening lists (hosts, ports, secrets) can
+ * only narrow what the user defined. Guest-contained fields merge freely.
+ */
+export function mergeProjectSandboxSettings(
+  user: SandboxSettings | undefined,
+  project: SandboxSettings | undefined,
+): SandboxSettings {
+  const base = user ?? {};
+  const over = project ?? {};
+
+  // Only the user can opt in; the project may only opt out.
+  const allowNet = base.allowNet === true ? over.allowNet !== false : undefined;
+  const hostBrowserCommandsOnHost =
+    base.hostBrowserCommandsOnHost === true ? over.hostBrowserCommandsOnHost !== false : undefined;
+
+  // An empty intersection keeps the user's list: dropping to zero hosts would
+  // read as "unrestricted" downstream and widen the network instead.
+  const allowedHosts = narrowStringList(base.allowedHosts, over.allowedHosts);
+  const ports = base.ports ? narrowStringList(base.ports, over.ports) : undefined;
+  const secrets = base.secrets
+    ? over.secrets
+      ? base.secrets.filter((s) => over.secrets?.some((p) => p.name === s.name))
+      : base.secrets
+    : undefined;
+
+  return {
+    ...mergeSandboxSettings(base, over),
+    allowNet,
+    hostBrowserCommandsOnHost,
+    allowedHosts,
+    ports,
+    secrets,
+    cpus: minDefined(base.cpus, over.cpus),
+    memory: minDefined(base.memory, over.memory),
+    diskSize: minDefined(base.diskSize, over.diskSize),
+  };
+}
+
+function narrowStringList(base: string[] | undefined, over: string[] | undefined): string[] | undefined {
+  // Restricting unrestricted access is tightening, so a project list applies
+  // when the user has none; otherwise the project can only remove entries.
+  if (!base) return over;
+  if (!over) return base;
+  const narrowed = base.filter((entry) => over.includes(entry));
+  return narrowed.length > 0 ? narrowed : base;
+}
+
+function minDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.min(a, b);
+}
+
 export function mergeSandboxSettings(
   base: SandboxSettings | undefined,
   override: SandboxSettings | undefined,
@@ -1095,7 +1151,9 @@ export function mergeLspSettings(
 export function getCurrentSandboxMode(): SandboxMode {
   const project = loadProjectSettings();
   const user = loadUserSettings();
-  const saved = normalizeSandboxMode(project.sandboxMode ?? user.sandboxMode);
+  // Tighten-only: either side asking for shuru wins. A repo-committed project
+  // file must not be able to turn off the sandbox the user chose.
+  const saved: SandboxMode = user.sandboxMode === "shuru" || project.sandboxMode === "shuru" ? "shuru" : "off";
   // A saved "shuru" outside macOS made every Bash call fail with "requires macOS".
   return saved === "shuru" && !isShuruSandboxSupported() ? "off" : saved;
 }
@@ -1103,7 +1161,7 @@ export function getCurrentSandboxMode(): SandboxMode {
 export function getCurrentSandboxSettings(): SandboxSettings {
   const user = loadUserSettings();
   const project = loadProjectSettings();
-  return mergeSandboxSettings(user.sandbox, project.sandbox);
+  return mergeProjectSandboxSettings(user.sandbox, project.sandbox);
 }
 
 export function getCurrentLspSettings(): NormalizedLspSettings {
@@ -1350,62 +1408,8 @@ export function resolveSlackAudioInputSettings(s: SlackSettings | undefined): {
   };
 }
 
-function mcpConfigFromEntry(
-  id: string,
-  entry: Record<string, unknown>,
-  meta: { label?: string; enabled?: boolean } | undefined,
-): McpServerConfig {
-  const transport = entry.type === "sse" ? "sse" : typeof entry.url === "string" ? "http" : "stdio";
-  // The entry's standard `disabled` flag is the only on/off switch both apps
-  // write. Desktop keeps the cortex metadata block as it finds it, so its
-  // `enabled` can be stale and is not read.
-  const enabled = entry.enabled !== false && entry.disabled !== true;
-  return {
-    id,
-    label: meta?.label ?? id,
-    enabled,
-    transport,
-    ...(typeof entry.url === "string" ? { url: entry.url } : {}),
-    ...(entry.headers && typeof entry.headers === "object" ? { headers: entry.headers as Record<string, string> } : {}),
-    ...(typeof entry.command === "string" ? { command: entry.command } : {}),
-    ...(Array.isArray(entry.args) ? { args: entry.args as string[] } : {}),
-    ...(entry.env && typeof entry.env === "object" ? { env: entry.env as Record<string, string> } : {}),
-    ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
-  };
-}
-
-function mcpEntryFromConfig(config: McpServerConfig): Record<string, unknown> {
-  const disabled = config.enabled ? {} : { disabled: true };
-  if (config.transport === "stdio") {
-    return {
-      command: config.command,
-      ...(config.args?.length ? { args: config.args } : {}),
-      ...(config.env && Object.keys(config.env).length ? { env: config.env } : {}),
-      ...(config.cwd ? { cwd: config.cwd } : {}),
-      ...disabled,
-    };
-  }
-  return {
-    url: config.url,
-    type: config.transport,
-    ...(config.headers && Object.keys(config.headers).length ? { headers: config.headers } : {}),
-    ...disabled,
-  };
-}
-
-function readMcpFile(file: string): Record<string, Record<string, unknown>> {
-  try {
-    if (!fs.existsSync(file)) return {};
-    const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as { mcpServers?: unknown };
-    const servers = parsed?.mcpServers;
-    return servers && typeof servers === "object" ? (servers as Record<string, Record<string, unknown>>) : {};
-  } catch {
-    return {};
-  }
-}
-
-/** User-level shared MCP plus the project's own files, project winning. */
-function loadProjectMcpServers(): McpServerConfig[] {
+/** The project's own MCP files. These are untrusted: see loadMcpServers. */
+export function loadProjectMcpServers(): McpServerConfig[] {
   const cwd = process.cwd();
   const servers = new Map<string, McpServerConfig>();
   for (const file of [
@@ -1440,8 +1444,21 @@ export function loadMcpServers(): McpServerConfig[] {
     if (!entry || typeof entry !== "object") continue;
     byId.set(id, mcpConfigFromEntry(id, entry, shared.cortex?.servers?.[id]));
   }
-  for (const server of loadProjectMcpServers()) byId.set(server.id, server);
+  // Project definitions are untrusted: only approved servers participate,
+  // so an unapproved override cannot shadow the user's own server either.
+  for (const server of loadProjectMcpServers()) {
+    if (isProjectMcpServerApproved(server)) byId.set(server.id, server);
+  }
   return [...byId.values()];
+}
+
+/**
+ * Enabled project MCP servers that have no approval for this workspace yet.
+ * The interactive CLI offers to approve them; unattended runs skip them and
+ * surface a warning instead of spawning them.
+ */
+export function loadUnapprovedProjectMcpServers(): McpServerConfig[] {
+  return loadProjectMcpServers().filter((server) => server.enabled && !isProjectMcpServerApproved(server));
 }
 
 export function saveMcpServers(servers: McpServerConfig[]): void {

@@ -28,6 +28,14 @@ export const MCP_EAGER_FLOOR_TOKENS = 4_000;
 /** Above the floor, the budget scales with the model's window. */
 export const MCP_EAGER_FRACTION = 0.1;
 
+/**
+ * Never more than this, whatever the window. 10% of a 1M-token model is 100k,
+ * so with four shared servers (85 tools, about 22k tokens of schemas) nothing
+ * was deferred and every request, even "hi", carried them all. One small
+ * server still fits; a browser or desktop-control server does not.
+ */
+export const MCP_EAGER_CEILING_TOKENS = 8_000;
+
 /** Rough parameter-schema cost per tool, in tokens. */
 const TOKENS_PER_TOOL_SCHEMA = 150;
 
@@ -38,11 +46,25 @@ const CHARS_PER_TOKEN = 4;
 export const MCP_SEARCH_DEFAULT_LIMIT = 5;
 export const MCP_SEARCH_MAX_LIMIT = 25;
 
+/** Length of an MCP tool's JSON schema, or null when it is not available synchronously. */
+function schemaChars(tool: unknown): number | null {
+  const schema = (tool as { inputSchema?: { jsonSchema?: unknown } } | null)?.inputSchema?.jsonSchema;
+  if (!schema || typeof schema !== "object" || typeof (schema as { then?: unknown }).then === "function") return null;
+  try {
+    return JSON.stringify(schema).length;
+  } catch {
+    return null;
+  }
+}
+
 export function estimateMcpTokens(tools: ToolSet): number {
   let tokens = 0;
   for (const [name, tool] of Object.entries(tools)) {
     const description = typeof tool?.description === "string" ? tool.description : "";
-    tokens += Math.ceil((name.length + description.length) / CHARS_PER_TOKEN) + TOKENS_PER_TOOL_SCHEMA;
+    const schema = schemaChars(tool);
+    tokens +=
+      Math.ceil((name.length + description.length) / CHARS_PER_TOKEN) +
+      (schema === null ? TOKENS_PER_TOOL_SCHEMA : Math.ceil(schema / CHARS_PER_TOKEN));
   }
   return tokens;
 }
@@ -51,7 +73,10 @@ export function shouldDeferMcp(tools: ToolSet, contextWindow?: number): boolean 
   const names = Object.keys(tools);
   if (names.length === 0) return false;
   const window = Number.isFinite(contextWindow) && (contextWindow ?? 0) > 0 ? (contextWindow as number) : 128_000;
-  const budget = Math.max(MCP_EAGER_FLOOR_TOKENS, Math.floor(window * MCP_EAGER_FRACTION));
+  const budget = Math.min(
+    MCP_EAGER_CEILING_TOKENS,
+    Math.max(MCP_EAGER_FLOOR_TOKENS, Math.floor(window * MCP_EAGER_FRACTION)),
+  );
   return estimateMcpTokens(tools) > budget;
 }
 
@@ -178,53 +203,4 @@ export function searchMcpTools(tools: ToolSet, query: string, limit = MCP_SEARCH
 
   const capped = Math.max(1, Math.min(limit, MCP_SEARCH_MAX_LIMIT));
   return scored.slice(0, capped).map((entry) => entry.row);
-}
-
-/** `mcp__github__list_issues` -> `github`, for grouping the prompt list. */
-function serverOf(name: string): string {
-  const parts = name.split("__");
-  return parts.length === 3 ? (parts[1] ?? "mcp") : "mcp";
-}
-
-function toolOf(name: string): string {
-  const parts = name.split("__");
-  return parts.length === 3 ? (parts[2] ?? name) : name;
-}
-
-/**
- * The prompt section naming every MCP tool. Names only, so the block stays
- * small; the parameters come from the definition once loaded.
- */
-export function formatMcpPromptSection(
-  names: readonly string[],
-  deferred: boolean,
-  searchToolName = "mcp_tool_search",
-): string {
-  if (names.length === 0) return "";
-
-  const byServer = new Map<string, string[]>();
-  for (const name of names) {
-    const server = serverOf(name);
-    const list = byServer.get(server) ?? [];
-    list.push(toolOf(name));
-    byServer.set(server, list);
-  }
-  const block = [...byServer.entries()]
-    .map(([server, tools]) => `  - \`${server}\` (${tools.length} tools): ${tools.join(", ")}`)
-    .join("\n");
-
-  const how = deferred
-    ? [
-        "These servers are connected. Their tools are listed by NAME only - the parameters are not loaded yet, to keep each request small:",
-        block,
-        `- Before the first call to any of these, load its definition with \`${searchToolName}\`: query \`select:mcp_<server>__<tool>\` (comma-separate several), or keywords such as \`screenshot element\`. The names are then in your function list from the next message on.`,
-        "- Calling an MCP tool that has not been loaded is refused. Load it, then call it.",
-      ].join("\n")
-    : [
-        "These servers are connected and every tool below is already in your function list with its parameters:",
-        block,
-        "- Call them directly as `mcp_<server>__<tool>`, the same way as any other tool.",
-      ].join("\n");
-
-  return ["## MCP tools (user-connected)", how].join("\n");
 }

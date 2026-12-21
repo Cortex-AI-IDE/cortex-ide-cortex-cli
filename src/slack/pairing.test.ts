@@ -29,6 +29,19 @@ afterEach(() => {
 });
 
 describe("Slack pairing", () => {
+  it("locks out after repeated wrong codes, even for the right code", async () => {
+    const { pairing } = await load();
+    const code = pairing.createPairingCode({ now: 1000, validForMs: 60 * 60_000 });
+
+    for (let i = 0; i < 5; i++) {
+      expect(pairing.redeemPairingCode("WRONG123", "U1", "D1", 2000 + i)).toMatchObject({ ok: false });
+    }
+
+    const locked = pairing.redeemPairingCode(code.code, "U1", "D1", 3000);
+    expect(locked.ok).toBe(false);
+    if (!locked.ok) expect(locked.error).toMatch(/too many pairing attempts/i);
+  });
+
   it("shows a code here that a Slack user redeems once and remembers the DM", async () => {
     const { pairing, settings } = await load();
     const code = pairing.createPairingCode({ now: 1000, validForMs: 60_000 });

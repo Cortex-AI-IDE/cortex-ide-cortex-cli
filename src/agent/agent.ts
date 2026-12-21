@@ -1,7 +1,15 @@
 import { statSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { APICallError } from "@ai-sdk/provider";
-import { type ModelMessage, stepCountIs, streamText, type ToolSet, tool } from "ai";
+import {
+  type ModelMessage,
+  stepCountIs,
+  streamText,
+  type ToolCallPart,
+  type ToolResultPart,
+  type ToolSet,
+  tool,
+} from "ai";
 import { z } from "zod";
 import { executeEventHooks } from "../hooks/index";
 import type {
@@ -26,10 +34,26 @@ import {
   resolveModelRuntime,
 } from "../llm/client";
 import { getModelInfo, normalizeModelId } from "../llm/models";
-import { canRetryTurn, delay as retryDelay, retryDelayMs, retryNotice, STREAM_MAX_RETRIES } from "../llm/retry";
+import {
+  canReplayOverflow,
+  canRetryTurn,
+  delay as retryDelay,
+  retryDelayMs,
+  retryNotice,
+  STREAM_MAX_RETRIES,
+} from "../llm/retry";
 import { createTools } from "../llm/tools";
 import { shutdownWorkspaceLspManager } from "../lsp/runtime";
-import { formatMcpPromptSection, planMcpTools, searchMcpTools } from "../mcp/defer";
+import { planMcpTools, searchMcpTools } from "../mcp/defer";
+import {
+  describeMcpTool,
+  formatLazyMcpSection,
+  onlyNamesServers,
+  serverOfTool,
+  serversForQuery,
+  serversNamedIn,
+  withoutServerNames,
+} from "../mcp/lazy";
 import { McpPool } from "../mcp/pool";
 import {
   getMemoryFilePath,
@@ -40,7 +64,6 @@ import {
 import { modelSupportsVision } from "../providers/catalog";
 import { detectEndpoint } from "../providers/endpoints";
 import { PROVIDER_REGISTRY, type ProviderId, resolveProviderBaseUrl } from "../providers/registry";
-import { loadActiveSkillNames } from "../skills/state";
 import {
   appendCompaction,
   appendMessages,
@@ -89,17 +112,13 @@ import {
   getProviderId,
   loadMcpServers,
   loadRecapsEnabled,
+  loadUnapprovedProjectMcpServers,
   loadValidSubAgents,
+  type McpServerConfig,
   type SandboxMode,
   type SandboxSettings,
 } from "../utils/settings";
 import { runSideQuestion, type SideQuestionResult } from "../utils/side-question";
-import {
-  discoverSkills,
-  formatActiveSkillsPromptBlock,
-  formatSkillSuggestions,
-  formatSkillsForPrompt,
-} from "../utils/skills";
 import { buildVerifyDetectPrompt, normalizeVerifyRecipe, prepareVerifySandbox } from "../verify/entrypoint";
 import { runVerifyOrchestration } from "../verify/orchestrator";
 import {
@@ -120,6 +139,7 @@ import {
   shrinkToolResultsToFit,
 } from "./compaction";
 import { DelegationManager } from "./delegations";
+import { failedAttemptMessages } from "./failed-turn";
 import { stepTimesForMessages } from "./message-times";
 import { containsEncryptedReasoning, sanitizeModelMessages } from "./reasoning";
 import { StreamStallError, StreamWatchdog, watchdogTimeouts } from "./stream-watchdog";
@@ -416,11 +436,8 @@ function modePrompt(mode: AgentMode): string {
 }
 
 /**
- * Text of the most recent user message.
- *
- * The skill router ranks against this, so the catalogue spends its description
- * budget on the skills that plausibly match what was actually asked. Returns ""
- * when there is no user text, which makes the router fall back to names.
+ * Text of the most recent user message. Returns "" when there is no user text.
+ * MCP servers the user names in it start for that turn.
  */
 function lastUserText(messages: readonly ModelMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -451,13 +468,8 @@ export function buildSystemPrompt(
   subagents?: CustomSubagentConfig[],
   sandboxSettings?: SandboxSettings,
   previousRecap?: string | null,
-  /**
-   * What the user asked this turn. Only used to rank the skill router: with
-   * 248 skills installed, describing all of them costs ~8k tokens per request,
-   * so the prompt ranks against the request and keeps descriptions for the 30
-   * most plausible. Empty means no ranking, and the router falls back to names.
-   */
-  query = "",
+  /** Unused since skills left the prompt; kept so callers keep their argument order. */
+  _query = "",
   /** Project memory to show; undefined reads MEMORY.md now. The agent passes a per-session snapshot. */
   memoryOverride?: string | null,
 ): string {
@@ -466,17 +478,8 @@ export function buildSystemPrompt(
     ? `\n\nCUSTOM INSTRUCTIONS:\n${custom}\n\nFollow the above alongside standard instructions.\n`
     : "";
 
-  const discoveredSkills = discoverSkills(cwd);
-  const activeSkillNames = loadActiveSkillNames(
-    undefined,
-    discoveredSkills.map((skill) => skill.name),
-  );
-  const skillsText = formatSkillsForPrompt(discoveredSkills, activeSkillNames, query);
-  const skillsSection = skillsText ? `\n\n${skillsText}\n` : "";
-  const activeSkillsText = formatActiveSkillsPromptBlock(
-    discoveredSkills.filter((skill) => activeSkillNames.includes(skill.name)),
-  );
-  const activeSkillsSection = activeSkillsText ? `\n\n${activeSkillsText}\n` : "";
+  // No skills here: switched-on skills pasted 417K chars into every request.
+  // A skill reaches the model only in the message the user picked it for.
   const subagentsSection = formatCustomSubagentsPromptSection(subagents ?? loadValidSubAgents());
   const sandboxSection = formatSandboxPromptSection(sandboxMode, sandboxSettings);
 
@@ -497,7 +500,7 @@ export function buildSystemPrompt(
     ? `\n\nPREVIOUS SESSION RECAP (what was already done in this project's last session):\n${previousRecap}`
     : "";
 
-  return `${modePrompt(mode)}${sandboxSection}${customSection}${skillsSection}${activeSkillsSection}${subagentsSection}${memorySection}${previousRecapSection}${scratchSection}${planSection}
+  return `${modePrompt(mode)}${sandboxSection}${customSection}${subagentsSection}${memorySection}${previousRecapSection}${scratchSection}${planSection}
 
 Current working directory: ${cwd}
 ${describePlatform()}`;
@@ -712,6 +715,8 @@ export class Agent {
    * result become a real, callable tool on the next message.
    */
   private loadedMcpTools = new Set<string>();
+  /** MCP servers started this session, on demand; nothing starts before it is needed. */
+  private startedMcpServers = new Set<string>();
   /** Repeat reads of unchanged files; cleared whenever old tool results leave the history. */
   private readTracker = new ReadTracker();
   /** MCP connections kept for the session, shared with sub-agents; closed in cleanup(). */
@@ -1455,6 +1460,7 @@ export class Agent {
     let lastActivity = initialDetail;
     let childTools: ToolSet = childBaseTools;
     let closeMcp: (() => Promise<void>) | undefined;
+    let watchdog: StreamWatchdog | null = null;
     const childModelId = normalizeModelId(pickSubagentModel(agentKey, this.providerId, this.modelId, custom?.model));
     if (isVision && modelSupportsVision(childModelId) === false) {
       return {
@@ -1514,6 +1520,18 @@ export class Agent {
         ? await buildVisionUserMessages(request.prompt, childBash.getCwd(), signal)
         : [{ role: "user" as const, content: childPrompt }];
 
+      // The parent turn's watchdog disarms while this task tool is pending,
+      // so the sub-agent stream needs its own stall detection or a silent
+      // provider hangs the whole turn forever.
+      const stall = new AbortController();
+      const timeouts = watchdogTimeouts();
+      watchdog = timeouts
+        ? new StreamWatchdog({
+            ...timeouts,
+            onStall: (ms) => stall.abort(new StreamStallError(ms)),
+          })
+        : null;
+
       const result = streamText({
         model: childRuntime.model,
         system: childSystem,
@@ -1523,7 +1541,7 @@ export class Agent {
         // Per-request retries inside the SDK: a transient 429/5xx is retried
         // before any step output exists, so nothing is replayed.
         maxRetries: STREAM_MAX_RETRIES,
-        abortSignal: signal,
+        abortSignal: combineAbortSignals(signal, stall.signal),
         temperature: isExplore ? 0.2 : 0.5,
         ...(childRuntime.modelInfo?.supportsMaxOutputTokens === false
           ? {}
@@ -1537,6 +1555,7 @@ export class Agent {
         if (signal?.aborted) {
           break;
         }
+        watchdog?.activity();
 
         if (part.type === "text-delta") {
           assistantText += part.text;
@@ -1544,8 +1563,12 @@ export class Agent {
         }
 
         if (part.type === "tool-call") {
+          watchdog?.toolStarted(part.toolCallId);
           lastActivity = formatSubagentActivity(part.toolName, part.input);
           onActivity?.(lastActivity);
+        }
+        if (part.type === "tool-result" || part.type === "tool-error") {
+          watchdog?.toolFinished(part.toolCallId);
         }
       }
 
@@ -1581,6 +1604,7 @@ export class Agent {
         },
       };
     } finally {
+      watchdog?.stop();
       await closeMcp?.().catch(() => {});
     }
   }
@@ -1732,16 +1756,7 @@ export class Agent {
 
   /** What changes per request, sent on the latest user message (withTurnContext). */
   private buildTurnContext(): string {
-    const skills = discoverSkills(this.bash.getCwd());
-    const active = loadActiveSkillNames(
-      undefined,
-      skills.map((skill) => skill.name),
-    );
-    const parts = [
-      formatSkillSuggestions(skills, active, lastUserText(this.messages)) ?? "",
-      resumeTodoReminder(loadTodos(this.bash.getCwd())),
-    ].filter(Boolean);
-    return parts.join("\n\n");
+    return resumeTodoReminder(loadTodos(this.bash.getCwd()));
   }
 
   /** The system prompt a chat turn sends (also what compaction measures against). */
@@ -1755,40 +1770,33 @@ export class Agent {
         loadValidSubAgents(),
         this.bash.getSandboxSettings(),
         this.previousRecap,
-        // No per-request ranking here: the system prompt must be identical every
-        // turn so the provider can cache it. Ranked skills go in the turn context.
+        // Identical every turn so the provider can cache it.
         "",
         this.projectMemory(),
       ),
       this.modelId,
     );
-    // Names and deferral state come from the last MCP build. On the very first
-    // message there is none yet, so the section is absent and the prompt is
-    // exactly what it was before this feature.
-    const mcpSection = formatMcpPromptSection(this.mcpNames, this.mcpDeferred);
+    // Configured servers by name (none are running yet), plus what has started.
+    const mcpSection =
+      this.mode === "agent"
+        ? formatLazyMcpSection(
+            loadMcpServers().filter((server) => server.enabled),
+            this.mcpNames,
+            this.mcpDeferred,
+          )
+        : "";
     const withMcp = mcpSection ? `${base}\n\n${mcpSection}` : base;
-    // Last, so it is not buried under skills and files: the prompt can run to
-    // 200k+ characters, much of it naming other assistants (".claude" skill paths).
+    // Last, so it is not buried under everything above it (instructions, memory,
+    // files that may name other assistants, such as ".claude" paths).
     return `${withMcp}\n\n${identityReminder(this.modelId, PROVIDER_REGISTRY[this.providerId]?.label ?? this.providerId)}`;
   }
 
   /**
-   * Connect the configured MCP servers in the background, so the first message
-   * does not wait for them to start. Errors are reported on the first turn.
-   */
-  warmMcp(): void {
-    if (this.mode !== "agent") return;
-    void this.mcpPool.toolSet(loadMcpServers()).catch(() => {});
-  }
-
-  /**
-   * MCP tools for this step, with deferral above the context budget.
-   *
-   * Below budget every tool is sent with its parameters, as before. Above it
-   * only the tools the model has already loaded are sent, plus a search tool:
-   * sending a browser server's 25 full schemas every step is what pushed turns
-   * past the window. `loadedMcpTools` is on the instance, so a search result
-   * becomes callable on the next message.
+   * MCP tools for this step. Nothing starts until it is needed: only servers
+   * the model started with `mcp_tool_search` (or the user named) are
+   * connected, and `mcp_call` runs a tool found earlier in the same turn.
+   * Started servers keep the deferral rules: above the context budget only
+   * the tools already loaded are sent with their parameters.
    */
   private async buildMcpTools(contextWindow?: number): Promise<{
     tools: ToolSet;
@@ -1797,63 +1805,138 @@ export class Agent {
     deferred: boolean;
     names: string[];
   }> {
-    // Connections stay open for the session (McpPool); only new or changed
-    // servers are started, all at once, so a turn no longer waits on them.
-    const bundle = await this.mcpPool.toolSet(loadMcpServers());
-    const plan = planMcpTools({
-      tools: bundle.tools,
-      contextWindow,
-      loaded: this.loadedMcpTools,
-      query: lastUserText(this.messages),
-    });
+    const configured = loadMcpServers().filter((server) => server.enabled);
+    if (configured.length === 0) {
+      this.mcpNames = [];
+      this.mcpDeferred = false;
+      return { tools: {}, errors: [], close: async () => {}, deferred: false, names: [] };
+    }
+    const query = lastUserText(this.messages);
+    for (const server of serversNamedIn(query, configured)) this.startedMcpServers.add(server.id);
 
+    const bundle = await this.startedMcpTools(configured);
+    // Unapproved project servers are never spawned; say so on the first turn
+    // instead of silently dropping them.
+    const pendingProject = loadUnapprovedProjectMcpServers();
+    const errors =
+      pendingProject.length > 0
+        ? [
+            ...bundle.errors,
+            `Skipped ${pendingProject.length} unapproved project MCP server(s): ${pendingProject
+              .map((s) => s.id)
+              .join(
+                ", ",
+              )}. They would run on your machine, so Cortex only connects them after you approve them in an interactive session.`,
+          ]
+        : bundle.errors;
+    const plan = planMcpTools({ tools: bundle.tools, contextWindow, loaded: this.loadedMcpTools, query });
     this.mcpNames = plan.names;
     this.mcpDeferred = plan.deferred;
 
-    if (!plan.deferred) {
-      return {
-        tools: capToolOutputs(plan.tools),
-        errors: bundle.errors,
-        close: async () => {},
-        deferred: false,
-        names: plan.names,
-      };
-    }
-
+    const serverList = configured.map((server) => server.id).join(", ");
     const searchTool = tool({
       description: [
-        `Load the definition of a connected MCP tool. ${plan.names.length} tools are available but their parameters are not loaded, to keep each request small.`,
-        "Pass `select:mcp_<server>__<tool>` for an exact tool, comma-separated for several, or keywords such as `screenshot element`.",
-        "The matching tools become callable from your next message; call this before using any MCP tool you have not loaded.",
+        `Start an MCP server and find its tools. Configured servers (not running until needed): ${serverList}.`,
+        "Pass the server name plus what you need (`playwright screenshot`), just the server name to list its tools, or `select:mcp_<server>__<tool>` for exact tools.",
+        "Returns matching tools with parameters; call one right away with mcp_call.",
       ].join(" "),
       inputSchema: z.object({
-        query: z.string().describe("select:mcp__server__tool, a comma-separated list, or keywords"),
+        query: z.string().describe("server name and keywords, a server name alone, or select:mcp_<server>__<tool>"),
       }),
-      execute: async ({ query }) => {
-        const hits = searchMcpTools(bundle.tools, query);
-        if (hits.length === 0) {
-          return {
-            success: false,
-            error: `No MCP tool matched "${query}". Try keywords or select:mcp__<server>__<tool>.`,
-          };
+      execute: async ({ query: search }) => this.searchMcp(search),
+    });
+    const callTool = tool({
+      description:
+        "Run a tool of an MCP server started with mcp_tool_search, by its full name (mcp_<server>__<tool>) and arguments.",
+      inputSchema: z.object({
+        name: z.string().describe("full tool name from mcp_tool_search, e.g. mcp_playwright__browser_navigate"),
+        arguments: z.record(z.string(), z.unknown()).optional().describe("the tool's arguments"),
+      }),
+      execute: async ({ name, arguments: args }, options) => {
+        const servers = loadMcpServers().filter((server) => server.enabled);
+        const { tools } = await this.startedMcpTools(servers);
+        const target = tools[name] as { execute?: (input: unknown, opts: unknown) => Promise<unknown> } | undefined;
+        if (!target?.execute) {
+          return { success: false, error: `${name} is not a started MCP tool. Call mcp_tool_search first.` };
         }
-        for (const hit of hits) this.loadedMcpTools.add(hit.name);
-        return {
-          success: true,
-          output: [
-            `Loaded ${hits.length} MCP tool(s). They are callable from your next message:`,
-            ...hits.map((hit) => `- ${hit.name}: ${hit.description}`),
-          ].join("\n"),
-        };
+        this.loadedMcpTools.add(name);
+        return target.execute(args ?? {}, options);
       },
     });
 
     return {
-      tools: capToolOutputs({ ...plan.tools, mcp_tool_search: searchTool }),
-      errors: bundle.errors,
+      tools: capToolOutputs({ ...plan.tools, mcp_tool_search: searchTool, mcp_call: callTool }),
+      errors,
       close: async () => {},
-      deferred: true,
+      deferred: plan.deferred,
       names: plan.names,
+    };
+  }
+
+  /** Tools of the servers started this session; a server that failed to start is forgotten. */
+  private async startedMcpTools(configured: readonly McpServerConfig[]): Promise<{ tools: ToolSet; errors: string[] }> {
+    const started = configured.filter((server) => this.startedMcpServers.has(server.id));
+    if (started.length === 0) return { tools: {}, errors: [] };
+    const bundle = await this.mcpPool.toolSet(started);
+    for (const server of started) {
+      if (!Object.keys(bundle.tools).some((name) => serverOfTool(name, [server]))) {
+        this.startedMcpServers.delete(server.id);
+      }
+    }
+    return bundle;
+  }
+
+  private async searchMcp(query: string): Promise<ToolResult> {
+    const configured = loadMcpServers().filter((server) => server.enabled);
+    if (configured.length === 0) return { success: false, error: "No MCP servers are configured." };
+    const wanted = serversForQuery(query, configured);
+    if (wanted.length === 0) {
+      // Starting every server to answer one vague search is what this avoids.
+      return {
+        success: false,
+        error: `Name the server to start in the query. Configured: ${configured.map((s) => (s.label && s.label !== s.id ? `${s.id} (${s.label})` : s.id)).join(", ")}.`,
+      };
+    }
+    for (const server of wanted) this.startedMcpServers.add(server.id);
+
+    const { tools, errors } = await this.startedMcpTools(configured);
+    const ofWanted: ToolSet = {};
+    for (const [name, mcpTool] of Object.entries(tools)) {
+      if (serverOfTool(name, wanted)) ofWanted[name] = mcpTool;
+    }
+    const failed = errors.length > 0 ? `\nCould not start: ${errors.join(" | ")}` : "";
+    if (Object.keys(ofWanted).length === 0) {
+      return { success: false, error: `No tools available from ${wanted.map((s) => s.id).join(", ")}.${failed}` };
+    }
+
+    if (onlyNamesServers(query, wanted)) {
+      return {
+        success: true,
+        output:
+          [
+            `Started ${wanted.map((s) => s.id).join(", ")}. Tools (search with keywords or select: to get parameters):`,
+            ...Object.entries(ofWanted).map(
+              ([name, mcpTool]) => `- ${name}: ${String(mcpTool.description ?? "").slice(0, 120)}`,
+            ),
+          ].join("\n") + failed,
+      };
+    }
+
+    const hits = searchMcpTools(ofWanted, withoutServerNames(query, wanted));
+    if (hits.length === 0) {
+      return {
+        success: false,
+        error: `No MCP tool matched "${query}". Search with the server name alone to list its tools.${failed}`,
+      };
+    }
+    for (const hit of hits) this.loadedMcpTools.add(hit.name);
+    return {
+      success: true,
+      output:
+        [
+          `Found ${hits.length} tool(s). Call one now with mcp_call { name, arguments }; from the next message they are also direct tools:`,
+          ...hits.map((hit) => describeMcpTool(hit.name, ofWanted[hit.name])),
+        ].join("\n") + failed,
     };
   }
 
@@ -2070,6 +2153,11 @@ export class Agent {
         let overflowInStream = false;
         let retryInStream = false;
         const activeToolCalls: ToolCall[] = [];
+        // Tool messages observed this attempt, so a failed turn can persist
+        // what already ran instead of dropping the side effects from history.
+        const sealedToolSteps: ModelMessage[] = [];
+        let stepToolCalls: ToolCallPart[] = [];
+        let stepToolResults: ToolResultPart[] = [];
         // Set when this attempt's stream went silent and the watchdog cancelled it.
         let stalled: StreamStallError | null = null;
 
@@ -2219,6 +2307,14 @@ export class Agent {
             switch (part.type) {
               case "finish-step":
                 stepEndedAt.push(new Date());
+                if (stepToolCalls.length > 0) {
+                  sealedToolSteps.push({ role: "assistant", content: stepToolCalls });
+                  if (stepToolResults.length > 0) {
+                    sealedToolSteps.push({ role: "tool", content: stepToolResults });
+                  }
+                  stepToolCalls = [];
+                  stepToolResults = [];
+                }
                 break;
               case "text-delta":
                 assistantText += part.text;
@@ -2256,6 +2352,12 @@ export class Agent {
                 watchdog?.toolStarted(part.toolCallId);
                 const tc = toToolCall(part);
                 activeToolCalls.push(tc);
+                stepToolCalls.push({
+                  type: "tool-call",
+                  toolCallId: part.toolCallId,
+                  toolName: part.toolName,
+                  input: part.input ?? {},
+                });
                 notifyObserver(observer?.onToolStart, {
                   toolCall: tc,
                   timestamp: Date.now(),
@@ -2266,6 +2368,15 @@ export class Agent {
 
               case "tool-error":
                 watchdog?.toolFinished(part.toolCallId);
+                stepToolResults.push({
+                  type: "tool-result",
+                  toolCallId: part.toolCallId,
+                  toolName: part.toolName,
+                  output: {
+                    type: "error-text",
+                    value: part.error instanceof Error ? part.error.message : String(part.error),
+                  },
+                });
                 break;
               case "tool-result": {
                 watchdog?.toolFinished(part.toolCallId);
@@ -2275,6 +2386,12 @@ export class Agent {
                   function: { name: part.toolName, arguments: JSON.stringify(part.input ?? {}) },
                 };
                 const tr = toToolResult(part.output);
+                stepToolResults.push({
+                  type: "tool-result",
+                  toolCallId: part.toolCallId,
+                  toolName: part.toolName,
+                  output: { type: "json", value: part.output ?? null },
+                });
                 notifyObserver(observer?.onToolFinish, {
                   toolCall: tc,
                   toolResult: tr,
@@ -2312,11 +2429,16 @@ export class Agent {
                 // The overflow arrives here, not as a throw; result.response then fails
                 // with "No output generated", which the throw-path check never matches.
                 if (
-                  !attemptedOverflowRecovery &&
-                  finishedSteps === 0 &&
-                  !assistantText.trim() &&
-                  modelInfo &&
-                  isContextLimitError(part.error)
+                  canReplayOverflow(
+                    {
+                      attempted: attemptedOverflowRecovery,
+                      finishedSteps,
+                      toolCalls: activeToolCalls.length,
+                      assistantText,
+                      hasModelInfo: Boolean(modelInfo),
+                    },
+                    part.error,
+                  )
                 ) {
                   overflowInStream = true;
                   break;
@@ -2407,10 +2529,16 @@ export class Agent {
             }
           } catch (responseError: unknown) {
             if (
-              !attemptedOverflowRecovery &&
-              !assistantText.trim() &&
-              modelInfo &&
-              isContextLimitError(responseError)
+              canReplayOverflow(
+                {
+                  attempted: attemptedOverflowRecovery,
+                  finishedSteps,
+                  toolCalls: activeToolCalls.length,
+                  assistantText,
+                  hasModelInfo: Boolean(modelInfo),
+                },
+                responseError,
+              )
             ) {
               attemptedOverflowRecovery = true;
               continue;
@@ -2441,11 +2569,19 @@ export class Agent {
             return;
           }
 
-          if (!streamOk && assistantText.trim()) {
-            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }], {
-              userAt: turnStartedAt,
-            });
-            this.startRecapRefresh();
+          if (!streamOk) {
+            const failed = sanitizeModelMessages(
+              failedAttemptMessages({
+                sealedSteps: sealedToolSteps,
+                stepCalls: stepToolCalls,
+                stepResults: stepToolResults,
+                assistantText,
+              }),
+            );
+            if (failed.length > 0) {
+              this.appendCompletedTurn(userModelMessage, failed, { userAt: turnStartedAt });
+              this.startRecapRefresh();
+            }
           }
 
           const stopInput: StopHookInput = {
@@ -2475,7 +2611,18 @@ export class Agent {
             continue;
           }
 
-          if (!attemptedOverflowRecovery && !assistantText.trim() && modelInfo && isContextLimitError(err)) {
+          if (
+            canReplayOverflow(
+              {
+                attempted: attemptedOverflowRecovery,
+                finishedSteps,
+                toolCalls: activeToolCalls.length,
+                assistantText,
+                hasModelInfo: Boolean(modelInfo),
+              },
+              err,
+            )
+          ) {
             attemptedOverflowRecovery = true;
             continue;
           }
@@ -2510,10 +2657,16 @@ export class Agent {
             content: friendly,
             isAuthError: authError,
           };
-          if (assistantText.trim()) {
-            this.appendCompletedTurn(userModelMessage, [{ role: "assistant", content: assistantText }], {
-              userAt: turnStartedAt,
-            });
+          const failed = sanitizeModelMessages(
+            failedAttemptMessages({
+              sealedSteps: sealedToolSteps,
+              stepCalls: stepToolCalls,
+              stepResults: stepToolResults,
+              assistantText,
+            }),
+          );
+          if (failed.length > 0) {
+            this.appendCompletedTurn(userModelMessage, failed, { userAt: turnStartedAt });
           }
 
           const stopFailureInput: StopFailureHookInput = {
@@ -2813,11 +2966,6 @@ function combineAbortSignals(...signals: Array<AbortSignal | undefined>): AbortS
 
 /** Tokens of recent conversation `/compact` keeps verbatim (automatic compaction keeps more). */
 const MANUAL_COMPACT_KEEP_TOKENS = 4_000;
-
-function isContextLimitError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /(context|token|prompt).*(limit|length|large|window|overflow)|too many tokens|maximum context/i.test(message);
-}
 
 function isAuthenticationError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);

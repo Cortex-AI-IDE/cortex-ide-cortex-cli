@@ -1,11 +1,13 @@
-import { spawn } from "child_process";
-import { closeSync, promises as fs, openSync } from "fs";
+import { execFileSync, spawn } from "child_process";
+import { closeSync, promises as fs, openSync, readFileSync } from "fs";
 import os from "os";
 import path from "path";
+import { resolveCliArgs } from "../utils/cli-invocation";
 import { getCurrentModel } from "../utils/settings";
 
 const SCHEDULES_DIR = path.join(os.homedir(), ".cortex", "cli", "schedules");
 const SCHEDULE_DAEMON_PID_PATH = path.join(os.homedir(), ".cortex", "cli", "daemon.pid");
+const SCHEDULE_DAEMON_LOCK_PATH = `${SCHEDULE_DAEMON_PID_PATH}.lock`;
 
 export interface StoredSchedule {
   id: string;
@@ -275,9 +277,40 @@ export function getScheduleDaemonPidPath(): string {
   return SCHEDULE_DAEMON_PID_PATH;
 }
 
+/**
+ * The process's start time, so a pidfile can be checked against PID reuse:
+ * an unrelated process that inherited the daemon's pid has a different start
+ * time and must not be reported as the daemon (or killed as it).
+ */
+function processStartTime(pid: number): string | null {
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      // Field 22 (starttime); fields 1-2 are pid and the parenthesized comm.
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return fields[19] ?? null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return out.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function writeScheduleDaemonPid(pid: number): Promise<void> {
   await fs.mkdir(path.dirname(SCHEDULE_DAEMON_PID_PATH), { recursive: true });
-  await fs.writeFile(SCHEDULE_DAEMON_PID_PATH, `${pid}\n`, "utf8");
+  await fs.writeFile(
+    SCHEDULE_DAEMON_PID_PATH,
+    `${JSON.stringify({ pid, startTime: processStartTime(pid) ?? "" })}\n`,
+    "utf8",
+  );
 }
 
 export async function removeScheduleDaemonPid(): Promise<void> {
@@ -287,47 +320,112 @@ export async function removeScheduleDaemonPid(): Promise<void> {
 export async function getScheduleDaemonStatus(): Promise<ScheduleDaemonStatus> {
   try {
     const raw = (await fs.readFile(SCHEDULE_DAEMON_PID_PATH, "utf8")).trim();
-    const pid = Number(raw);
+    let pid: number;
+    let storedStart: string | null = null;
+    try {
+      const parsed = JSON.parse(raw) as { pid?: unknown; startTime?: unknown };
+      // A legacy plain pid is also valid JSON (a number), so require the
+      // object shape before trusting the parsed fields.
+      if (parsed && typeof parsed === "object" && typeof parsed.pid === "number") {
+        pid = parsed.pid;
+        storedStart = typeof parsed.startTime === "string" && parsed.startTime ? parsed.startTime : null;
+      } else {
+        pid = Number(raw);
+      }
+    } catch {
+      pid = Number(raw); // legacy plain-pid file
+    }
     if (!Number.isInteger(pid) || pid <= 0) {
       await removeScheduleDaemonPid();
       return { running: false, pid: null };
     }
     try {
       process.kill(pid, 0);
-      return { running: true, pid };
     } catch {
       await removeScheduleDaemonPid();
       return { running: false, pid: null };
     }
+    if (storedStart) {
+      const currentStart = processStartTime(pid);
+      if (currentStart && currentStart !== storedStart) {
+        // The pid was reused by an unrelated process: this is not our daemon.
+        await removeScheduleDaemonPid();
+        return { running: false, pid: null };
+      }
+    }
+    return { running: true, pid };
   } catch {
     return { running: false, pid: null };
   }
 }
 
-export async function startScheduleDaemon(cwd = process.cwd()): Promise<ScheduleDaemonStartResult> {
-  const existing = await getScheduleDaemonStatus();
-  if (existing.running) {
-    return {
-      status: existing,
-      pid: existing.pid,
-      alreadyRunning: true,
-    };
+/**
+ * Exclusive create around the check-then-spawn in startScheduleDaemon, so two
+ * concurrent starts cannot both see "not running" and spawn duplicate daemons.
+ * A lock whose holder died (or is older than 30s) is stolen once.
+ */
+async function acquireDaemonStartLock(): Promise<boolean> {
+  await fs.mkdir(path.dirname(SCHEDULE_DAEMON_LOCK_PATH), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await fs.writeFile(SCHEDULE_DAEMON_LOCK_PATH, `${process.pid}\n`, { flag: "wx" });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return false;
+      try {
+        const holder = Number((await fs.readFile(SCHEDULE_DAEMON_LOCK_PATH, "utf8")).trim());
+        const stat = await fs.stat(SCHEDULE_DAEMON_LOCK_PATH);
+        let holderAlive = false;
+        try {
+          process.kill(holder, 0);
+          holderAlive = true;
+        } catch {
+          /* holder gone */
+        }
+        if (holderAlive && Date.now() - stat.mtimeMs <= 30_000) return false;
+        await fs.rm(SCHEDULE_DAEMON_LOCK_PATH, { force: true });
+      } catch {
+        return false;
+      }
+    }
   }
+  return false;
+}
 
-  const child = spawn(process.execPath, [...resolveCliArgs(), "daemon"], {
-    cwd,
-    detached: true,
-    stdio: "ignore",
-    env: { ...process.env, FORCE_COLOR: "0", CORTEX_DAEMON_CHILD: "1" },
-  });
-  child.unref();
+export async function startScheduleDaemon(cwd = process.cwd()): Promise<ScheduleDaemonStartResult> {
+  const locked = await acquireDaemonStartLock();
+  if (!locked) {
+    // Another start holds the lock; wait for its daemon to register.
+    const status = await waitForDaemonStatus(null, true);
+    return { status, pid: status.pid, alreadyRunning: status.running };
+  }
+  try {
+    const existing = await getScheduleDaemonStatus();
+    if (existing.running) {
+      return {
+        status: existing,
+        pid: existing.pid,
+        alreadyRunning: true,
+      };
+    }
 
-  const status = await waitForDaemonStatus(child.pid ?? null, true);
-  return {
-    status,
-    pid: status.pid ?? child.pid ?? null,
-    alreadyRunning: false,
-  };
+    const child = spawn(process.execPath, [...resolveCliArgs(), "daemon"], {
+      cwd,
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, FORCE_COLOR: "0", CORTEX_DAEMON_CHILD: "1" },
+    });
+    child.unref();
+
+    const status = await waitForDaemonStatus(child.pid ?? null, true);
+    return {
+      status,
+      pid: status.pid ?? child.pid ?? null,
+      alreadyRunning: false,
+    };
+  } finally {
+    await fs.rm(SCHEDULE_DAEMON_LOCK_PATH, { force: true });
+  }
 }
 
 export async function stopScheduleDaemon(): Promise<ScheduleDaemonStopResult> {
@@ -420,13 +518,7 @@ export function buildHeadlessCliArgs(options: Omit<HeadlessRunOptions, "logPath"
   ];
 }
 
-export function resolveCliArgs(): string[] {
-  const entry = process.argv[1];
-  if (!entry) {
-    throw new Error("Could not resolve the CLI entrypoint.");
-  }
-  return [entry];
-}
+export { resolveCliArgs };
 
 async function waitForDaemonStatus(
   pid: number | null,
@@ -606,5 +698,5 @@ async function readScheduleRecord(filePath: string): Promise<StoredSchedule | nu
 async function writeScheduleRecord(schedule: StoredSchedule): Promise<void> {
   await ensureSchedulesDir();
   await fs.mkdir(getScheduleLogDir(schedule.id), { recursive: true });
-  await fs.writeFile(getScheduleRecordPath(schedule.id), JSON.stringify(schedule, null, 2), "utf8");
+  await fs.writeFile(getScheduleRecordPath(schedule.id), JSON.stringify(schedule, null, 2), { mode: 0o600 });
 }

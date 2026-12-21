@@ -4,7 +4,7 @@ import type { ToolSet } from "ai";
 import type { McpServerConfig } from "../utils/settings";
 import { browserLaunchArgs } from "./ai-browser";
 
-export function mcpToolPrefix(server: McpServerConfig): string {
+export function mcpToolPrefix(server: Pick<McpServerConfig, "id">): string {
   return `mcp_${server.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 }
 

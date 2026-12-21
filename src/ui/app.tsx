@@ -1,7 +1,7 @@
-import type { KeyBinding, KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
+import type { KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { decodePasteBytes, type PasteEvent, parseKeypress } from "@opentui/core";
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
-import { execFileSync } from "child_process";
+
 import os from "os";
 import path from "path";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,16 +12,15 @@ import { describeAccount, loginWithBrowser, logout } from "../account/login";
 import { resetSubscriptionCache } from "../account/subscription";
 import { Agent } from "../agent/agent";
 import { getEffectiveReasoningEffort, getSupportedReasoningEfforts, normalizeModelId } from "../llm/models";
-import { BROWSER_MODES, type BrowserMode, browserMode, chromeStatus, setBrowserMode } from "../mcp/ai-browser";
+import { BROWSER_MODES, type BrowserMode, browserMode, setBrowserMode } from "../mcp/ai-browser";
 import { POPULAR_MCP_CATALOG } from "../mcp/catalog";
 import { parseEnvLines, parseHeaderLines } from "../mcp/parse-headers";
 import { toMcpServerId, validateMcpServerConfig } from "../mcp/validate";
 import { readProjectMemory } from "../memory/project-memory";
-import { getAnyModelInfo, getModelGroups, modelsForProvider, onCatalogChange } from "../providers/catalog";
+import { getAnyModelInfo, modelsForProvider, onCatalogChange } from "../providers/catalog";
 import { getDynamicProvider, onDynamicProvidersChange, parseDynamicModelId } from "../providers/dynamic";
 import { getKeyProviders, type KeyProviderRow, keyProvidersFor } from "../providers/key-providers";
-import { PROVIDER_REGISTRY, type ProviderId } from "../providers/registry";
-import { loadActiveSkillNames, toggleSkill } from "../skills/state";
+import type { ProviderId } from "../providers/registry";
 import { createSlackBridge, type SlackBridgeHandle, type SlackBridgeStatus } from "../slack/bridge";
 import { isSlackAppToken, isSlackBotToken } from "../slack/config";
 import {
@@ -39,7 +38,6 @@ import { hasUnfinishedTodos, loadTodos, remainingTodos, type TodoItem, todosFrom
 import type {
   AgentMode,
   ChatEntry,
-  ModelInfo,
   Plan,
   PlanQuestion,
   ReasoningEffort,
@@ -53,7 +51,7 @@ import { processAtMentions } from "../utils/at-mentions.js";
 import { openInEditor } from "../utils/editor";
 import { FileIndex } from "../utils/file-index.js";
 import { copyTextToHostClipboard, readTextFromHostClipboard } from "../utils/host-clipboard";
-import { openMediaFile } from "../utils/open-media";
+
 import {
   imageFromBytes,
   imageFromText,
@@ -99,7 +97,6 @@ import { acquireRemoteLock } from "../utils/shared-state";
 import { buildSkillInjectionPrompt, discoverSkills, resolveSkill } from "../utils/skills";
 import { formatSubagentName } from "../utils/subagent-display";
 import { checkForUpdate, runSelfUpdate, type UpdateNotice } from "../utils/update-check";
-import { isShuruSandboxSupported } from "../utils/workspace-trust";
 import { buildVerifyPrompt } from "../verify/entrypoint";
 import {
   buildSubagentBrowseRows,
@@ -112,12 +109,19 @@ import { cleanToolOutput } from "./ansi";
 import { CodeBlock } from "./code-block";
 import { BtwOverlay, type BtwState } from "./components/btw-overlay.js";
 import { CortexSpinner } from "./components/cortex-spinner";
-import { formatTokenCount, PromptBox } from "./composer";
+import { PromptBox } from "./composer";
 import { keepTail, splitCommandOutput } from "./diff-detect";
 import { isBinaryPaste, sanitizePastedFieldText } from "./field-paste";
 import { pasteHandlerFor } from "./field-paste-handler";
 import { createFrameBatcher, STREAM_FRAME_MIN_MS, STREAM_FRAME_MS } from "./frame-batcher";
 import { useTypeahead } from "./hooks/useTypeahead.js";
+import {
+  buildCustomSubagentSlashPrompt,
+  CLIPBOARD_READ_HINT,
+  insertClipboardText,
+  parseCustomSubagentSlashCommand,
+  readGitBranch,
+} from "./input-helpers";
 import {
   API_KEY_PLACEHOLDERS,
   INTRO_MARK,
@@ -129,6 +133,30 @@ import {
 import { Markdown, StreamingMarkdown } from "./markdown";
 import { buildMcpBrowseRows, McpBrowserModal, McpEditorModal } from "./mcp-modal";
 import { createEmptyMcpEditorDraft, type McpEditorDraft, type McpEditorField } from "./mcp-modal-types";
+import {
+  BrowserPickerModal,
+  bottomAlignedModalTop,
+  buildPickerEntries,
+  ConnectModal,
+  filterPickerEntries,
+  formatRecapsEnabled,
+  getSandboxVisibleRows,
+  isEscapeKey,
+  ModelPickerModal,
+  ProjectPickerModal,
+  RECAP_OPTIONS,
+  RecapPickerModal,
+  SandboxPickerModal,
+  SlackPanel,
+  SlackTokenModal,
+  SlashMenuModal,
+  sanitizeContent,
+  shortenPathStart,
+  TEXTAREA_KEYBINDINGS,
+  TelegramPanel,
+  TelegramTokenModal,
+  ThemePickerModal,
+} from "./modals";
 import { ShimmerText } from "./motion/effects";
 import { Railed } from "./motion/rail";
 import { anchorRowIndex, buildTurnAnchors, findInRows, nextMatchIndex } from "./navigation";
@@ -142,7 +170,7 @@ import {
   type PlanQuestionsState,
   PlanView,
 } from "./plan";
-import { buildProjectPickerRows, normalizePastedPath, type ProjectPickerRow } from "./project-picker";
+import { buildProjectPickerRows, normalizePastedPath } from "./project-picker";
 import { appendTag, buildTaggedPrompt, isTagsOnly, mcpTag, parsePromptTags, skillTag, tagPrefix } from "./prompt-tags";
 import {
   formatTurnStats,
@@ -158,27 +186,24 @@ import { buildScheduleBrowseRows, ScheduleBrowserModal } from "./schedule-modal"
 import { buildSessionInfo, extractMcpServerNames } from "./session-info";
 import { SessionInfoPanel } from "./session-info-panel";
 import { SkillsModal } from "./skills-modal";
-import { openSkillsPicker, toggleSkillsPickerRow } from "./skills-picker";
+import { openSkillsPicker } from "./skills-picker";
 import { buildSkillPreview, buildSkillRows, formatSkillDetail } from "./skills-rows";
-import { buildSlackPanelRows, describeSlackStatus, slackPanelPatch } from "./slack-panel";
+import { buildSlackPanelRows, slackPanelPatch } from "./slack-panel";
 import {
   composeSlashMenuItems,
-  fitText,
+  findSlashMenuCommand,
   formatSlashHelp,
   MCP_MENU_ITEM_PREFIX,
-  paletteContentHeight,
   parseProjectCommand,
   parseSkillCommand,
   parseSkillsCommand,
   SKILL_MENU_ITEM_PREFIX,
   SLASH_MENU_ITEMS,
   type SlashMenuItem,
-  slashMenuRowLines,
-  slashMenuRows,
 } from "./slash-menu";
 import { spinnerForTool, THINKING_SPINNER } from "./spinners";
 import { createStreamFragment } from "./stream-fragments";
-import { buildTelegramPanelRows, describeBridgeStatus, telegramPanelPatch } from "./telegram-panel";
+import { buildTelegramPanelRows, telegramPanelPatch } from "./telegram-panel";
 import {
   buildAssistantEntry,
   buildToolResultEntry,
@@ -203,14 +228,21 @@ import {
   toolLabel,
   toolOutputBody,
   toolOutputIsExpandable,
-  toolRailTone,
   toolResultCount,
   truncateBlock,
   truncateLine,
   tryParseArg,
   withCount,
 } from "./transcript-helpers";
-import { DiffView, LspDiagnosticsView, LspResultView } from "./transcript-views";
+import {
+  DiffView,
+  InlineTool,
+  LspDiagnosticsView,
+  LspResultView,
+  MediaAutoOpenView,
+  MediaToolResultView,
+  ToolTextOutputView,
+} from "./transcript-views";
 import "./motion/eased-box";
 import { scrimColor, scrollbarStyle } from "./surfaces";
 
@@ -327,198 +359,6 @@ Before committing, inspect the current branch. If it is not already a feature br
 
 Follow the repository's commit and pull request workflows. Inspect the current changes, stage any relevant untracked files, create an appropriate commit, push the branch if needed, then open a pull request with a concise summary and test plan. Return the pull request URL. If there is nothing to commit or open in a pull request, explain why and stop.`;
 
-const BUILTIN_TYPED_SLASH_COMMANDS = new Set([
-  "/telegram",
-  "/slack",
-  "/login",
-  "/signin",
-  "/logout",
-  "/signout",
-  "/account",
-  "/clear",
-  "/model",
-  "/models",
-  "/sandbox",
-  "/browser",
-  "/recap",
-  "/recaps",
-  "/memory",
-  "/mem",
-  "/skills",
-  "/skill",
-  "/remote-control",
-  "/mcp",
-  "/mcps",
-  "/agents",
-  "/agent",
-  "/schedule",
-  "/schedules",
-  "/quit",
-  "/exit",
-  "/q",
-  "/review",
-  "/verify",
-  "/commit-push",
-  "/commit-pr",
-  "/project",
-  "/projects",
-  "/cd",
-  "/btw",
-  "/key",
-  "/api-key",
-  "/apikey",
-  "/provider",
-  "/providers",
-  "/help",
-]);
-
-interface SandboxRow {
-  key: string;
-  label: string;
-  type: "toggle" | "text";
-  placeholder?: string;
-  getDisplay: (mode: SandboxMode, s: SandboxSettings) => string;
-  getOptions?: () => string[];
-  apply: (mode: SandboxMode, s: SandboxSettings, value: string) => { mode?: SandboxMode; settings?: SandboxSettings };
-}
-
-const SANDBOX_ROWS: SandboxRow[] = [
-  {
-    key: "mode",
-    label: "Mode",
-    type: "toggle",
-    getDisplay: (mode) => (mode === "shuru" ? "Shuru" : "Off"),
-    // Shuru runs only on macOS/Apple Silicon; offering it elsewhere breaks Bash.
-    getOptions: () => (isShuruSandboxSupported() ? ["Off", "Shuru"] : ["Off"]),
-    apply: (_mode, _s, value) => ({ mode: value === "Shuru" ? "shuru" : "off" }),
-  },
-  {
-    key: "allowNet",
-    label: "Network",
-    type: "toggle",
-    getDisplay: (_m, s) => (s.allowNet ? "On" : "Off"),
-    getOptions: () => ["Off", "On"],
-    apply: (_m, _s, value) => ({ settings: { allowNet: value === "On" } }),
-  },
-  {
-    key: "allowedHosts",
-    label: "Allowed hosts",
-    type: "text",
-    placeholder: "api.openai.com, registry.npmjs.org",
-    getDisplay: (_m, s) => s.allowedHosts?.join(", ") || "(unrestricted)",
-    apply: (_m, _s, value) => ({
-      settings: {
-        allowedHosts: value
-          ? value
-              .split(",")
-              .map((h) => h.trim())
-              .filter(Boolean)
-          : undefined,
-      },
-    }),
-  },
-  {
-    key: "ports",
-    label: "Port forwards",
-    type: "text",
-    placeholder: "8080:80, 8443:443",
-    getDisplay: (_m, s) => s.ports?.join(", ") || "(none)",
-    apply: (_m, _s, value) => ({
-      settings: {
-        ports: value
-          ? value
-              .split(",")
-              .map((p) => p.trim())
-              .filter(Boolean)
-          : undefined,
-      },
-    }),
-  },
-  {
-    key: "cpus",
-    label: "CPUs",
-    type: "text",
-    placeholder: "e.g. 4",
-    getDisplay: (_m, s) => (s.cpus ? String(s.cpus) : "(default)"),
-    apply: (_m, _s, value) => ({ settings: { cpus: value ? parseInt(value, 10) || undefined : undefined } }),
-  },
-  {
-    key: "memory",
-    label: "Memory (MB)",
-    type: "text",
-    placeholder: "e.g. 4096",
-    getDisplay: (_m, s) => (s.memory ? String(s.memory) : "(default)"),
-    apply: (_m, _s, value) => ({ settings: { memory: value ? parseInt(value, 10) || undefined : undefined } }),
-  },
-  {
-    key: "diskSize",
-    label: "Disk size (MB)",
-    type: "text",
-    placeholder: "e.g. 8192",
-    getDisplay: (_m, s) => (s.diskSize ? String(s.diskSize) : "(default)"),
-    apply: (_m, _s, value) => ({ settings: { diskSize: value ? parseInt(value, 10) || undefined : undefined } }),
-  },
-  {
-    key: "from",
-    label: "Checkpoint",
-    type: "text",
-    placeholder: "checkpoint name",
-    getDisplay: (_m, s) => s.from || "(none)",
-    apply: (_m, _s, value) => ({ settings: { from: value || undefined } }),
-  },
-];
-
-function getSandboxVisibleRows(mode: SandboxMode): SandboxRow[] {
-  return mode === "shuru" ? SANDBOX_ROWS : SANDBOX_ROWS.slice(0, 1);
-}
-
-const RECAP_OPTIONS = ["Off", "On"] as const;
-
-function formatRecapsEnabled(enabled: boolean): (typeof RECAP_OPTIONS)[number] {
-  return enabled ? "On" : "Off";
-}
-
-function parseCustomSubagentSlashCommand(
-  cmd: string,
-  subagents: CustomSubagentConfig[],
-): { agentName: string; prompt: string } | null {
-  const trimmed = cmd.trim();
-  if (!trimmed.startsWith("/")) return null;
-
-  const body = trimmed.slice(1).trim();
-  if (!body) return null;
-
-  const commandToken = body.split(/\s+/, 1)[0]?.toLowerCase();
-  if (commandToken && BUILTIN_TYPED_SLASH_COMMANDS.has(`/${commandToken}`)) {
-    return null;
-  }
-
-  const lowerBody = body.toLowerCase();
-  const sortedSubagents = [...subagents].sort((a, b) => b.name.length - a.name.length);
-  const match = sortedSubagents.find((item) => {
-    const lowerName = item.name.trim().toLowerCase();
-    return lowerBody === lowerName || lowerBody.startsWith(`${lowerName} `);
-  });
-  if (!match) return null;
-
-  return {
-    agentName: match.name,
-    prompt: body.slice(match.name.length).trim(),
-  };
-}
-
-function buildCustomSubagentSlashPrompt(agentName: string, prompt: string): string {
-  return `Use the custom sub-agent "${agentName}" for this task.
-
-Delegate the work with the \`task\` tool using:
-- \`agent\`: "${agentName}"
-- \`description\`: a short summary of the work
-- \`prompt\`: a detailed prompt based on the user's request
-
-User request:
-${prompt}`;
-}
-
 const CONNECT_CHANNELS: { id: string; label: string; description: string }[] = [
   { id: "telegram", label: "Telegram", description: "Chat with Cortex from Telegram" },
   { id: "slack", label: "Slack", description: "Chat with Cortex from a Slack DM" },
@@ -532,27 +372,6 @@ const MCP_SINGLE_LINE_FIELDS: ReadonlySet<McpEditorField> = new Set<McpEditorFie
 
 /** The same for the sub-agent editor. */
 const SUBAGENT_SINGLE_LINE_FIELDS: ReadonlySet<SubagentEditorField> = new Set<SubagentEditorField>(["name"]);
-
-/**
- * Insert the system clipboard into a modal text field.
- *
- * Many terminals send Ctrl+V as a plain key instead of a bracketed paste, so
- * each modal handles it itself. Returns false and reports the shared hint when
- * the clipboard is empty or the field is not a text area.
- */
-function insertClipboardText(
-  target: TextareaRenderable | null,
-  singleLine: boolean,
-  reportError: (message: string) => void,
-): boolean {
-  const text = sanitizePastedFieldText(readTextFromHostClipboard() ?? "", { singleLine });
-  if (!target || !text) {
-    reportError(CLIPBOARD_READ_HINT);
-    return false;
-  }
-  target.insertText(text);
-  return true;
-}
 
 export interface AppStartupConfig {
   apiKey: string | undefined;
@@ -584,22 +403,6 @@ interface ActiveTurnState {
 }
 
 const CLI_VERSION = packageJson.version;
-
-/** Current git branch for the session info panel. Never throws, and never shells out when git is missing. */
-function readGitBranch(cwd: string): string | null {
-  try {
-    const out = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 500,
-    });
-    const branch = out.trim();
-    return branch && branch !== "HEAD" ? branch : null;
-  } catch {
-    return null;
-  }
-}
 
 export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) {
   const [themeId, setThemeId] = useState<string>(() => {
@@ -639,12 +442,15 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [skillsNotice, setSkillsNotice] = useState<string | null>(null);
   /** The footer message outlives one keystroke; this clears it. */
   const skillsNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Mirrors skills-state.json so toggling a row redraws without a disk read per keystroke. */
-  const [activeSkills, setActiveSkills] = useState<string[]>(() => loadActiveSkillNames());
-  /** Rebuilt only when the search or the active set changes; discoverSkills walks the disk. */
+  /** Skills picked for a message in this session, for the session panel. */
+  const [usedSkills, setUsedSkills] = useState<string[]>([]);
+  const noteSkillsUsed = useCallback((names: readonly string[]) => {
+    if (names.length) setUsedSkills((prev) => [...new Set([...prev, ...names])]);
+  }, []);
+  /** Rebuilt only when the search changes; discoverSkills walks the disk. */
   const skillsRows = useMemo(
-    () => buildSkillRows(discoverSkills(agent.getCwd()), skillsSearchQuery, activeSkills),
-    [agent, skillsSearchQuery, activeSkills],
+    () => buildSkillRows(discoverSkills(agent.getCwd()), skillsSearchQuery),
+    [agent, skillsSearchQuery],
   );
   /** The highlighted row's body, read on demand and capped, so a 400-line skill stays cheap. */
   const skillsPreview = useMemo(() => {
@@ -700,11 +506,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   const [todos, setTodos] = useState<TodoItem[]>(() => remainingTodos(loadTodos(agent.getCwd())));
   const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null);
   const askResolveRef = useRef<((answer: string) => void) | null>(null);
-
-  // Start MCP servers while the user is still typing the first message.
-  useEffect(() => {
-    agent.warmMcp();
-  }, [agent]);
 
   // ask_user shows its questions in the same panel as plan questions; the
   // tool resolves when the user submits or dismisses the panel.
@@ -913,17 +714,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
   // Desktop's model dropdown: every catalog group, routed to its provider.
   const filteredModels = filterPickerEntries(buildPickerEntries(catalogVersion), modelSearchQuery);
   const filteredModelIds = filteredModels.map((m) => m.model.id);
-  // Commands, switched-on skills first, other skills once the query means
-  // something, and enabled MCP servers; see composeSlashMenuItems.
+  // Commands, skills once the query means something, and enabled MCP servers;
+  // see composeSlashMenuItems.
   const filteredSlashItems = useMemo(() => {
     if (!showSlashMenu) return SLASH_MENU_ITEMS;
     return composeSlashMenuItems({
       query: slashSearchQuery,
       skills: discoverSkills(agent.getCwd()),
-      active: activeSkills,
       servers: mcpServers,
     });
-  }, [showSlashMenu, slashSearchQuery, activeSkills, mcpServers, agent]);
+  }, [showSlashMenu, slashSearchQuery, mcpServers, agent]);
   const mcpRows = buildMcpBrowseRows(mcpServers, POPULAR_MCP_CATALOG, mcpSearchQuery);
   const mcpEditorFields = mcpEditorDraft.transport === "stdio" ? MCP_STDIO_FIELDS : MCP_REMOTE_FIELDS;
 
@@ -3095,6 +2895,9 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     }
   }, []);
 
+  /** handleSlashMenuSelect is declared below handleCommand; typed commands reach it here. */
+  const slashMenuSelectRef = useRef<((item: SlashMenuItem) => void) | null>(null);
+
   const handleCommand = useCallback(
     (cmd: string): boolean => {
       const c = cmd.trim().toLowerCase();
@@ -3155,15 +2958,13 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       const skillsCommand = parseSkillsCommand(cmd);
       if (skillsCommand) {
         const skills = discoverSkills(agent.getCwd());
-        const known = skills.map((skill) => skill.name);
         if (!skillsCommand.query) {
           // A picker, not a wall of text. Listing 248 skills used to print about
           // 850 lines into the transcript, and every later turn paid for them again.
-          const opened = openSkillsPicker(skills, loadActiveSkillNames());
+          const opened = openSkillsPicker(skills);
           setSkillsSearchQuery(opened.query);
           setSkillsModalIndex(opened.index);
           setSkillsNotice(null);
-          setActiveSkills(opened.active);
           setShowSkillsModal(true);
           return true;
         }
@@ -3175,13 +2976,8 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           ]);
           return true;
         }
-        const result = toggleSkill(skill.name, undefined, known);
-        setActiveSkills(result.active);
-        const row = buildSkillRows(skills, "", result.active).find((entry) => entry.name === skill.name);
-        setMessages((prev) => [
-          ...prev,
-          buildAssistantEntry(row ? formatSkillDetail(row) : `${skill.name} is ${result.nowActive ? "on" : "off"}.`),
-        ]);
+        const row = buildSkillRows(skills, "").find((entry) => entry.name === skill.name);
+        setMessages((prev) => [...prev, buildAssistantEntry(row ? formatSkillDetail(row) : skill.name)]);
         return true;
       }
 
@@ -3204,6 +3000,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           ]);
           return true;
         }
+        noteSkillsUsed([skill.name]);
         processMessage(buildSkillInjectionPrompt(skill, skillInvoke.args));
         return true;
       }
@@ -3311,10 +3108,16 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         processMessage(buildCustomSubagentSlashPrompt(customSubagentCommand.agentName, customSubagentCommand.prompt));
         return true;
       }
+      const menuCommand = findSlashMenuCommand(c);
+      if (menuCommand && slashMenuSelectRef.current) {
+        slashMenuSelectRef.current(menuCommand);
+        return true;
+      }
       return false;
     },
     [
       agent,
+      noteSkillsUsed,
       runAccountCommand,
       beginTelegramFromConnect,
       beginSlackFromConnect,
@@ -3448,12 +3251,10 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           // Open the picker. This path is the one the "/" palette actually
           // dispatches, so printing the listing here would keep the 850-line
           // dump alive even though the typed-text path already opens the modal.
-          const skills = discoverSkills(agent.getCwd());
-          const opened = openSkillsPicker(skills, loadActiveSkillNames());
+          const opened = openSkillsPicker(discoverSkills(agent.getCwd()));
           setSkillsSearchQuery(opened.query);
           setSkillsModalIndex(opened.index);
           setSkillsNotice(null);
-          setActiveSkills(opened.active);
           setShowSkillsModal(true);
           break;
         }
@@ -3519,6 +3320,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       startupConfig.version,
     ],
   );
+  slashMenuSelectRef.current = handleSlashMenuSelect;
 
   const blockPrompt =
     showConnectModal ||
@@ -3654,12 +3456,12 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         cwd: agent.getCwd(),
         branch: gitBranch,
         version: CLI_VERSION,
-        skills: activeSkills,
+        skills: usedSkills,
         mcp: extractMcpServerNames(messages),
       },
       os.homedir(),
     );
-  }, [sessionTitle, contextStats, agent, gitBranch, sessionId, messages, activeSkills]);
+  }, [sessionTitle, contextStats, agent, gitBranch, sessionId, messages, usedSkills]);
 
   /** Jump to a projected row; the scrollbox keeps the latest row sticky. */
   const jumpToRow = useCallback(
@@ -4274,13 +4076,14 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           setSkillsModalIndex((i) => Math.min(Math.max(0, skillsRows.length - 1), i + 1));
           return;
         }
-        if (isSpaceKey) {
+        if (isSpaceKey || key.name === "return") {
+          // Adds the skill to the message being written, like picking it in "/".
           if (currentRow) {
-            // From the file, not the list read when the picker opened, so a
-            // skill switched in Desktop meanwhile is not switched back.
-            const { next, notice } = toggleSkillsPickerRow(loadActiveSkillNames(), currentRow.name);
-            setActiveSkills(next);
-            flash(notice);
+            const typed = inputRef.current?.plainText ?? "";
+            inputRef.current?.clear();
+            inputRef.current?.insertText(appendTag(tagPrefix(typed), skillTag(currentRow.name)));
+            setShowSkillsModal(false);
+            setSkillsNotice(null);
           }
           return;
         }
@@ -4930,7 +4733,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
       const tagged = buildTaggedPrompt({
         tags: { ...tags, message: processAtMentions(tags.message, agent.getCwd()).enhancedMessage },
         skills: discoverSkills(agent.getCwd()),
-        activeNames: loadActiveSkillNames(),
         mcpIds: loadMcpServers()
           .filter((server) => server.enabled)
           .map((server) => server.id),
@@ -4942,6 +4744,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
         return;
       }
       enhancedMessage = tagged.text;
+      noteSkillsUsed(tags.skills);
     }
     if (isProcessingRef.current) {
       queuedMessagesRef.current.push({ text: enhancedMessage, displayText });
@@ -4954,6 +4757,7 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
     agent,
     clearLiveTurnUi,
     handleCommand,
+    noteSkillsUsed,
     openApiKeyModal,
     processMessage,
     replacePasteBlocks,
@@ -5281,7 +5085,6 @@ export function App({ agent, startupConfig, initialMessage, onExit }: AppProps) 
           rows={skillsRows}
           selectedIndex={skillsModalIndex}
           searchQuery={skillsSearchQuery}
-          activeCount={activeSkills.length}
           preview={skillsPreview}
           notice={skillsNotice}
         />
@@ -5447,16 +5250,6 @@ function UpdateBanner({ t, notice }: { t: Theme; notice: UpdateNotice }) {
 }
 
 /* ── Prompt Box ──────────────────────────────────────────────── */
-
-const CLIPBOARD_READ_HINT =
-  process.platform === "linux"
-    ? "Can't read clipboard: use Ctrl+Shift+V, or install wl-clipboard."
-    : "Can't read clipboard: use your terminal's paste shortcut.";
-
-const TEXTAREA_KEYBINDINGS: KeyBinding[] = [
-  { name: "return", action: "submit" },
-  { name: "return", shift: true, action: "newline" },
-];
 
 function CopyFlashBanner({ t, width, notice }: { t: Theme; width: number; notice?: string | null }) {
   return (
@@ -6028,45 +5821,6 @@ function BusyIndicator({ t, startedAt }: { t: Theme; startedAt: number }) {
  * transcript of twenty calls has one left edge instead of a ragged one, and a
  * row does not shift when it finishes.
  */
-function InlineTool({
-  t,
-  pending,
-  toolName,
-  glyph,
-  failed,
-  error,
-  children,
-}: {
-  t: Theme;
-  pending: boolean;
-  toolName?: string;
-  glyph?: string;
-  failed?: boolean;
-  error?: string;
-  children: React.ReactNode;
-}) {
-  const icon = failed ? "✕" : (glyph ?? (toolName ? toolGlyph(toolName) : "→"));
-  const railColor = failed ? t.diffRemovedFg : toolRailColor(t, toolName);
-  return (
-    <box paddingLeft={3} flexDirection="column">
-      <text fg={t.textMuted}>
-        {pending && toolName ? (
-          <>
-            <CortexSpinner {...spinnerForTool(toolName)} background={t.background} />{" "}
-          </>
-        ) : (
-          <span style={{ fg: railColor }}>{`${icon} `}</span>
-        )}
-        {children}
-      </text>
-      {failed && error ? (
-        <box paddingLeft={2}>
-          <text fg={t.diffRemovedFg}>{cleanToolOutput(error)}</text>
-        </box>
-      ) : null}
-    </box>
-  );
-}
 
 function SubagentTaskLine({ t, agent, label, pending }: { t: Theme; agent: string; label: string; pending: boolean }) {
   const displayLabel = compactTaskLabel(label);
@@ -6350,22 +6104,6 @@ function toneColor(t: Theme, tone: OutputTone): string {
  * transcript of tool rows can be scanned by activity before any label is
  * read: reads are blue, edits orange, searches pink, agents teal.
  */
-function toolRailColor(t: Theme, name: string | undefined): string {
-  switch (name ? toolRailTone(name) : "run") {
-    case "read":
-      return t.accent;
-    case "write":
-      return t.warning;
-    case "search":
-      return t.mdLinkText;
-    case "agent":
-      return t.subagentAccent;
-    case "plan":
-      return t.planTitle;
-    default:
-      return t.textMuted;
-  }
-}
 
 /**
  * A tool row plus its output. Collapsed: the last few lines with a ctrl+e
@@ -6447,1300 +6185,4 @@ function ToolOutputView({
       ) : null}
     </box>
   );
-}
-
-function ToolTextOutputView({ t, label, content }: { t: Theme; label: string; content: string }) {
-  return (
-    <box gap={0}>
-      <InlineTool t={t} pending={false}>
-        {label}
-      </InlineTool>
-      <box paddingLeft={5} marginTop={1} flexShrink={0}>
-        <Markdown content={cleanToolOutput(content)} t={t} />
-      </box>
-    </box>
-  );
-}
-
-function MediaAutoOpenView({ t, label, toolResult }: { t: Theme; label: string; toolResult: ToolResult }) {
-  const media = toolResult.media ?? [];
-  const openedRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    for (const asset of media) {
-      if (!openedRef.current.has(asset.path)) {
-        openedRef.current.add(asset.path);
-        openMediaFile(asset.path);
-      }
-    }
-  }, [media]);
-
-  return (
-    <box gap={0}>
-      <InlineTool t={t} pending={false}>
-        {label}
-      </InlineTool>
-    </box>
-  );
-}
-
-function MediaToolResultView({ t, label, toolResult }: { t: Theme; label: string; toolResult: ToolResult }) {
-  const media = toolResult.media ?? [];
-
-  return (
-    <box gap={0}>
-      <InlineTool t={t} pending={false}>
-        {label}
-      </InlineTool>
-      {toolResult.output ? (
-        <box paddingLeft={5} marginTop={1} flexShrink={0}>
-          <Markdown content={cleanToolOutput(toolResult.output)} t={t} />
-        </box>
-      ) : null}
-      {media.length > 0 ? (
-        <box paddingLeft={5} marginTop={toolResult.output ? 1 : 0} flexDirection="column">
-          {media.map((asset) => (
-            <box
-              key={`${asset.path}-${asset.url ?? ""}-${asset.sourcePath ?? ""}-${asset.sourceUrl ?? ""}`}
-              flexDirection="column"
-            >
-              <text fg={t.text}>{asset.path}</text>
-              {asset.url ? <text fg={t.textMuted}>{`url: ${asset.url}`}</text> : null}
-              {asset.sourcePath ? <text fg={t.textMuted}>{`source: ${asset.sourcePath}`}</text> : null}
-              {asset.sourceUrl ? <text fg={t.textMuted}>{`source_url: ${asset.sourceUrl}`}</text> : null}
-            </box>
-          ))}
-        </box>
-      ) : null}
-    </box>
-  );
-}
-
-/* ── Slash Menu ──────────────────────────────────────────────── */
-
-function bottomAlignedModalTop(height: number, panelHeight: number): number {
-  return Math.max(2, Math.floor((height - panelHeight) / 2));
-}
-
-/* ── Update Modal ────────────────────────────────────────────── */
-
-function SlashMenuModal({
-  t,
-  selectedIndex,
-  width,
-  height,
-  searchQuery,
-  filteredItems,
-}: {
-  t: Theme;
-  selectedIndex: number;
-  width: number;
-  height: number;
-  searchQuery: string;
-  filteredItems: SlashMenuItem[];
-}) {
-  const listRef = useRef<ScrollBoxRenderable>(null);
-  useEffect(() => {
-    const item = filteredItems[selectedIndex];
-    if (!item) return;
-    // The first command of a section brings its heading into view too.
-    const previous = filteredItems[selectedIndex - 1];
-    if (!searchQuery && item.group && previous?.group !== item.group) {
-      listRef.current?.scrollChildIntoView(`slash-heading-${item.group}`);
-    }
-    listRef.current?.scrollChildIntoView(`slash-${item.id}`);
-  }, [selectedIndex, filteredItems, searchQuery]);
-
-  const rows = slashMenuRows(filteredItems, searchQuery);
-  const contentHeight = paletteContentHeight(slashMenuRowLines(rows));
-  const maxH = Math.floor(height * 0.6);
-  const panelHeight = Math.min(contentHeight, maxH);
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-  // One command is one terminal line. Split the inner width into a fixed label
-  // column plus the remainder for the description, and cut both here, so a long
-  // skill name can never wrap and print over the row underneath it.
-  const panelWidth = Math.min(78, width - 8);
-  const innerWidth = Math.max(16, panelWidth - 4);
-  const labelWidth = Math.min(34, Math.max(9, Math.floor(innerWidth * 0.48)));
-  const descWidth = Math.max(0, innerWidth - labelWidth - 1);
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={panelWidth}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Commands"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-          <text fg={t.text}>{searchQuery || <span style={{ fg: t.textMuted }}>{"Search..."}</span>}</text>
-        </box>
-        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
-          {rows.map((row) => {
-            if (row.kind === "heading") {
-              return (
-                <box
-                  key={`heading-${row.label}`}
-                  id={`slash-heading-${row.label}`}
-                  marginTop={row.first ? 0 : 1}
-                  paddingLeft={2}
-                  flexShrink={0}
-                >
-                  <text fg={t.textMuted}>{row.label}</text>
-                </box>
-              );
-            }
-            const { item, index: idx } = row;
-            const isSelected = idx === selectedIndex;
-            // Fit both columns before rendering. An untruncated label used to
-            // wrap onto a second line and the description onto four, so rows
-            // overlapped and the list read as garbage.
-            const label = fitText(`/${item.label}`, labelWidth);
-            const description = descWidth > 0 ? fitText(item.description, descWidth) : "";
-            return (
-              <box
-                key={item.id}
-                id={`slash-${item.id}`}
-                backgroundColor={isSelected ? t.selectedBg : undefined}
-                paddingLeft={2}
-                paddingRight={2}
-                flexShrink={0}
-                flexDirection="row"
-              >
-                <box width={labelWidth} flexShrink={0}>
-                  <text fg={isSelected ? t.selected : t.text}>{label}</text>
-                </box>
-                <box width={descWidth + 1} flexShrink={0} paddingLeft={1}>
-                  <text fg={t.textMuted}>{description}</text>
-                </box>
-              </box>
-            );
-          })}
-          {filteredItems.length === 0 && (
-            <box paddingLeft={2}>
-              <text fg={t.textMuted}>{"No commands match your search"}</text>
-            </box>
-          )}
-        </scrollbox>
-      </box>
-    </box>
-  );
-}
-
-function ConnectModal({
-  t,
-  width,
-  height,
-  selectedIndex,
-  channels,
-}: {
-  t: Theme;
-  width: number;
-  height: number;
-  selectedIndex: number;
-  channels: { id: string; label: string; description: string }[];
-}) {
-  const listRef = useRef<ScrollBoxRenderable>(null);
-  useEffect(() => {
-    const ch = channels[selectedIndex];
-    if (ch) listRef.current?.scrollChildIntoView(`connect-${ch.id}`);
-  }, [selectedIndex, channels]);
-
-  const panelHeight = Math.min(channels.length + 9, Math.floor(height * 0.5));
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={Math.min(56, width - 6)}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Connect"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-          <text fg={t.textMuted}>{"Choose a channel"}</text>
-        </box>
-        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
-          {channels.map((ch, idx) => (
-            <box
-              key={ch.id}
-              id={`connect-${ch.id}`}
-              backgroundColor={idx === selectedIndex ? t.selectedBg : undefined}
-              paddingLeft={2}
-              paddingRight={2}
-            >
-              <box flexDirection="row" justifyContent="space-between">
-                <text fg={idx === selectedIndex ? t.selected : t.text}>{ch.label}</text>
-                <text fg={t.textMuted}>{ch.description}</text>
-              </box>
-            </box>
-          ))}
-        </scrollbox>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={2} paddingBottom={1}>
-          <text>
-            <span style={{ fg: t.primary }}>{"enter "}</span>
-            <span style={{ fg: t.textMuted }}>{"select  ·  "}</span>
-            <span style={{ fg: t.primary }}>{"↑↓ "}</span>
-            <span style={{ fg: t.textMuted }}>{"navigate  ·  "}</span>
-            <span style={{ fg: t.primary }}>{"esc "}</span>
-            <span style={{ fg: t.textMuted }}>{"close"}</span>
-          </text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function TelegramTokenModal({
-  t,
-  width,
-  height,
-  inputRef,
-  error,
-  onSubmit,
-}: {
-  t: Theme;
-  width: number;
-  height: number;
-  inputRef: React.RefObject<TextareaRenderable | null>;
-  error: string | null;
-  onSubmit: () => void;
-}) {
-  const overlayBg = scrimColor(t);
-  const panelWidth = Math.min(68, width - 6);
-  const panelHeight = 14;
-  const top = bottomAlignedModalTop(height, panelHeight);
-
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={panelWidth}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Telegram bot token"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.text}>
-            {"From @BotFather: /newbot, then paste the token here. Stored in ~/.cortex/cli/user-settings.json."}
-          </text>
-        </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1} width="100%">
-            <textarea
-              ref={inputRef}
-              onPaste={pasteHandlerFor(inputRef, true)}
-              focused={true}
-              placeholder="123456:ABC..."
-              textColor={t.text}
-              backgroundColor={t.backgroundElement}
-              placeholderColor={t.textMuted}
-              minHeight={1}
-              maxHeight={3}
-              wrapMode="word"
-              keyBindings={TEXTAREA_KEYBINDINGS}
-              onSubmit={onSubmit as unknown as () => void}
-            />
-          </box>
-        </box>
-        <box flexGrow={1} minHeight={0} />
-        <box paddingLeft={2} paddingRight={2} paddingTop={2} paddingBottom={1}>
-          {error ? (
-            <text fg={t.diffRemovedFg}>{error}</text>
-          ) : (
-            <text>
-              <span style={{ fg: t.primary }}>{"enter "}</span>
-              <span style={{ fg: t.textMuted }}>{"save token  ·  "}</span>
-              <span style={{ fg: t.primary }}>{"esc "}</span>
-              <span style={{ fg: t.textMuted }}>{"close"}</span>
-            </text>
-          )}
-        </box>
-      </box>
-    </box>
-  );
-}
-
-/**
- * /telegram: Desktop's Telegram page as a terminal panel. Sections and rows
- * come from ui/telegram-panel.ts; ↑↓ moves, Enter toggles or acts.
- */
-function TelegramPanel({
-  t,
-  width,
-  height,
-  status,
-  index,
-  note,
-}: {
-  t: Theme;
-  width: number;
-  height: number;
-  status: TelegramBridgeStatus | null;
-  index: number;
-  note: string | null;
-}) {
-  const telegram = loadUserSettings().telegram;
-  const rows = buildTelegramPanelRows(telegram, status);
-  const selected = rows[index];
-  const panelWidth = Math.min(78, width - 4);
-  const valueWidth = 30;
-  const pairing = currentPairingCode();
-  const panelHeight = Math.min(height - 2, rows.length + 13 + (pairing ? 2 : 0));
-  const top = bottomAlignedModalTop(height, panelHeight);
-  let lastSection = "";
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={scrimColor(t)}
-    >
-      <box
-        width={panelWidth}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Telegram"}</b>
-          </text>
-          <text fg={t.textMuted}>{describeBridgeStatus(status, Boolean(telegram?.botToken))}</text>
-        </box>
-        {pairing ? (
-          <box paddingLeft={2} paddingRight={2} paddingTop={1} flexDirection="column" flexShrink={0}>
-            <text>
-              <span style={{ fg: t.textMuted }}>{"Send "}</span>
-              <span style={{ fg: t.primary }}>
-                <b>{`/pair ${pairing.code}`}</b>
-              </span>
-              <span
-                style={{ fg: t.textMuted }}
-              >{` to ${status?.botUsername ? `@${status.botUsername}` : "your bot"} from your phone.`}</span>
-            </text>
-          </box>
-        ) : null}
-        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} flexGrow={1} minHeight={0}>
-          {rows.map((row, i) => {
-            const header = row.section !== lastSection ? row.section : null;
-            lastSection = row.section;
-            const isSel = i === index;
-            const fg = row.disabled ? t.textDim : row.kind === "danger" ? t.diffRemovedFg : t.text;
-            const valueFg = row.value === "On" ? t.planOptionCheck : t.textMuted;
-            return (
-              <box key={row.key} flexDirection="column" flexShrink={0}>
-                {header ? <text fg={t.textMuted}>{header.toUpperCase()}</text> : null}
-                <box flexDirection="row" backgroundColor={isSel ? t.selectedBg : undefined} paddingLeft={1}>
-                  <text fg={isSel ? t.selected : fg}>{row.label}</text>
-                  <box flexGrow={1} />
-                  <text fg={row.disabled ? t.textDim : valueFg}>{row.value.slice(0, valueWidth)}</text>
-                  <text> </text>
-                </box>
-              </box>
-            );
-          })}
-        </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1} flexShrink={0} flexDirection="column">
-          <text fg={note ? t.planBorder : t.textMuted}>{note ?? selected?.description ?? ""}</text>
-          <text>
-            <span style={{ fg: t.primary }}>{"↑↓ "}</span>
-            <span style={{ fg: t.textMuted }}>{"move  ·  "}</span>
-            <span style={{ fg: t.primary }}>{"enter "}</span>
-            <span style={{ fg: t.textMuted }}>{"change  ·  "}</span>
-            <span style={{ fg: t.primary }}>{"esc "}</span>
-            <span style={{ fg: t.textMuted }}>{"close"}</span>
-          </text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function SlackTokenModal({
-  t,
-  width,
-  height,
-  field,
-  inputRef,
-  error,
-  onSubmit,
-}: {
-  t: Theme;
-  width: number;
-  height: number;
-  field: "bot" | "app";
-  inputRef: React.RefObject<TextareaRenderable | null>;
-  error: string | null;
-  onSubmit: () => void;
-}) {
-  const overlayBg = scrimColor(t);
-  const panelWidth = Math.min(68, width - 6);
-  const panelHeight = 14;
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const bot = field === "bot";
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={panelWidth}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{bot ? "Slack bot token" : "Slack app token"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.text}>
-            {bot
-              ? "xoxb-… from OAuth & Permissions. Stored in ~/.cortex/cli/user-settings.json."
-              : "xapp-… from Basic Information → App-Level Tokens (connections:write)."}
-          </text>
-        </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <box backgroundColor={t.backgroundElement} paddingLeft={1} paddingRight={1} width="100%">
-            <textarea
-              ref={inputRef}
-              onPaste={pasteHandlerFor(inputRef, true)}
-              focused={true}
-              placeholder={bot ? "xoxb-..." : "xapp-..."}
-              textColor={t.text}
-              backgroundColor={t.backgroundElement}
-              placeholderColor={t.textMuted}
-              minHeight={1}
-              maxHeight={3}
-              wrapMode="word"
-              keyBindings={TEXTAREA_KEYBINDINGS}
-              onSubmit={onSubmit as unknown as () => void}
-            />
-          </box>
-        </box>
-        <box flexGrow={1} minHeight={0} />
-        <box paddingLeft={2} paddingRight={2} paddingTop={2} paddingBottom={1} flexShrink={0}>
-          {error ? (
-            <text fg={t.diffRemovedFg}>{error}</text>
-          ) : (
-            <text>
-              <span style={{ fg: t.primary }}>{"enter "}</span>
-              <span style={{ fg: t.textMuted }}>{"save token  ·  "}</span>
-              <span style={{ fg: t.primary }}>{"ctrl+v "}</span>
-              <span style={{ fg: t.textMuted }}>{"paste  ·  "}</span>
-              <span style={{ fg: t.primary }}>{"esc "}</span>
-              <span style={{ fg: t.textMuted }}>{"close"}</span>
-            </text>
-          )}
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function SlackPanel({
-  t,
-  width,
-  height,
-  status,
-  index,
-  note,
-}: {
-  t: Theme;
-  width: number;
-  height: number;
-  status: SlackBridgeStatus | null;
-  index: number;
-  note: string | null;
-}) {
-  const slack = loadUserSettings().slack;
-  const rows = buildSlackPanelRows(slack, status);
-  const selected = rows[index];
-  const panelWidth = Math.min(80, width - 4);
-  const valueWidth = 30;
-  const pairing = currentSlackPairingCode();
-  const panelHeight = Math.min(height - 2, rows.length + 13 + (pairing ? 2 : 0));
-  const top = bottomAlignedModalTop(height, panelHeight);
-  let lastSection = "";
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={scrimColor(t)}
-    >
-      <box
-        width={panelWidth}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Slack"}</b>
-          </text>
-          <text fg={t.textMuted}>{describeSlackStatus(status, Boolean(slack?.botToken && slack?.appToken))}</text>
-        </box>
-        {pairing ? (
-          <box paddingLeft={2} paddingRight={2} paddingTop={1} flexDirection="column" flexShrink={0}>
-            <text>
-              <span style={{ fg: t.textMuted }}>{"Send "}</span>
-              <span style={{ fg: t.primary }}>
-                <b>{`pair ${pairing.code}`}</b>
-              </span>
-              <span style={{ fg: t.textMuted }}>{" in a DM to the app."}</span>
-            </text>
-          </box>
-        ) : null}
-        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} flexGrow={1} minHeight={0}>
-          {rows.map((row, i) => {
-            const header = row.section !== lastSection ? row.section : null;
-            lastSection = row.section;
-            const isSel = i === index;
-            const fg = row.disabled ? t.textDim : row.kind === "danger" ? t.diffRemovedFg : t.text;
-            const valueFg = row.value === "On" ? t.planOptionCheck : t.textMuted;
-            return (
-              <box key={row.key} flexDirection="column" flexShrink={0}>
-                {header ? <text fg={t.textMuted}>{header.toUpperCase()}</text> : null}
-                <box flexDirection="row" backgroundColor={isSel ? t.selectedBg : undefined} paddingLeft={1}>
-                  <text fg={isSel ? t.selected : fg}>{row.label}</text>
-                  <box flexGrow={1} />
-                  <text fg={row.disabled ? t.textDim : valueFg}>{row.value.slice(0, valueWidth)}</text>
-                  <text> </text>
-                </box>
-              </box>
-            );
-          })}
-        </box>
-        <box paddingLeft={2} paddingRight={2} paddingTop={1} flexShrink={0} flexDirection="column">
-          <text fg={note ? t.planBorder : t.textMuted}>{note ?? selected?.description ?? ""}</text>
-          <text>
-            <span style={{ fg: t.primary }}>{"↑↓ "}</span>
-            <span style={{ fg: t.textMuted }}>{"move  ·  "}</span>
-            <span style={{ fg: t.primary }}>{"enter "}</span>
-            <span style={{ fg: t.textMuted }}>{"change  ·  "}</span>
-            <span style={{ fg: t.primary }}>{"esc "}</span>
-            <span style={{ fg: t.textMuted }}>{"close"}</span>
-          </text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-/* ── Model Picker ────────────────────────────────────────────── */
-
-interface PickerEntry {
-  model: ModelInfo;
-  provider: ProviderId;
-  group: string;
-  needsKey: boolean;
-}
-
-/** Flatten the catalog's groups into picker rows (catalogVersion only forces a re-read). */
-function buildPickerEntries(_catalogVersion: number): PickerEntry[] {
-  const keyed = new Map<string, boolean>();
-  // Server-defined providers keep one key per provider, so look keys up per model there.
-  const hasKey = (p: ProviderId, modelId: string) => {
-    const cacheKey = p === "dynamic" ? (parseDynamicModelId(modelId)?.[0] ?? modelId) : p;
-    if (!keyed.has(cacheKey)) keyed.set(cacheKey, Boolean(getModelApiKey(p, modelId)));
-    return keyed.get(cacheKey) as boolean;
-  };
-  return getModelGroups().flatMap((g) =>
-    g.models.map((model) => ({ model, provider: g.provider, group: g.label, needsKey: !hasKey(g.provider, model.id) })),
-  );
-}
-
-/** Every word must match the model's name, id, group or provider, so "radox kimi" finds Kimi under Radox AI. */
-function filterPickerEntries(entries: PickerEntry[], query: string): PickerEntry[] {
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return entries;
-  return entries.filter((e) => {
-    const haystack = `${e.model.name} ${e.model.id} ${e.group} ${PROVIDER_REGISTRY[e.provider].label}`.toLowerCase();
-    return terms.every((term) => haystack.includes(term));
-  });
-}
-
-function ModelPickerModal({
-  t,
-  currentModel,
-  selectedIndex,
-  width,
-  height,
-  searchQuery,
-  entries,
-  reasoningEffortByModel,
-}: {
-  t: Theme;
-  currentModel: string;
-  selectedIndex: number;
-  width: number;
-  height: number;
-  searchQuery: string;
-  entries: PickerEntry[];
-  reasoningEffortByModel: Record<string, ReasoningEffort>;
-}) {
-  const listRef = useRef<ScrollBoxRenderable>(null);
-  useEffect(() => {
-    const e = entries[selectedIndex];
-    if (e) listRef.current?.scrollChildIntoView(`model-${e.provider}-${e.model.id}`);
-  }, [selectedIndex, entries]);
-
-  const groupCount = new Set(entries.map((e) => `${e.provider}:${e.group}`)).size;
-  const selected = entries[selectedIndex];
-  const selectedSupportsReasoning = !!selected && getSupportedReasoningEfforts(selected.model.id).length > 0;
-  const contentHeight = paletteContentHeight(entries.length + groupCount);
-  const maxH = Math.floor(height * 0.7);
-  const panelHeight = Math.min(contentHeight, maxH);
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-  let lastGroup = "";
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={Math.min(72, width - 6)}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Select model"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-          <text fg={t.text}>
-            {searchQuery || <span style={{ fg: t.textMuted }}>{"Search models or providers..."}</span>}
-          </text>
-        </box>
-        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0}>
-          {entries.map((e, idx) => {
-            const isSelected = idx === selectedIndex;
-            const current = e.model.id === currentModel;
-            const groupKey = `${e.provider}:${e.group}`;
-            const header = groupKey !== lastGroup;
-            lastGroup = groupKey;
-            const supportedReasoningEfforts = getSupportedReasoningEfforts(e.model.id);
-            const reasoningEffort =
-              getEffectiveReasoningEffort(e.model.id, reasoningEffortByModel[normalizeModelId(e.model.id)]) ?? "auto";
-            const right = e.needsKey
-              ? "needs key"
-              : supportedReasoningEfforts.length > 0
-                ? `[${reasoningEffort}]`
-                : formatTokenCount(e.model.contextWindow);
-            return (
-              <box key={`${e.provider}-${e.model.id}`} flexDirection="column" width="100%">
-                {header ? (
-                  <box paddingLeft={2} paddingTop={idx === 0 ? 0 : 1}>
-                    <text fg={t.textMuted}>{e.group}</text>
-                  </box>
-                ) : null}
-                <box
-                  id={`model-${e.provider}-${e.model.id}`}
-                  backgroundColor={isSelected ? t.selectedBg : undefined}
-                  paddingLeft={4}
-                  paddingRight={2}
-                  width="100%"
-                  flexDirection="row"
-                  justifyContent="space-between"
-                >
-                  <text fg={current ? t.accent : e.needsKey ? t.textMuted : isSelected ? t.selected : t.text}>
-                    {e.model.name}
-                  </text>
-                  <text fg={isSelected ? t.primary : t.textDim}>{right}</text>
-                </box>
-              </box>
-            );
-          })}
-          {entries.length === 0 && (
-            <box paddingLeft={2}>
-              <text fg={t.textMuted}>{"No models match your search"}</text>
-            </box>
-          )}
-        </scrollbox>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>
-            {selected?.needsKey
-              ? `enter add ${PROVIDER_REGISTRY[selected.provider].label} key  esc close`
-              : selectedSupportsReasoning
-                ? "left/right reasoning  enter select  esc close"
-                : "enter select  esc close"}
-          </text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function SandboxPickerModal({
-  t,
-  currentMode,
-  settings,
-  focusIndex,
-  editing,
-  editBuffer,
-  width,
-  height,
-}: {
-  t: Theme;
-  currentMode: SandboxMode;
-  settings: SandboxSettings;
-  focusIndex: number;
-  editing: string | null;
-  editBuffer: string;
-  width: number;
-  height: number;
-}) {
-  const visibleRows = getSandboxVisibleRows(currentMode);
-  const panelHeight = Math.min(visibleRows.length + 6, Math.floor(height * 0.6));
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={Math.min(64, width - 6)}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Sandbox settings"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <scrollbox {...scrollbarStyle(t)} flexGrow={1} minHeight={0}>
-          {visibleRows.map((row, idx) => {
-            const focused = idx === focusIndex;
-            const isEditing = editing === row.key;
-            const display = row.getDisplay(currentMode, settings);
-            return (
-              <box
-                key={row.key}
-                backgroundColor={focused ? t.selectedBg : undefined}
-                paddingLeft={2}
-                paddingRight={2}
-                width="100%"
-              >
-                <box width="100%" flexDirection="row" justifyContent="space-between">
-                  <text fg={focused ? t.selected : t.text}>{row.label}</text>
-                  {isEditing ? (
-                    <text fg={t.accent}>
-                      {editBuffer || row.placeholder || ""}
-                      {"_"}
-                    </text>
-                  ) : row.type === "toggle" ? (
-                    <text fg={focused ? t.primary : t.textMuted}>
-                      {"< "}
-                      {display}
-                      {" >"}
-                    </text>
-                  ) : (
-                    <text fg={focused ? t.primary : t.textMuted}>{display}</text>
-                  )}
-                </box>
-              </box>
-            );
-          })}
-        </scrollbox>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>
-            {editing
-              ? "type value  enter confirm  esc cancel"
-              : "arrows navigate  left/right toggle  enter edit  esc close"}
-          </text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function RecapPickerModal({
-  t,
-  enabled,
-  width,
-  height,
-}: {
-  t: Theme;
-  enabled: boolean;
-  width: number;
-  height: number;
-}) {
-  const panelHeight = Math.min(7, Math.floor(height * 0.6));
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-  const display = formatRecapsEnabled(enabled);
-
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={Math.min(64, width - 6)}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Recap settings"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box flexGrow={1} minHeight={0}>
-          <box backgroundColor={t.selectedBg} paddingLeft={2} paddingRight={2} width="100%">
-            <box width="100%" flexDirection="row" justifyContent="space-between">
-              <text fg={t.selected}>{"Recaps"}</text>
-              <text fg={t.primary}>
-                {"< "}
-                {display}
-                {" >"}
-              </text>
-            </box>
-          </box>
-        </box>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>{"left/right toggle  enter cycle  esc close"}</text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-const BROWSER_MODE_LABELS: Record<BrowserMode, string> = {
-  own: "My Chrome (signed in)",
-  separate: "Separate test browser",
-};
-
-const BROWSER_MODE_HINTS: Record<BrowserMode, string> = {
-  own: "Attaches to the Chrome you are already signed into.",
-  separate: "Opens its own empty browser, with no sign-ins.",
-};
-
-function BrowserPickerModal({
-  t,
-  mode,
-  index,
-  width,
-  height,
-}: {
-  t: Theme;
-  mode: BrowserMode;
-  index: number;
-  width: number;
-  height: number;
-}) {
-  const status = chromeStatus();
-  const highlighted = BROWSER_MODES[index] ?? mode;
-  const needsSetup = highlighted === "own" && !status.debugging;
-  const panelHeight = Math.min(needsSetup ? 10 : 8, Math.floor(height * 0.6));
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={Math.min(68, width - 6)}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Browser for AI"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box flexShrink={0} flexDirection="column" paddingTop={1}>
-          {BROWSER_MODES.map((option, optionIndex) => {
-            const selected = option === mode;
-            const active = optionIndex === index;
-            return (
-              <box
-                key={option}
-                backgroundColor={active ? t.selectedBg : undefined}
-                paddingLeft={2}
-                paddingRight={2}
-                width="100%"
-              >
-                <box width="100%" flexDirection="row" justifyContent="space-between">
-                  <text fg={active ? t.selected : t.textMuted}>
-                    {active ? "> " : "  "}
-                    {BROWSER_MODE_LABELS[option]}
-                  </text>
-                  {selected ? <text fg={t.primary}>{"selected"}</text> : null}
-                </box>
-              </box>
-            );
-          })}
-        </box>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>{BROWSER_MODE_HINTS[highlighted]}</text>
-        </box>
-        {needsSetup ? (
-          <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-            <text fg={t.textMuted}>
-              {"Remote debugging is off: open "}
-              <b>{status.setupUrl}</b>
-              {" in Chrome and allow it."}
-            </text>
-          </box>
-        ) : null}
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>{"up/down select  enter save  esc close"}</text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-type ThemePickerRow = { kind: "header"; label: string } | { kind: "option"; index: number; label: string; id: string };
-
-function buildThemePickerRows(): ThemePickerRow[] {
-  const rows: ThemePickerRow[] = [];
-  THEME_OPTIONS.forEach((option, index) => {
-    if (option.group === "accessibility" && THEME_OPTIONS[index - 1]?.group !== "accessibility") {
-      rows.push({ kind: "header", label: "Accessibility" });
-    }
-    rows.push({ kind: "option", index, label: option.label, id: option.id });
-  });
-  return rows;
-}
-
-const THEME_PICKER_ROWS = buildThemePickerRows();
-
-function ThemePickerModal({
-  t,
-  selectedIndex,
-  currentId,
-  width,
-  height,
-}: {
-  t: Theme;
-  selectedIndex: number;
-  currentId: string;
-  width: number;
-  height: number;
-}) {
-  // Title, footer and padding take 6 rows; the list scrolls to keep the highlight visible.
-  const panelHeight = Math.min(THEME_PICKER_ROWS.length + 6, Math.max(8, height - 4));
-  const visibleRows = Math.max(1, panelHeight - 6);
-  const selectedRow = THEME_PICKER_ROWS.findIndex((row) => row.kind === "option" && row.index === selectedIndex);
-  const start = Math.min(
-    Math.max(0, selectedRow - Math.floor(visibleRows / 2)),
-    Math.max(0, THEME_PICKER_ROWS.length - visibleRows),
-  );
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={Math.min(56, width - 6)}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Color theme"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box flexGrow={1} minHeight={0} flexDirection="column" paddingTop={1}>
-          {THEME_PICKER_ROWS.slice(start, start + visibleRows).map((row) => {
-            if (row.kind === "header") {
-              return (
-                <box key={`h-${row.label}`} paddingLeft={2}>
-                  <text fg={t.text}>
-                    <b>{row.label}</b>
-                  </text>
-                </box>
-              );
-            }
-            const isSelected = row.index === selectedIndex;
-            const isCurrent = row.id === currentId;
-            return (
-              <box
-                key={row.id}
-                flexDirection="row"
-                justifyContent="space-between"
-                backgroundColor={isSelected ? t.selectedBg : undefined}
-                paddingLeft={2}
-                paddingRight={2}
-              >
-                <text fg={isSelected ? t.selected : t.text}>{row.label}</text>
-                {isCurrent ? <text fg={t.accent}>{"current"}</text> : null}
-              </box>
-            );
-          })}
-        </box>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>{"up/down preview  enter apply  esc cancel"}</text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function ProjectPickerModal({
-  t,
-  rows,
-  query,
-  selectedIndex,
-  currentPath,
-  width,
-  height,
-}: {
-  t: Theme;
-  rows: ProjectPickerRow[];
-  query: string;
-  selectedIndex: number;
-  currentPath: string;
-  width: number;
-  height: number;
-}) {
-  const listRef = useRef<ScrollBoxRenderable>(null);
-  useEffect(() => {
-    const row = rows[selectedIndex];
-    if (row) listRef.current?.scrollChildIntoView(`project-${row.path}`);
-  }, [selectedIndex, rows]);
-
-  const rowCount = Math.max(rows.length, 1);
-  // Title + query line + hint on top of the list rows.
-  const panelHeight = Math.min(rowCount + 8, Math.floor(height * 0.7));
-  const top = bottomAlignedModalTop(height, panelHeight);
-  const overlayBg = scrimColor(t);
-
-  return (
-    <box
-      position="absolute"
-      left={0}
-      top={0}
-      width={width}
-      height={height}
-      alignItems="center"
-      paddingTop={top}
-      backgroundColor={overlayBg}
-    >
-      <box
-        width={Math.min(72, width - 6)}
-        height={panelHeight}
-        backgroundColor={t.backgroundPanel}
-        paddingTop={1}
-        paddingBottom={1}
-        flexDirection="column"
-      >
-        <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.primary}>
-            <b>{"Switch project"}</b>
-          </text>
-          <text fg={t.textMuted}>{"esc"}</text>
-        </box>
-        <box flexShrink={0} flexDirection="row" paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>{"> "}</text>
-          {query ? (
-            <>
-              <text fg={t.text}>{query}</text>
-              <text fg={t.accent}>{"█"}</text>
-            </>
-          ) : (
-            <text fg={t.textDim}>{"type or paste a path to open any folder"}</text>
-          )}
-        </box>
-        <scrollbox {...scrollbarStyle(t)} ref={listRef} flexGrow={1} minHeight={0} paddingTop={1}>
-          {rows.map((row, idx) => {
-            const isSelected = idx === selectedIndex;
-            const shortPath = row.path.replace(os.homedir(), "~");
-            const displayPath = shortPath.length > 36 ? `…${shortPath.slice(-35)}` : shortPath;
-            const isCurrent = !row.typed && row.path === currentPath;
-            return (
-              <box
-                key={`project-${row.path}`}
-                id={`project-${row.path}`}
-                backgroundColor={isSelected ? t.selectedBg : undefined}
-                paddingLeft={2}
-                paddingRight={2}
-                width="100%"
-                flexDirection="row"
-                justifyContent="space-between"
-              >
-                {row.typed ? (
-                  <>
-                    <text fg={isSelected ? t.selected : t.accent}>{`+ ${displayPath}`}</text>
-                    <text fg={t.textDim}>{"open folder"}</text>
-                  </>
-                ) : (
-                  <>
-                    <text fg={isCurrent ? t.accent : isSelected ? t.selected : t.text}>
-                      {row.name}
-                      {isCurrent ? " (current)" : ""}
-                    </text>
-                    <text fg={t.textDim}>{displayPath}</text>
-                  </>
-                )}
-              </box>
-            );
-          })}
-          {rows.length === 0 && (
-            <box paddingLeft={2}>
-              <text fg={t.textMuted}>{"No matching projects — type a full path"}</text>
-            </box>
-          )}
-        </scrollbox>
-        <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
-          <text fg={t.textMuted}>{"enter switch  esc close  ·  ctrl+v paste"}</text>
-        </box>
-      </box>
-    </box>
-  );
-}
-
-function isEscapeKey(key: KeyEvent): boolean {
-  return (
-    key.name === "escape" ||
-    key.code === "Escape" ||
-    key.baseCode === 27 ||
-    key.sequence === "\u001b" ||
-    key.raw === "\u001b"
-  );
-}
-
-function sanitizeContent(raw: string): string {
-  let s = raw.replace(/^[\s\n]*assistant:\s*/gi, "");
-  s = s.replace(/\{"success"\s*:\s*(true|false)\s*,\s*"output"\s*:\s*"[\s\S]*$/m, "");
-  return s.trim();
-}
-/** Keep the end of a path, which names the folder: "…/projects/my-app". */
-function shortenPathStart(p: string, max: number): string {
-  if (max < 8 || p.length <= max) return p.length <= Math.max(max, 8) ? p : `…${p.slice(-7)}`;
-  return `…${p.slice(-(max - 1))}`;
 }

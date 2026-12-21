@@ -284,6 +284,19 @@ export function createHeadlessJsonlEmitter(sessionId?: string): {
       }
 
       case "error":
+        // The failed step's onStepFinish never fires, so flush its partial
+        // text here or JSON mode loses everything streamed before the error.
+        if (textBuffer.length > 0) {
+          stdout += jsonLine(
+            withSession({
+              type: "text",
+              stepNumber: currentStep,
+              text: textBuffer,
+              timestamp: Date.now(),
+            }) as HeadlessJsonEvent,
+          );
+          textBuffer = "";
+        }
         stdout += jsonLine(
           withSession({
             type: "error",
