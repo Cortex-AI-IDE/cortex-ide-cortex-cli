@@ -9,6 +9,9 @@
  * text in, segments out, no theme and no rendering.
  */
 
+import { parsePatch } from "diff";
+import { fixHunkCounts, isBodyLine, isFileHeaderAt, parseHunkHeader } from "./patch-hunks";
+
 export interface TextSegment {
   kind: "text";
   text: string;
@@ -74,12 +77,13 @@ function filePathOf(lines: string[], fallback: string): string {
   return fallback;
 }
 
+/** Counts only below the first `@@`: there, `--- x` is a removed SQL comment, not a header. */
 function countChanges(lines: string[]): { additions: number; removals: number } {
   let additions = 0;
   let removals = 0;
-  for (const line of lines) {
-    if (line.startsWith("+++")) continue;
-    if (line.startsWith("---")) continue;
+  const firstHunk = lines.findIndex((line) => HUNK.test(line));
+  if (firstHunk === -1) return { additions, removals };
+  for (const line of lines.slice(firstHunk)) {
     if (line.startsWith("+")) additions++;
     else if (line.startsWith("-")) removals++;
   }
@@ -93,6 +97,48 @@ function countChanges(lines: string[]): { additions: number; removals: number } 
 function withFileHeaders(lines: string[], filePath: string): string {
   if (lines.some((line) => line.startsWith("--- "))) return lines.join("\n");
   return [`--- a/${filePath}`, `+++ b/${filePath}`, ...lines].join("\n");
+}
+
+/**
+ * Take one file's patch starting at `start`: the renderer draws only the first
+ * file of a patch, so a second file has to become its own segment. A hunk ends
+ * when its declared lines have all been read, so indented or bulleted text
+ * after a patch stays text.
+ */
+function readBlock(lines: string[], start: number): string[] {
+  let end = start;
+  let oldLeft = 0;
+  let newLeft = 0;
+  let inHunk = false;
+
+  while (end < lines.length && isDiffLine(lines[end])) {
+    const line = lines[end];
+    const hunk = parseHunkHeader(line);
+    const hunkOpen = inHunk && (oldLeft > 0 || newLeft > 0);
+    if (end > start && GIT_HEADER.test(line)) break;
+    if (inHunk && !hunkOpen && isFileHeaderAt(lines, end)) break;
+    if (hunk) {
+      inHunk = true;
+      oldLeft = hunk.oldCount;
+      newLeft = hunk.newCount;
+    } else if (inHunk && isBodyLine(line)) {
+      if (oldLeft === 0 && newLeft === 0) break;
+      if (!line.startsWith("+")) oldLeft--;
+      if (!line.startsWith("-")) newLeft--;
+    }
+    end++;
+  }
+  return lines.slice(start, end);
+}
+
+/** Last check before the renderer, which would draw an error instead of the text. */
+function isParseable(patch: string): boolean {
+  try {
+    parsePatch(patch);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -123,16 +169,16 @@ export function splitCommandOutput(text: string): OutputSegment[] {
       continue;
     }
 
-    const block: string[] = [];
-    while (i < lines.length && isDiffLine(lines[i])) {
-      block.push(lines[i]);
-      i++;
-    }
+    const block = readBlock(lines, i);
+    i += block.length;
 
     const hasHunk = block.some((line) => HUNK.test(line));
-    const hasGitHeader = block.some((line) => GIT_HEADER.test(line));
     const { additions, removals } = countChanges(block);
-    const renderable = block.length <= MAX_DETECTED_DIFF_LINES && additions + removals > 0 && (hasHunk || hasGitHeader);
+    const filePath = filePathOf(block, "command output");
+    // `git diff | head`, or trimmed trailing blank context, leaves the last hunk short.
+    const patch = withFileHeaders(fixHunkCounts(block), filePath);
+    const renderable =
+      block.length <= MAX_DETECTED_DIFF_LINES && additions + removals > 0 && hasHunk && isParseable(patch);
 
     if (!renderable) {
       textBuffer.push(...block);
@@ -140,10 +186,9 @@ export function splitCommandOutput(text: string): OutputSegment[] {
     }
 
     flushText();
-    const filePath = filePathOf(block, "command output");
     segments.push({
       kind: "diff",
-      patch: withFileHeaders(block, filePath),
+      patch,
       filePath,
       additions,
       removals,

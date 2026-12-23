@@ -1,3 +1,4 @@
+import { createTwoFilesPatch, parsePatch as parseUnified } from "diff";
 import { describe, expect, it } from "vitest";
 import type { ChatEntry, ToolCall } from "../types/index";
 import {
@@ -69,7 +70,7 @@ describe("truncatePatch", () => {
     "===================================================================",
     "--- a.ts",
     "+++ a.ts",
-    "@@ -1,6 +1,6 @@",
+    "@@ -1,4 +1,4 @@",
     " one",
     " two",
     "-three",
@@ -80,7 +81,7 @@ describe("truncatePatch", () => {
   it("keeps the header and the first rows, and reports what is hidden", () => {
     const cut = truncatePatch(patch, 3);
     expect(cut.patch).toContain("--- a.ts");
-    expect(cut.patch).toContain("@@ -1,6 +1,6 @@");
+    expect(cut.patch).toContain("@@ -1,3 +1,2 @@");
     expect(cut.patch).toContain(" one");
     expect(cut.patch).toContain("-three");
     expect(cut.patch).not.toContain("+THREE");
@@ -95,10 +96,52 @@ describe("truncatePatch", () => {
   });
 
   it("stops at the first hunk of a multi hunk patch", () => {
-    const multi = `${patch}\n@@ -20,2 +20,2 @@\n-twenty\n+TWENTY`;
+    const multi = `${patch}\n@@ -20 +20 @@\n-twenty\n+TWENTY`;
     const cut = truncatePatch(multi, 2);
     expect(cut.patch).not.toContain("-twenty");
     expect(cut.hidden).toBe(5);
+  });
+});
+
+describe("truncatePatch output is accepted by the diff library", () => {
+  const body = (n: number, tag: string) => `${Array.from({ length: n }, (_, i) => `${tag}${i}`).join("\n")}\n`;
+  const makePatch = (before: string, after: string) =>
+    createTwoFilesPatch("f.ts", "f.ts", before, after, "", "", { context: 3 });
+  const middle = (n: number, tag: string) => `top\n${body(n, tag)}end\n`;
+
+  it.each([
+    ["new file", makePatch("", body(60, "x"))],
+    ["emptied file", makePatch(body(60, "x"), "")],
+    ["replaced block", makePatch(middle(30, "a"), middle(30, "b"))],
+    ["added block", makePatch(middle(0, ""), middle(30, "b"))],
+    ["no trailing newline", makePatch("a\nb", body(30, "z").trimEnd())],
+    ["several hunks", makePatch(body(60, "k"), body(60, "k").replace("k5\n", "K5\n").replace("k40\n", "K40\n"))],
+  ])("%s, at every cut", (_name, patch) => {
+    const total = truncatePatch(patch, Number.MAX_SAFE_INTEGER);
+    expect(total.patch).toBe(patch);
+    const rows = parseUnified(patch)[0]
+      .hunks.flatMap((h) => h.lines)
+      .filter((l) => !l.startsWith("\\"));
+    for (let max = 1; max <= rows.length; max++) {
+      const cut = truncatePatch(patch, max);
+      const shown = parseUnified(cut.patch)[0]
+        .hunks.flatMap((h) => h.lines)
+        .filter((l) => !l.startsWith("\\"));
+      expect(shown).toEqual(rows.slice(0, max));
+      expect(cut.hidden).toBe(rows.length - max);
+    }
+  });
+
+  it("keeps each hunk's own line numbers when the cut spans two hunks", () => {
+    const patch = makePatch(body(60, "k"), body(60, "k").replace("k5\n", "K5\n").replace("k40\n", "K40\n"));
+    const starts = (p: string) => parseUnified(p)[0].hunks.map((h) => [h.oldStart, h.newStart]);
+    expect(starts(truncatePatch(patch, 10).patch)).toEqual(starts(patch));
+  });
+
+  it("keeps a removed `-- x` line that looks like a file header", () => {
+    const patch = makePatch(`-- old\n${body(30, "a")}`, `++ new\n${body(30, "b")}`);
+    expect(() => parseUnified(truncatePatch(patch, 20).patch)).not.toThrow();
+    expect(truncatePatch(patch, 20).patch).toContain("--- old");
   });
 });
 

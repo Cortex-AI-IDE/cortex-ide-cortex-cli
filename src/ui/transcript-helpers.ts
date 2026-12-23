@@ -1,5 +1,6 @@
 import type { ChatEntry, FileDiff, ToolCall } from "../types/index";
 import { cleanToolOutput } from "./ansi";
+import { fixHunkCounts, isBodyLine, parseHunkHeader } from "./patch-hunks";
 
 /**
  * Pure helpers shared by the transcript views. No React, no terminal: these
@@ -66,35 +67,38 @@ export function diffIsExpandable(entry: ChatEntry): boolean {
 }
 
 /**
- * Trim a patch to its first `maxRows` body lines, keeping the file header and
- * the first hunk header, so a long edit stays inside the transcript budget.
- * A prefix like this still parses: the diff library reads lines rather than
- * trusting the hunk counts. Multi hunk patches are cut at the first hunk,
- * which is exactly what `hidden` reports.
+ * Trim a patch to its first `maxRows` body lines, so a long edit stays inside
+ * the transcript budget. Headers are kept only for hunks that still have rows,
+ * and their counts are corrected: the renderer refuses a patch whose counts
+ * disagree with its lines.
  */
 export function truncatePatch(patch: string, maxRows: number): { patch: string; hidden: number } {
   const lines = patch.split("\n");
   const kept: string[] = [];
+  let pendingHeaders: string[] = [];
+  let inHunk = false;
   let keptRows = 0;
   let totalRows = 0;
-  let bodyStarted = false;
 
   for (const line of lines) {
-    if (!bodyStarted) {
-      kept.push(line);
-      if (line.startsWith("@@")) bodyStarted = true;
+    if (inHunk && isBodyLine(line)) {
+      totalRows++;
+      if (keptRows >= maxRows) continue;
+      kept.push(...pendingHeaders, line);
+      pendingHeaders = [];
+      keptRows++;
       continue;
     }
-    const isBody = line.startsWith("+") || line.startsWith("-") || line.startsWith(" ");
-    if (!isBody) continue;
-    totalRows++;
-    if (keptRows < maxRows) {
-      kept.push(line);
-      keptRows++;
+    if (inHunk && line.startsWith("\\")) {
+      if (keptRows === totalRows) kept.push(line);
+      continue;
     }
+    inHunk = parseHunkHeader(line) !== null;
+    pendingHeaders.push(line);
   }
 
-  return { patch: kept.join("\n"), hidden: Math.max(0, totalRows - keptRows) };
+  if (keptRows === totalRows) return { patch, hidden: 0 };
+  return { patch: fixHunkCounts(kept).join("\n"), hidden: totalRows - keptRows };
 }
 
 /** Strip the bash tool's no-output placeholder; empty means nothing to show.
