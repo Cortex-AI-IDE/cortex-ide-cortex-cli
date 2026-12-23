@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.39] - 2026-12-23
+
+### Fixed
+- Collapsed diffs no longer show "Error parsing diff": hunk headers are rewritten to match the kept lines, each hunk keeps its own header, and a git diff that was cut short (for example by `head`) still renders. A diff covering several files now shows every file instead of only the first, and removed SQL comments (`-- text`) are no longer miscounted as diff headers.
+
+### Changed
+- Tests no longer touch the real `~/.cortex`: every test file starts in a throwaway home directory so Telegram and Slack fixtures cannot overwrite real settings. No CLI behaviour changed.
+
 ## [1.1.38] - 2026-12-18
 
 ### Changed
