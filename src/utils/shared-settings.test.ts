@@ -9,6 +9,7 @@ let sharedHome = "";
 async function loadSettings() {
   vi.resetModules();
   vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("CORTEX_HOME", sharedHome);
   vi.stubEnv("CORTEX_DISABLE_KEYRING", "1");
   return import("./settings");

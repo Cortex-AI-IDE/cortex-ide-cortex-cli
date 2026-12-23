@@ -2,6 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { pointHomeAt } from "../test/fake-home";
 import { createLogger, defaultLogFilePath, type Logger } from "./logger";
 
 describe("logger", () => {
@@ -12,11 +13,9 @@ describe("logger", () => {
 
   beforeEach(() => {
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-log-test-"));
-    const previousHome = process.env.HOME;
-    process.env.HOME = homeDir;
+    const restore = pointHomeAt(homeDir);
     restoreHome = () => {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
+      restore();
       fs.rmSync(homeDir, { recursive: true, force: true });
     };
     logFile = path.join(homeDir, ".cortex", "cli", "logs", "cortex.log");

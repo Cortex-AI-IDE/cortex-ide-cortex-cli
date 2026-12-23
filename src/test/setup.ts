@@ -1,6 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { pointHomeAt } from "./fake-home";
 
 /**
  * Give the suite a database of its own.
@@ -33,3 +34,12 @@ process.env.CORTEX_DB_PATH = path.join(dbDir, "cortex.db");
  * keyring on can still opt in explicitly.
  */
 process.env.CORTEX_DISABLE_KEYRING = "1";
+
+/**
+ * Start every test file in a throwaway home directory.
+ *
+ * A test that forgets to redirect its home would otherwise read and write the
+ * developer's real `~/.cortex`. Tests that set their own home still win, and
+ * restoring brings them back here rather than to the real one.
+ */
+pointHomeAt(fs.mkdtempSync(path.join(os.tmpdir(), "cortex-test-home-")));

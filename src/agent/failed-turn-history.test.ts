@@ -25,6 +25,7 @@ describe("failed turn keeps its tool history", () => {
   beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-failed-turn-"));
     vi.stubEnv("HOME", tmp);
+    vi.stubEnv("USERPROFILE", tmp);
     vi.stubEnv("CORTEX_HOME", tmp);
     vi.stubEnv("CORTEX_DISABLE_KEYRING", "1");
     vi.resetModules();

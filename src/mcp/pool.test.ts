@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ToolSet } from "ai";
 import { describe, expect, it, vi } from "vitest";
+import { pointHomeAt } from "../test/fake-home";
 import type { McpServerConfig } from "../utils/settings";
 import { McpPool, type PoolConnection } from "./pool";
 
@@ -100,10 +101,9 @@ describe("McpPool", () => {
   it("reconnects chrome-devtools when the browser mode changes", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-home-"));
     const shared = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-shared-"));
-    const previousHome = process.env.HOME;
+    const restoreHome = pointHomeAt(home);
     const previousShared = process.env.CORTEX_HOME;
     try {
-      process.env.HOME = home;
       process.env.CORTEX_HOME = shared;
       fs.writeFileSync(path.join(shared, "settings.json"), JSON.stringify({ browser: { ai_browser: "separate" } }));
 
@@ -119,8 +119,7 @@ describe("McpPool", () => {
       await pool.toolSet([chrome]);
       expect(fake.connects).toEqual(["chrome", "chrome"]);
     } finally {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
+      restoreHome();
       if (previousShared === undefined) delete process.env.CORTEX_HOME;
       else process.env.CORTEX_HOME = previousShared;
       fs.rmSync(home, { recursive: true, force: true });
@@ -131,10 +130,9 @@ describe("McpPool", () => {
   it("refuses a Playwright call in own-Chrome mode without running it", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-home-"));
     const shared = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-pool-shared-"));
-    const previousHome = process.env.HOME;
+    const restoreHome = pointHomeAt(home);
     const previousShared = process.env.CORTEX_HOME;
     try {
-      process.env.HOME = home;
       process.env.CORTEX_HOME = shared;
       fs.writeFileSync(path.join(shared, "settings.json"), JSON.stringify({ browser: { ai_browser: "own" } }));
 
@@ -149,8 +147,7 @@ describe("McpPool", () => {
       // The fake tool echoes "<id>:<name>" when it actually runs.
       expect(String(result)).not.toBe("pw:ping");
     } finally {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
+      restoreHome();
       if (previousShared === undefined) delete process.env.CORTEX_HOME;
       else process.env.CORTEX_HOME = previousShared;
       fs.rmSync(home, { recursive: true, force: true });

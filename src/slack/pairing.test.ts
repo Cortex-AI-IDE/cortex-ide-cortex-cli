@@ -19,6 +19,7 @@ async function load() {
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-slack-"));
   vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
 });
 
 afterEach(() => {

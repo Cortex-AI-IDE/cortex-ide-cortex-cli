@@ -19,6 +19,7 @@ describe("sub-agent stream watchdog", () => {
   beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-subagent-wd-"));
     vi.stubEnv("HOME", tmp);
+    vi.stubEnv("USERPROFILE", tmp);
     vi.stubEnv("CORTEX_HOME", tmp);
     vi.stubEnv("CORTEX_DISABLE_KEYRING", "1");
     vi.stubEnv("CORTEX_STREAM_IDLE_TIMEOUT_MS", "50");

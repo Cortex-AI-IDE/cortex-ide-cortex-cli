@@ -35,6 +35,7 @@ beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-browser-home-"));
   sharedHome = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-browser-shared-"));
   vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("CORTEX_HOME", sharedHome);
   vi.stubEnv("XDG_CONFIG_HOME", path.join(home, ".config"));
 });
