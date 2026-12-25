@@ -5,14 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.40] - 2026-12-23
+## [1.1.39] - 2026-12-26
 
 ### Fixed
 - CI no longer fails on the schedule daemon race test under load. The assertion now checks only the invariant (at most one spawn) instead of requiring a spawn within a fixed window.
-
-## [1.1.39] - 2026-12-23
-
-### Fixed
 - Collapsed diffs no longer show "Error parsing diff": hunk headers are rewritten to match the kept lines, each hunk keeps its own header, and a git diff that was cut short (for example by `head`) still renders. A diff covering several files now shows every file instead of only the first, and removed SQL comments (`-- text`) are no longer miscounted as diff headers.
 
 ### Changed
